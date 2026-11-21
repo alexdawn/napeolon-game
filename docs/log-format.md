@@ -1,0 +1,164 @@
+# Map and game log formats (v1)
+
+This is the contract between the Rust engine/arena (writer) and the viewer (reader).
+Change it deliberately: bump `version` in the header for incompatible changes.
+
+Identifiers:
+- Territories, regions and players (seats) are zero-based integer ids.
+- Players are referred to by `seat` (0..n-1).
+
+## Map file (`maps/*.json`)
+
+```json
+{
+  "id": "twin-seas",
+  "name": "Twin Seas",
+  "width": 1000,
+  "height": 700,
+  "regions": [
+    { "id": 0, "name": "Northreach", "bonus": 3 }
+  ],
+  "territories": [
+    { "id": 0, "name": "Frostholm", "region": 0, "x": 100, "y": 80 }
+  ],
+  "adjacency": [[0, 1], [0, 2]]
+}
+```
+
+- `width` and `height` set the coordinate space. `x` and `y` are in that space, with the origin at the top left and y increasing downwards (as in SVG).
+- `adjacency` lists undirected edges, each pair only once.
+- No polygons yet. Draw territories as nodes and adjacency as edges. Edges between territories in different regions are worth highlighting (e.g. dashed).
+
+## Game log (`*.jsonl`)
+
+The file has one JSON object per line, and every line has a `type` field. A complete game is laid out as:
+
+```
+header
+setup
+action*        (one line per agent decision, in order)
+turn_end*      (interleaved: written after the action that ended the turn)
+result
+```
+
+### `header`
+
+```json
+{"type":"header","version":1,"ruleset":"risk","map_id":"twin-seas","map_file":"maps/twin-seas.json",
+ "seed":42,"rules":{ "...": "rules config object, informational" },
+ "players":[{"seat":0,"name":"greedy#0","agent":"greedy","config":{"attack_threshold":0.6}}]}
+```
+
+`map_file` is relative to the repository root. A viewer should also let the user load the map by hand.
+
+### `setup`
+
+This is the state right after territories are dealt and before any decision.
+
+```json
+{"type":"setup","owner":[0,1,2,0,...],"armies":[1,1,1,1,...],"current":0,"phase":"setup_place"}
+```
+
+`owner[t]` and `armies[t]` are indexed by territory id. With the default `deal_and_random_place` setup, starting armies are already placed and `phase` is `reinforce` (turn 1 has begun). With `deal_and_place`, `phase` is `setup_place` and placement decisions follow.
+
+### `action`
+
+Each line is one decision by one player, together with all of its consequences.
+
+```json
+{"type":"action","seq":17,"turn":3,"round":1,"player":0,"phase":"attack",
+ "action":{"kind":"blitz","from":4,"to":7},
+ "events":[
+   {"kind":"battle","from":4,"to":7,"attacker_losses":2,"defender_losses":3,"rolls":3},
+   {"kind":"conquered","player":0,"from":4,"to":7,"previous_owner":1}
+ ],
+ "decision":{ "...": "optional, see below" }}
+```
+
+- `seq` counts decisions from 0.
+- `turn` counts player-turns from 1. Setup decisions use turn 0.
+- `round` is the number of times play has passed the first seat. Setup is round 0.
+- `phase` is the phase in which the decision was made. One of: `setup_place`, `reinforce`, `attack`, `occupy`, `forced_trade`, `place_after_trade`, `fortify`.
+
+#### Action kinds (`action.kind`)
+
+| kind | fields | meaning |
+|---|---|---|
+| `place` | `territory`, `count` | place armies from the pool |
+| `trade_cards` | `cards` ([3] hand indices) | trade a set for armies |
+| `attack` | `from`, `to`, `dice` | a single roll |
+| `blitz` | `from`, `to` | roll until the attacker has 1 army left or the defender has none |
+| `end_attack` | | move on to fortify |
+| `occupy` | `count` | armies to move into a conquered territory |
+| `fortify` | `from`, `to`, `count` | one fortify move, which ends the turn |
+| `end_turn` | | end the turn without fortifying |
+
+#### Event kinds (`events[].kind`)
+
+To rebuild the board, apply events in order, starting from `setup`. A viewer needs no game rules to do this.
+
+| kind | fields | state change |
+|---|---|---|
+| `placed` | `player`, `territory`, `count`, `source` (`"pool"`, `"card_bonus"`) | `armies[territory] += count` |
+| `battle` | `from`, `to`, `attacker_losses`, `defender_losses`, `rolls` | `armies[from] -= attacker_losses; armies[to] -= defender_losses` |
+| `conquered` | `player`, `from`, `to`, `previous_owner` | `owner[to] = player` (`armies[to]` is 0 at this point) |
+| `moved` | `player`, `from`, `to`, `count` | `armies[from] -= count; armies[to] += count` |
+| `cards_traded` | `player`, `cards` (list of card objects), `armies` | none on the board (armies go to the pool) |
+| `card_drawn` | `player`, `card` | none |
+| `eliminated` | `player`, `by`, `cards_taken` | player is out |
+| `turn_started` | `player`, `turn`, `round`, `reinforcements` | informational |
+| `game_over` | `reason` | informational |
+
+A card object looks like `{"territory": 12, "kind": "infantry"}`. `kind` is one of `infantry`, `cavalry`, `artillery` or `wild`, and a wild card has `"territory": null`.
+
+#### Clarifications
+
+- **`turn_started`** is attached to the action that ended the previous turn (the `fortify`/`end_turn`, or the last setup placement). Turn 1 under `deal_and_random_place` has no `turn_started` event, because it begins before the first logged action.
+- **Forced occupation:** when the number of armies to move in is forced (minimum equals maximum), the engine moves them itself. The `moved` event then sits inside the `attack`/`blitz` action and no `occupy` action follows. The same happens when a conquest ends the game.
+- **`eliminated.cards_taken`** is a count. The cards themselves can be followed through `card_drawn`.
+- **Hand order** (needed to interpret `trade_cards.cards` indices): cards are kept in the order received. `card_drawn` appends, and an elimination appends the victim's hand in its order. A trade removes the three indexed cards and keeps the others in order.
+- **`round`** goes up whenever play passes from a seat to an equal or lower seat number. That still holds after seat 0 is eliminated.
+- **The last `turn_end`:** one is written after the game-ending action, followed by `result`.
+- **Chosen candidate:** `candidates[0]` is the action taken, unless `decision.chosen` gives another index.
+- **`turn_end.income`** is 0 for eliminated players.
+- **Paths:** `map_file` is relative to the repository root.
+
+#### `decision` (optional)
+
+This is the agent's explanation of the decision. Every field is optional.
+
+```json
+{"agent":"greedy#0",
+ "summary":"Blitz Redbank from Greyford: P(win)=0.83, completes Westmarch (+3)",
+ "candidates":[
+   {"action":{"kind":"blitz","from":5,"to":7},"score":2.49,"note":"P(win)=0.83, region bonus"},
+   {"action":{"kind":"end_attack"},"score":0.0}
+ ],
+ "plan":{ "label":"Take Westmarch", "children":[ { "label":"...", "children":[] } ] },
+ "stats":{"time_us":120,"nodes":0}}
+```
+
+- `candidates` is sorted best first.
+- `plan` is a tree of `{label, detail?, children?}` nodes. Future search agents will use it for theatres, operations and search trees.
+- `stats` holds free-form numbers.
+
+### `turn_end`
+
+This line holds per-player summary stats, so charts can be drawn without replaying the game.
+
+```json
+{"type":"turn_end","turn":3,"round":1,"player":0,
+ "territories":[10,8,7],"armies":[34,22,19],"cards":[2,1,0],"income":[5,3,3],"alive":[true,true,true]}
+```
+
+Arrays are indexed by seat. `income` is the reinforcement each player would get at the start of their next turn, not counting cards.
+
+### `result`
+
+```json
+{"type":"result","reason":"conquest","winner":0,"placements":[0,2,1],"turns":187,"rounds":63}
+```
+
+- `reason` is either `conquest` or `turn_limit`.
+- `placements` lists seats from first place to last.
+- `winner` is null if the game ended at the turn limit.

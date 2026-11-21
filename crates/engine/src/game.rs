@@ -1,0 +1,694 @@
+//! Game state and rules: the forward model.
+//!
+//! `GameState` holds no RNG. All randomness comes through the `Dice` argument to `apply`, so
+//! an agent that gets a `&GameState` cannot see future dice or the deck order. A search can
+//! clone the state and simulate with its own dice.
+
+use crate::action::{Action, EndReason, Event, EventSink, PlaceSource, PlayerId};
+use crate::battle::Dice;
+use crate::cards::{self, Card, CardBonus};
+use crate::map::{Map, TerritoryId};
+use crate::rng::{streams, Rng};
+use crate::rules::{FortifyMode, RulesConfig, SetupMode};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    SetupPlace,
+    Reinforce,
+    Attack,
+    /// Must choose how many armies to move into `to`, at least `min`.
+    Occupy { from: TerritoryId, to: TerritoryId, min: u32 },
+    ForcedTrade,
+    PlaceAfterTrade,
+    Fortify,
+    GameOver,
+}
+
+impl Phase {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Phase::SetupPlace => "setup_place",
+            Phase::Reinforce => "reinforce",
+            Phase::Attack => "attack",
+            Phase::Occupy { .. } => "occupy",
+            Phase::ForcedTrade => "forced_trade",
+            Phase::PlaceAfterTrade => "place_after_trade",
+            Phase::Fortify => "fortify",
+            Phase::GameOver => "game_over",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GameResult {
+    pub reason: EndReason,
+    pub winner: Option<PlayerId>,
+    /// Seats from first place to last.
+    pub placements: Vec<PlayerId>,
+    pub turns: u32,
+    pub rounds: u32,
+}
+
+impl GameResult {
+    /// 0-based finishing position of `seat`.
+    pub fn place_of(&self, seat: PlayerId) -> usize {
+        self.placements.iter().position(|&p| p == seat).expect("seat in placements")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IllegalAction {
+    pub action: Action,
+    pub phase: &'static str,
+    pub reason: &'static str,
+}
+
+impl fmt::Display for IllegalAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "illegal action {:?} in phase {}: {}", self.action, self.phase, self.reason)
+    }
+}
+impl std::error::Error for IllegalAction {}
+
+/// Full game state. The fields are public so agents and tests can read them directly. Agents
+/// only ever get a shared reference.
+#[derive(Clone, Debug)]
+pub struct GameState {
+    pub map: Arc<Map>,
+    pub rules: Arc<RulesConfig>,
+    pub num_players: u8,
+    pub owner: Vec<PlayerId>,
+    pub armies: Vec<u32>,
+    pub territory_count: Vec<u32>,
+    pub alive: Vec<bool>,
+    pub current: PlayerId,
+    pub phase: Phase,
+    /// Armies waiting to be placed by the current player.
+    pub pool: u32,
+    pub hands: Vec<Vec<Card>>,
+    pub deck: Vec<Card>,
+    pub discard: Vec<Card>,
+    pub trades: u32,
+    pub conquered_this_turn: bool,
+    /// Player-turns started so far (0 during setup).
+    pub turn: u32,
+    /// Times play has passed the first seat (0 during setup).
+    pub round: u32,
+    pub setup_pool: Vec<u32>,
+    pub elimination_order: Vec<PlayerId>,
+    pub result: Option<GameResult>,
+}
+
+/// Read-only view given to agents. For now it shows the whole state; it exists so hidden
+/// information can be added later without changing every agent.
+#[derive(Clone, Copy)]
+pub struct Observation<'a> {
+    pub state: &'a GameState,
+    pub seat: PlayerId,
+}
+
+/// Per-player summary used in `turn_end` log lines.
+#[derive(Clone, Debug, Serialize)]
+pub struct PlayerStats {
+    pub territories: Vec<u32>,
+    pub armies: Vec<u32>,
+    pub cards: Vec<u32>,
+    pub income: Vec<u32>,
+    pub alive: Vec<bool>,
+}
+
+impl GameState {
+    /// Deal a new game. `seed` drives only the setup (the deal, and random placement if that
+    /// rule is on). Dice during play come from the `Dice` passed to `apply`.
+    pub fn new(map: Arc<Map>, rules: Arc<RulesConfig>, num_players: u8, seed: u64) -> GameState {
+        assert!((2..=8).contains(&num_players), "2..=8 players supported");
+        let n = map.num_territories();
+        assert!(n >= num_players as usize, "map has fewer territories than players");
+        let mut rng = Rng::stream(seed, streams::SETUP);
+        let np = num_players as usize;
+
+        let mut order: Vec<TerritoryId> = map.territory_ids().collect();
+        rng.shuffle(&mut order);
+        let mut owner = vec![0; n];
+        let mut territory_count = vec![0u32; np];
+        for (i, &t) in order.iter().enumerate() {
+            let p = (i % np) as PlayerId;
+            owner[t as usize] = p;
+            territory_count[p as usize] += 1;
+        }
+        let start = rules.starting_armies(np, n);
+        let setup_pool: Vec<u32> = territory_count.iter().map(|&c| start.saturating_sub(c)).collect();
+        let deck = cards::build_deck(&map, rules.wild_cards);
+
+        let mut s = GameState {
+            map,
+            rules,
+            num_players,
+            owner,
+            armies: vec![1; n],
+            territory_count,
+            alive: vec![true; np],
+            current: 0,
+            phase: Phase::SetupPlace,
+            pool: 0,
+            hands: vec![Vec::new(); np],
+            deck,
+            discard: Vec::new(),
+            trades: 0,
+            conquered_this_turn: false,
+            turn: 0,
+            round: 0,
+            setup_pool,
+            elimination_order: Vec::new(),
+            result: None,
+        };
+
+        match s.rules.setup {
+            SetupMode::DealAndRandomPlace => {
+                for p in 0..np {
+                    let owned: Vec<TerritoryId> = s.owned_by(p as PlayerId).collect();
+                    for _ in 0..s.setup_pool[p] {
+                        let t = owned[rng.below(owned.len() as u32) as usize];
+                        s.armies[t as usize] += 1;
+                    }
+                    s.setup_pool[p] = 0;
+                }
+                s.round = 1;
+                s.start_turn(0, &mut ());
+            }
+            SetupMode::DealAndPlace => {
+                if s.setup_pool.iter().all(|&x| x == 0) {
+                    s.round = 1;
+                    s.start_turn(0, &mut ());
+                } else if s.setup_pool[0] == 0 {
+                    s.current = s.next_setup_player(0).unwrap();
+                }
+            }
+        }
+        s
+    }
+
+    pub fn observe(&self, seat: PlayerId) -> Observation<'_> {
+        Observation { state: self, seat }
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.phase == Phase::GameOver
+    }
+
+    pub fn owned_by(&self, p: PlayerId) -> impl Iterator<Item = TerritoryId> + '_ {
+        self.map.territory_ids().filter(move |&t| self.owner[t as usize] == p)
+    }
+
+    pub fn total_armies(&self, p: PlayerId) -> u32 {
+        self.owned_by(p).map(|t| self.armies[t as usize]).sum()
+    }
+
+    pub fn owns_region(&self, p: PlayerId, r: crate::map::RegionId) -> bool {
+        self.map.region_members(r).iter().all(|&t| self.owner[t as usize] == p)
+    }
+
+    /// Reinforcements `p` would receive at the start of a turn, not counting cards.
+    pub fn reinforcement(&self, p: PlayerId) -> u32 {
+        if !self.alive[p as usize] {
+            return 0;
+        }
+        let base = (self.territory_count[p as usize] / self.rules.territory_divisor)
+            .max(self.rules.min_reinforcement);
+        let bonus: u32 = (0..self.map.num_regions() as u16)
+            .filter(|&r| self.owns_region(p, r))
+            .map(|r| self.map.region_bonus(r))
+            .sum();
+        base + bonus
+    }
+
+    pub fn stats(&self) -> PlayerStats {
+        let np = self.num_players as usize;
+        let mut armies = vec![0u32; np];
+        for (t, &o) in self.owner.iter().enumerate() {
+            armies[o as usize] += self.armies[t];
+        }
+        PlayerStats {
+            territories: self.territory_count.clone(),
+            armies,
+            cards: self.hands.iter().map(|h| h.len() as u32).collect(),
+            income: (0..np as u8).map(|p| self.reinforcement(p)).collect(),
+            alive: self.alive.clone(),
+        }
+    }
+
+    // ------------------------------------------------------------------ legal actions
+
+    pub fn legal_actions(&self) -> Vec<Action> {
+        let mut v = Vec::new();
+        self.legal_actions_into(&mut v);
+        v
+    }
+
+    /// Fill `out` with a canonical set of legal actions.
+    ///
+    /// Where a count can be any number in a range, only representative values are listed
+    /// (e.g. 1 or all for placement; min, middle or max for occupying). `apply` still accepts
+    /// any legal count, so agents can choose others.
+    pub fn legal_actions_into(&self, out: &mut Vec<Action>) {
+        out.clear();
+        let p = self.current;
+        match self.phase {
+            Phase::GameOver => {}
+            Phase::SetupPlace => {
+                for t in self.owned_by(p) {
+                    out.push(Action::Place { territory: t, count: 1 });
+                }
+            }
+            Phase::Reinforce | Phase::PlaceAfterTrade | Phase::ForcedTrade => {
+                let hand = &self.hands[p as usize];
+                let must_trade = match self.phase {
+                    Phase::Reinforce => hand.len() >= self.rules.forced_trade_hand,
+                    Phase::ForcedTrade => true,
+                    _ => false,
+                };
+                if self.phase != Phase::PlaceAfterTrade {
+                    for set in cards::valid_sets(hand) {
+                        out.push(Action::TradeCards { cards: set });
+                    }
+                }
+                if !must_trade {
+                    self.push_placements(out);
+                }
+            }
+            Phase::Attack => {
+                for from in self.owned_by(p) {
+                    let a = self.armies[from as usize];
+                    if a < 2 {
+                        continue;
+                    }
+                    for &to in self.map.neighbours(from) {
+                        if self.owner[to as usize] != p {
+                            out.push(Action::Attack { from, to, dice: (a - 1).min(3) as u8 });
+                            out.push(Action::Blitz { from, to });
+                        }
+                    }
+                }
+                out.push(Action::EndAttack);
+            }
+            Phase::Occupy { from, min, .. } => {
+                let max = self.armies[from as usize] - 1;
+                let mid = (min + max) / 2;
+                out.push(Action::Occupy { count: max });
+                if mid != max && mid != min {
+                    out.push(Action::Occupy { count: mid });
+                }
+                if min != max {
+                    out.push(Action::Occupy { count: min });
+                }
+            }
+            Phase::Fortify => {
+                let comp = match self.rules.fortify {
+                    FortifyMode::Connected => Some(self.owned_components(p)),
+                    FortifyMode::Adjacent => None,
+                };
+                for from in self.owned_by(p) {
+                    let a = self.armies[from as usize];
+                    if a < 2 {
+                        continue;
+                    }
+                    let push = |out: &mut Vec<Action>, to: TerritoryId| {
+                        let all = a - 1;
+                        out.push(Action::Fortify { from, to, count: all });
+                        let half = all.div_ceil(2);
+                        if half != all {
+                            out.push(Action::Fortify { from, to, count: half });
+                        }
+                    };
+                    match &comp {
+                        None => {
+                            for &to in self.map.neighbours(from) {
+                                if self.owner[to as usize] == p {
+                                    push(out, to);
+                                }
+                            }
+                        }
+                        Some(c) => {
+                            let cf = c[from as usize];
+                            for to in self.owned_by(p) {
+                                if to != from && c[to as usize] == cf {
+                                    push(out, to);
+                                }
+                            }
+                        }
+                    }
+                }
+                out.push(Action::EndTurn);
+            }
+        }
+    }
+
+    fn push_placements(&self, out: &mut Vec<Action>) {
+        let p = self.current;
+        for t in self.owned_by(p) {
+            out.push(Action::Place { territory: t, count: self.pool });
+            if self.pool > 1 {
+                out.push(Action::Place { territory: t, count: 1 });
+            }
+        }
+    }
+
+    /// Connected-component label for each territory owned by `p` (`u16::MAX` for others).
+    pub fn owned_components(&self, p: PlayerId) -> Vec<u16> {
+        let n = self.map.num_territories();
+        let mut comp = vec![u16::MAX; n];
+        let mut next = 0u16;
+        let mut stack = Vec::new();
+        for start in 0..n {
+            if self.owner[start] != p || comp[start] != u16::MAX {
+                continue;
+            }
+            comp[start] = next;
+            stack.push(start as TerritoryId);
+            while let Some(t) = stack.pop() {
+                for &m in self.map.neighbours(t) {
+                    let mi = m as usize;
+                    if self.owner[mi] == p && comp[mi] == u16::MAX {
+                        comp[mi] = next;
+                        stack.push(m);
+                    }
+                }
+            }
+            next += 1;
+        }
+        comp
+    }
+
+    // ------------------------------------------------------------------ validation
+
+    pub fn check(&self, action: &Action) -> Result<(), IllegalAction> {
+        let err = |reason| Err(IllegalAction { action: *action, phase: self.phase.name(), reason });
+        let p = self.current;
+        let own = |t: TerritoryId| (t as usize) < self.owner.len() && self.owner[t as usize] == p;
+        let valid_t = |t: TerritoryId| (t as usize) < self.owner.len();
+        match (self.phase, *action) {
+            (Phase::GameOver, _) => err("game is over"),
+            (Phase::SetupPlace, Action::Place { territory, count }) => {
+                if !own(territory) {
+                    err("not your territory")
+                } else if count == 0 || count > self.setup_pool[p as usize] {
+                    err("bad count")
+                } else {
+                    Ok(())
+                }
+            }
+            (Phase::Reinforce | Phase::ForcedTrade, Action::TradeCards { cards }) => {
+                let hand = &self.hands[p as usize];
+                let [a, b, c] = cards;
+                if a == b || b == c || a == c {
+                    return err("duplicate card index");
+                }
+                if cards.iter().any(|&i| i as usize >= hand.len()) {
+                    return err("card index out of range");
+                }
+                if !cards::is_set([hand[a as usize], hand[b as usize], hand[c as usize]]) {
+                    return err("not a valid set");
+                }
+                Ok(())
+            }
+            (Phase::Reinforce | Phase::PlaceAfterTrade, Action::Place { territory, count }) => {
+                if self.phase == Phase::Reinforce
+                    && self.hands[p as usize].len() >= self.rules.forced_trade_hand
+                {
+                    err("must trade cards first")
+                } else if !own(territory) {
+                    err("not your territory")
+                } else if count == 0 || count > self.pool {
+                    err("bad count")
+                } else {
+                    Ok(())
+                }
+            }
+            (Phase::Attack, Action::Attack { from, to, .. } | Action::Blitz { from, to }) => {
+                if !own(from) {
+                    return err("attack from territory you don't own");
+                }
+                if !valid_t(to) || self.owner[to as usize] == p {
+                    return err("target is own territory");
+                }
+                if !self.map.adjacent(from, to) {
+                    return err("not adjacent");
+                }
+                let a = self.armies[from as usize];
+                if a < 2 {
+                    return err("need at least 2 armies to attack");
+                }
+                if let Action::Attack { dice, .. } = action {
+                    if *dice == 0 || *dice as u32 > (a - 1).min(3) {
+                        return err("bad dice count");
+                    }
+                }
+                Ok(())
+            }
+            (Phase::Attack, Action::EndAttack) => Ok(()),
+            (Phase::Occupy { from, min, .. }, Action::Occupy { count }) => {
+                if count < min || count > self.armies[from as usize] - 1 {
+                    err("bad occupy count")
+                } else {
+                    Ok(())
+                }
+            }
+            (Phase::Fortify, Action::Fortify { from, to, count }) => {
+                if !own(from) || !own(to) || from == to {
+                    return err("fortify between your own distinct territories");
+                }
+                if count == 0 || count >= self.armies[from as usize] {
+                    return err("bad fortify count");
+                }
+                let ok = match self.rules.fortify {
+                    FortifyMode::Adjacent => self.map.adjacent(from, to),
+                    FortifyMode::Connected => {
+                        let c = self.owned_components(p);
+                        c[from as usize] == c[to as usize]
+                    }
+                };
+                if ok { Ok(()) } else { err("territories not connected") }
+            }
+            (Phase::Fortify, Action::EndTurn) => Ok(()),
+            _ => err("action not allowed in this phase"),
+        }
+    }
+
+    // ------------------------------------------------------------------ apply
+
+    /// Check and apply an action. Consequences are reported to `sink`.
+    pub fn apply<D: Dice + ?Sized, S: EventSink>(
+        &mut self,
+        action: Action,
+        dice: &mut D,
+        sink: &mut S,
+    ) -> Result<(), IllegalAction> {
+        self.check(&action)?;
+        let p = self.current;
+        match (self.phase, action) {
+            (Phase::SetupPlace, Action::Place { territory, count }) => {
+                self.armies[territory as usize] += count;
+                self.setup_pool[p as usize] -= count;
+                sink.emit(|| Event::Placed { player: p, territory, count, source: PlaceSource::Pool });
+                match self.next_setup_player(p) {
+                    Some(n) => self.current = n,
+                    None => {
+                        self.round = 1;
+                        self.start_turn(0, sink);
+                    }
+                }
+            }
+            (_, Action::TradeCards { cards }) => {
+                self.trade(cards, sink);
+                if self.phase == Phase::ForcedTrade
+                    && self.hands[p as usize].len() < self.rules.forced_trade_hand
+                {
+                    self.phase = if self.pool > 0 { Phase::PlaceAfterTrade } else { Phase::Attack };
+                }
+            }
+            (_, Action::Place { territory, count }) => {
+                self.armies[territory as usize] += count;
+                self.pool -= count;
+                sink.emit(|| Event::Placed { player: p, territory, count, source: PlaceSource::Pool });
+                if self.pool == 0 {
+                    self.phase = Phase::Attack;
+                }
+            }
+            (_, Action::Attack { from, to, dice: n }) => {
+                let def = self.armies[to as usize].min(2) as u8;
+                let (al, dl) = dice.roll(n, def);
+                self.armies[from as usize] -= al as u32;
+                self.armies[to as usize] -= dl as u32;
+                sink.emit(|| Event::Battle {
+                    from,
+                    to,
+                    attacker_losses: al as u32,
+                    defender_losses: dl as u32,
+                    rolls: 1,
+                });
+                if self.armies[to as usize] == 0 {
+                    let min = (n as u32).min(self.armies[from as usize] - 1);
+                    self.conquer(from, to, min, sink);
+                }
+            }
+            (_, Action::Blitz { from, to }) => {
+                let (al, dl, rolls) = dice.blitz(self.armies[from as usize] - 1, self.armies[to as usize]);
+                self.armies[from as usize] -= al;
+                self.armies[to as usize] -= dl;
+                sink.emit(|| Event::Battle { from, to, attacker_losses: al, defender_losses: dl, rolls });
+                if self.armies[to as usize] == 0 {
+                    let min = 3.min(self.armies[from as usize] - 1);
+                    self.conquer(from, to, min, sink);
+                }
+            }
+            (_, Action::EndAttack) => self.phase = Phase::Fortify,
+            (Phase::Occupy { from, to, .. }, Action::Occupy { count }) => {
+                self.finish_occupy(from, to, count, sink);
+            }
+            (_, Action::Fortify { from, to, count }) => {
+                self.armies[from as usize] -= count;
+                self.armies[to as usize] += count;
+                sink.emit(|| Event::Moved { player: p, from, to, count });
+                self.end_turn(dice, sink);
+            }
+            (_, Action::EndTurn) => self.end_turn(dice, sink),
+            _ => unreachable!("check() accepted {action:?} in {:?}", self.phase),
+        }
+        Ok(())
+    }
+
+    fn trade<S: EventSink>(&mut self, idx: [u8; 3], sink: &mut S) {
+        let p = self.current as usize;
+        let mut sorted = idx;
+        sorted.sort_unstable();
+        let traded: Vec<Card> = sorted.iter().rev().map(|&i| self.hands[p].remove(i as usize)).collect();
+        let armies = match self.rules.card_bonus {
+            CardBonus::Escalating => cards::escalating_value(self.trades),
+            CardBonus::Fixed => cards::set_value_fixed([traded[0], traded[1], traded[2]]).unwrap(),
+        };
+        self.trades += 1;
+        self.pool += armies;
+        sink.emit(|| Event::CardsTraded { player: p as PlayerId, cards: traded.clone(), armies });
+        if self.rules.card_territory_bonus > 0 {
+            if let Some(t) = traded
+                .iter()
+                .filter_map(|c| c.territory)
+                .find(|&t| self.owner[t as usize] == p as PlayerId)
+            {
+                let count = self.rules.card_territory_bonus;
+                self.armies[t as usize] += count;
+                sink.emit(|| Event::Placed {
+                    player: p as PlayerId,
+                    territory: t,
+                    count,
+                    source: PlaceSource::CardBonus,
+                });
+            }
+        }
+        self.discard.extend(traded);
+    }
+
+    fn conquer<S: EventSink>(&mut self, from: TerritoryId, to: TerritoryId, min: u32, sink: &mut S) {
+        let p = self.current;
+        let prev = self.owner[to as usize];
+        self.owner[to as usize] = p;
+        self.territory_count[p as usize] += 1;
+        self.territory_count[prev as usize] -= 1;
+        self.conquered_this_turn = true;
+        sink.emit(|| Event::Conquered { player: p, from, to, previous_owner: prev });
+
+        if self.territory_count[prev as usize] == 0 {
+            self.alive[prev as usize] = false;
+            self.elimination_order.push(prev);
+            let taken = std::mem::take(&mut self.hands[prev as usize]);
+            let n = taken.len() as u32;
+            self.hands[p as usize].extend(taken);
+            sink.emit(|| Event::Eliminated { player: prev, by: p, cards_taken: n });
+            if self.alive.iter().filter(|&&a| a).count() == 1 {
+                // Move in so every territory still has an army, then end the game.
+                let count = self.armies[from as usize] - 1;
+                self.armies[from as usize] -= count;
+                self.armies[to as usize] += count;
+                sink.emit(|| Event::Moved { player: p, from, to, count });
+                self.finish(EndReason::Conquest, sink);
+                return;
+            }
+        }
+        let max = self.armies[from as usize] - 1;
+        if min >= max {
+            self.finish_occupy(from, to, max, sink);
+        } else {
+            self.phase = Phase::Occupy { from, to, min };
+        }
+    }
+
+    fn finish_occupy<S: EventSink>(&mut self, from: TerritoryId, to: TerritoryId, count: u32, sink: &mut S) {
+        let p = self.current;
+        self.armies[from as usize] -= count;
+        self.armies[to as usize] += count;
+        sink.emit(|| Event::Moved { player: p, from, to, count });
+        self.phase = if self.hands[p as usize].len() >= self.rules.elimination_trade_hand {
+            Phase::ForcedTrade
+        } else {
+            Phase::Attack
+        };
+    }
+
+    fn next_setup_player(&self, from: PlayerId) -> Option<PlayerId> {
+        let np = self.num_players;
+        (1..=np).map(|i| (from + i) % np).find(|&q| self.setup_pool[q as usize] > 0)
+    }
+
+    fn start_turn<S: EventSink>(&mut self, p: PlayerId, sink: &mut S) {
+        self.current = p;
+        self.turn += 1;
+        self.conquered_this_turn = false;
+        self.pool = self.reinforcement(p);
+        self.phase = Phase::Reinforce;
+        let (turn, round, pool) = (self.turn, self.round, self.pool);
+        sink.emit(|| Event::TurnStarted { player: p, turn, round, reinforcements: pool });
+    }
+
+    fn end_turn<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
+        let p = self.current;
+        if self.conquered_this_turn {
+            if self.deck.is_empty() {
+                self.deck.append(&mut self.discard);
+            }
+            if !self.deck.is_empty() {
+                let i = dice.below(self.deck.len() as u32) as usize;
+                let card = self.deck.swap_remove(i);
+                self.hands[p as usize].push(card);
+                sink.emit(|| Event::CardDrawn { player: p, card });
+            }
+        }
+        let np = self.num_players;
+        let next = (1..=np).map(|i| (p + i) % np).find(|&q| self.alive[q as usize]).unwrap();
+        if next <= p {
+            self.round += 1;
+        }
+        if self.round > self.rules.max_rounds {
+            self.finish(EndReason::TurnLimit, sink);
+        } else {
+            self.start_turn(next, sink);
+        }
+    }
+
+    fn finish<S: EventSink>(&mut self, reason: EndReason, sink: &mut S) {
+        let stats = self.stats();
+        let mut alive: Vec<PlayerId> = (0..self.num_players).filter(|&q| self.alive[q as usize]).collect();
+        alive.sort_by_key(|&q| {
+            (std::cmp::Reverse(stats.territories[q as usize]), std::cmp::Reverse(stats.armies[q as usize]), q)
+        });
+        let winner = if reason == EndReason::Conquest { Some(alive[0]) } else { None };
+        let mut placements = alive;
+        placements.extend(self.elimination_order.iter().rev());
+        self.result = Some(GameResult { reason, winner, placements, turns: self.turn, rounds: self.round });
+        self.phase = Phase::GameOver;
+        sink.emit(|| Event::GameOver { reason });
+    }
+}

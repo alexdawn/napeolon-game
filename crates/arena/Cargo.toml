@@ -1,0 +1,14 @@
+[package]
+name = "arena"
+description = "Game runner, logging, tournaments, benchmarks"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+engine = { path = "../engine" }
+ai = { path = "../ai" }
+serde.workspace = true
+serde_json.workspace = true
+rayon = "1"
+clap = { version = "4", features = ["derive"] }

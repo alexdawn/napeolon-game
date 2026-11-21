@@ -1,0 +1,319 @@
+Idea is to start with something simple like Risk.
+
+Compare the approaches of using:
+* python
+* js for a nice web friendly UI
+* godot for a full game engine
+
+
+The minimal risk like game, should support 0-1 human players and a number of AI players. The framework should support different types of AI or same ones with different parameters, and some contest scoring mechanism to compare A.I. and tune their parameters. The game must be runnable headless to play A.I. tournaments at max speed. There should be more than one map to prevent over fitting to the standard map, ideas for other map:
+* classic risk board
+* UK historic counties
+* US states
+* Medieval japanese provinces
+
+Keep it simple as once the A.I. is developed we'd be looking to broaden the mechanics to something like the Shogun board game (Milton Bradley Gamemaster series, 1986, later Samurai Swords / Ikusa — the one that inspired Shogun: Total War) or Axis and Allies.
+
+https://triplea-game.org/
+
+The problem with the genre is always the A.I. I've previously worked on the problem see the github repo: https://github.com/alexdawn/risk
+
+Especially for games with a naval element, AI always struggled with the organisation build up and execution of naval invasions, or for properly committing small number of units to the far flung corners of the map. You'd often see that in turn based games naval transports keep moving back and forth as the best option calculated keeps flip flopping. Solutions to experiment with:
+
+* divide and conquer, instead of running one solver for all of a players units, divide them into theatres each with a different strategic objective, each agent solver will only work in it's area and will then have to bid for resources/transfers from a coordinator by presenting cost/benefit scores
+* some kind of multi-turn plan that has a penalty applied it is drastically altered. I.e. a transport ship if halfway to the destination it should not uncommit
+* Some kind of strategy layer, the solver heuristics will need tweaking depending on how much risk is there is. I.e. is the player in a good position resource wise where they can play defensive and build up, or are they in a tactically good position but a strategically weak one and have to play riskier and more aggressively to improve their condition before it gets even worse.
+
+The main lessons learn from that is instead of having to simulate or estimate combat, markov chains and a transition matrix can precompute the odds of all outcomes from a battle. The intent was to lead on to something using Monte Carlo Tree search.
+
+neural net and evolutionary approaches were discounted as they risk being too heavily tuned for a single map to be generalisable or too expensive to run and get parameters, the approach needs to be general and flexible enough for different maps and game rules. Unless I've missed something I'm not sure how to convert game state and action cleanly into a input/output layer of a neural net especially not when the map could vary.
+
+---
+
+# Techniques to evaluate
+
+The options below combine multiplicatively. The architecture section is designed so each one is a swappable component, and the roadmap orders them so each step can be compared against the last, holding everything else fixed.
+
+## Multiplayer search (3–6 sides)
+
+The old repo's minimax is 2-player. Options, all of which should share one search skeleton (see "multiplayer backup policy" below):
+
+* **MaxN** — each player maximises their own entry in a score *vector*. Poor pruning.
+* **Paranoid** — everyone else is a coalition against me. Deep search, overly timid play.
+* **Best-Reply Search (BRS)** (Schadd & Winands 2011) — opponents collectively get one move (the strongest any of them has). Often beats both in multiplayer board games.
+* **MCTS with vector rewards** — natural fit for the planned move to MCTS.
+* **Scalarised score** — e.g. `my_value - max(others)` or rank-based reward, to model leader-bashing.
+
+Multiplayer-only issues to design for: kingmaking, attacking the leader, implicit coalitions (ignore a neighbour while both fight a third), and stalemates (headless games need a turn limit plus an adjudication score).
+
+## Chance
+
+* **Expectimax / \*-minimax (Star1, Star2)** — explicit chance nodes with pruning.
+* **Chance-node bucketing** — collapse a battle's many outcomes into 3–5 buckets (decisive win / narrow win / stalemate / loss) weighted by the Markov absorbing-state probabilities, to keep trees tractable.
+* **Conquest-chain odds** — a dynamic programme over the battle matrix: P(conquer A→B→C leaving 1 behind each step) and expected survivors. This is the quantity the attack phase actually needs.
+* **Risk-sensitive objectives** — optimise P(eventually win) rather than expected material (this alone makes leaders cautious and trailers bold), or use a utility with a risk parameter (concave = risk averse, convex = risk seeking) or a quantile/CVaR. The strategy layer's job becomes setting that parameter. `calculate_expected_remainder` already returns the variance needed.
+* Multi-unit-type combat (A&A, Shogun's bowmen/gunners/spearmen/swordsmen) makes the Markov state space much larger: compare exact (where small), Monte Carlo simulation (TripleA's approach), and cached/approximated tables.
+
+## Combinatorial turns (large action space)
+
+One turn is many micro-actions; naive search drowns.
+
+* **Online Evolutionary Planning** (Justesen et al.) — evolve whole-turn action sequences *within* a decision; no offline training, so no map overfitting.
+* **NaïveMCTS / combinatorial bandits** (Ontañón, microRTS) — per-unit/per-territory choices as a combinatorial arm.
+* **Portfolio / script-based search** (Churchill) — search over a handful of high-level scripts ("consolidate", "blitz continent", "defend border") instead of raw moves. Fits the theatre idea.
+* **Progressive widening + heuristic priors** — PUCT-style selection with the prior from a heuristic rather than a neural net.
+
+## Map analysis & logistics (naval invasions, far-flung units, flip-flopping)
+
+* **Influence maps** — propagate strength/threat over the graph; map-agnostic.
+* **Automatic theatre detection** — chokepoints, articulation points, community detection / spectral clustering, so theatres are derived from any map rather than hand-authored.
+* **Reinforcement as min-cost flow** — move supply to demand over the graph, sea lanes as capacitated edges.
+* **Persistent operations** — plan objects with a state machine (assemble → embark → transit → land), optionally HTN (hierarchical task network) planning.
+* **Coordinator auctions** — the theatre bidding idea is a contract-net / combinatorial-auction problem; needs reserve prices and commitment costs.
+* Flip-flopping is a *horizon* problem: a one-turn evaluation sees two plans as near-equal, so noise picks differently each turn. Two complementary fixes: **hysteresis** (penalty for changing plan) and **progress shaping** (evaluation credits "transport loaded and halfway there", e.g. distance-discounted value of the objective).
+
+## Tuning & evaluation
+
+* Tuning ~10 heuristic weights with **CMA-ES, SPSA or Bayesian optimisation (Optuna)** is cheap and is not neuroevolution; it won't overfit if every evaluation spans all maps.
+* **Procedural map generator** (random planar graphs, clustered "continents", bonuses) — strongest guard against overfitting; also tests auto-theatre detection.
+* **Variance reduction** — duplicate games (same seed, rotated seats), common random numbers, seat-order balancing.
+* **Ratings** — TrueSkill / Plackett–Luce / Bradley–Terry for multiplayer placements; **SPRT** (as used by chess engine testing) to stop a head-to-head once significant.
+
+## Neural nets on variable maps (deferred)
+
+**Graph neural networks** answer the input/output question: territories are nodes with features (owner, armies, production…), adjacency is edges, and the same network runs on any map, emitting per-node / per-edge action scores. Still deferred on cost; a cheaper first step would be a GNN used only as a value function inside search.
+
+## Hidden information (later)
+
+Risk already has a small hidden element — card hands (count public, types hidden) — a good testbed. Shogun adds sealed bids (turn order, ninja, ronin), which are *simultaneous* decisions rather than fog of war.
+
+| Approach | Effect on behaviour |
+|---|---|
+| Plug in the mean | Miscalibrated: uncertainty pulls win probabilities toward 50%, so it is overconfident in favourable attacks and too timid about long shots |
+| Worst case | Hesitant, turtles |
+| Best case / last seen | Reckless |
+| Determinization (PIMC): sample N consistent states, solve each, vote | Mostly calibrated; never scouts, bluffs or conceals (assumes everyone sees everything) |
+| ISMCTS (Cowling et al. 2012) | Fixes strategy fusion |
+| Belief tracking (particle filter / per-territory distributions widening with time since last seen) | Supplies the samples to the above |
+
+Hidden information doesn't inherently make an AI bolder or more hesitant — the aggregation method does. Sample honestly, then apply the explicit risk parameter. Sealed bids are best handled as small simultaneous games (discretised bid levels, regret matching / CFR-style or sampled best response).
+
+---
+
+# Architecture for AI exploration
+
+## Goals
+
+1. Any agent plays any ruleset on any map through one interface.
+2. Agents are built from interchangeable components so a single component can be ablated (e.g. same MCTS, different multiplayer backup).
+3. Headless, deterministic, parallel tournaments at max speed.
+4. Logs are replayable and separate from visualisation.
+5. The core can later be embedded in a real game (web and/or Godot).
+
+## Layers
+
+```
+ map + ruleset data (JSON/TOML)
+          │
+ ┌────────▼─────────┐
+ │ Engine / forward │  GameState, Rules, chance nodes, observations
+ │ model            │
+ └────────┬─────────┘
+          │  Agent interface (observation in, action out)
+ ┌────────▼─────────┐
+ │ AI component     │  evaluators, battle oracles, search skeletons,
+ │ library          │  backup policies, rollouts, planners
+ └────────┬─────────┘
+          │  agents built from config
+ ┌────────▼─────────┐
+ │ Arena            │  scheduler, seeds, parallel runner, results store
+ └────────┬─────────┘
+          │  game logs, results, decision traces
+ ┌────────▼─────────┐
+ │ Analysis / viz   │  ratings, dashboards, replay viewer, tuner
+ └──────────────────┘
+```
+
+### 1. Engine / forward model
+
+* `GameState`: compact, cheap to clone, hashable (Zobrist) for transposition tables.
+* `Rules` interface (generic so Risk / naval Risk / Shogun / A&A-lite are separate implementations):
+  * `decision(state)` → whose decision and what kind: `Single(player)`, `Simultaneous(players)` (sealed bids — needed for Shogun, so present from day one), or `Chance`.
+  * `legal_actions(state, player)`
+  * `apply(state, action)`
+  * `chance_outcomes(state)` → `[(outcome, probability)]`, so search can **enumerate, bucket or sample**. Battles resolve through a pluggable battle oracle (dice simulation or Markov table — must be statistically identical; test this).
+  * `is_terminal`, `result` (placements/score vector), with turn limit + adjudication.
+* `observe(state, player)` → `Observation`. Identity for now, but agents only ever receive observations, so hidden information later doesn't require changing every agent.
+* Canonical actions are **micro-actions** (one deploy, one attack, one move). Macro-actions/scripts live in the AI layer and compile down to micro-actions.
+
+### 2. Agent interface
+
+```
+Agent
+  new_game(game_config, seat)
+  act(observation, legal_actions, budget) -> action      # or a bid for Simultaneous
+  notify(event)                                          # see others' actions / outcomes
+  end_game(result)
+```
+
+* Agents are stateful (needed for persistent plans / commitment).
+* `budget` is an iteration/node count for tournaments (reproducible, hardware-independent) and wall-clock for interactive play.
+* Agents may optionally return a **decision trace** (top-k candidates, scores, active plan, search stats) for logging.
+
+### 3. AI component library
+
+Components behind small interfaces, composed by config:
+
+| Component | Variants to compare |
+|---|---|
+| Evaluator `(state) → score vector` | BSR heuristic, influence-map, drafting-weight tables, weighted features; always a vector per player |
+| Battle oracle | exact Markov, Monte Carlo, cached table, conquest-chain DP |
+| Search skeleton | greedy, minimax/expectimax, MCTS, BRS, OEP, portfolio search |
+| Multiplayer backup policy | MaxN vector, Paranoid, BRS, scalarised (`own − max others`, rank) |
+| Chance handling | enumerate, bucket(k), sample |
+| Selection / prior | UCT, PUCT with heuristic prior, progressive widening |
+| Rollout | none (eval cutoff at depth d), random, heuristic script |
+| Action abstraction | raw micro-actions, scripted macros, theatre-level orders |
+| Strategy layer | fixed, posture → risk parameter |
+| Commitment | none, hysteresis penalty, persistent operation objects |
+| Determinizer (later) | none, PIMC, ISMCTS |
+
+Agents are declared as data, which is what makes ablation and tuning trivial:
+
+```toml
+[agent.mcts_paranoid]
+search = "mcts"
+backup = "paranoid"
+chance = { kind = "bucket", k = 4 }
+rollout = { kind = "cutoff", depth = 2 }
+evaluator = { kind = "weighted", weights = "tuned_v3" }
+iterations = 2000
+```
+
+A registry/factory builds agents from config; a config hash + git commit identifies an agent version in results.
+
+### 4. Arena
+
+* A **match** = (ruleset, map, seat→agent config, seed). Fully deterministic given these.
+* **Separate RNG streams**: game dice vs each agent's internal RNG, so changing one agent's randomness doesn't change the dice others see. For duplicate games, derive battle dice from a per-battle key (e.g. seed + turn + battle index) to get closer to common random numbers.
+* Schedulers: round robin, gauntlet (candidate vs fixed pool), duplicate (rotate seats over the same seed), SPRT head-to-head.
+* Parallel across cores (one game per worker).
+* Results store (SQLite to start, Parquet if large): one row per (game, seat) — agent id/config hash, map, ruleset, seat, placement, turns survived, final territories/production, decision time, nodes searched.
+* **Behaviour metrics**, not just win rate, aimed at the known failure modes: plan churn / flip-flop count (target or destination reversed within N turns), forces committed vs used, idle units, average attack odds taken.
+* Tuner (Optuna / CMA-ES) drives the arena as a black box over config parameters, evaluating across all maps.
+
+### 5. Logging & visualisation
+
+* **Game log** (JSONL): ruleset + map + seed + agent configs + action sequence. Exactly replayable, small. Default-on in tournaments.
+* **Event log**: derived by replaying (battles, captures, eliminations) — no need to store.
+* **Decision traces**: separate, optional stream; enabled for selected games/agents only.
+* Consumers, all independent of the engine run:
+  * replay viewer (web page: map as node-link graph or polygons, turn slider, decision trace side panel),
+  * analysis notebooks (ratings over time, win rate by seat/map, game length distributions, behaviour metrics),
+  * later a search tree inspector.
+* Map files carry node coordinates (polygons optional), so a new map is viewable immediately via a graph layout.
+
+### 6. Maps
+
+* One map format: territories, adjacency (land / sea / strait), regions & bonuses, coordinates, later sea zones and production.
+* Validator: symmetric adjacency, connected, every region non-empty.
+* Procedural generator for training/tuning sets; hand-made maps (classic, UK counties, US states, Japanese provinces) held out as test sets.
+
+### 7. Testing
+
+* Rules unit tests and property tests (armies conserved, no illegal states).
+* Perft-style legal action counts from fixed positions.
+* Determinism: same match → identical log.
+* Battle oracle equivalence: dice simulation vs Markov table, statistical test.
+* Benchmarks: games/sec with random agents, playouts/sec, as regression checks.
+
+---
+
+# Language choice
+
+Requirements: fast forward model and search (millions of state copies/playouts), comfortable scripting for experiments/tuning/analysis, and a path into a shipped game.
+
+| Option | Exploration | Speed | Embed in a game |
+|---|---|---|---|
+| Pure Python (+ Numba) | Excellent | Poor for branchy tree search; Numba helps array code, not object-heavy search | Poor |
+| JS / TypeScript | Good | Moderate | Web excellent; Godot no |
+| C# | Good | Good | Godot (C#) yes; web via Blazor/WASM awkward; Python bindings awkward |
+| C++ + pybind11 | Good via Python | Excellent | Godot GDExtension, web via Emscripten; slower to develop, easier to get memory bugs |
+| **Rust + PyO3 (maturin)** | Good via Python | Excellent | Godot via `godot-rust` (gdext), web via WASM (`wasm-bindgen`), native binaries |
+| Julia | Good | Excellent | Poor packaging into games |
+
+**Recommendation: Rust core + Python orchestration.**
+
+* **Rust**: engine, rules, battle oracles, evaluators, search skeletons, arena runner (rayon for parallelism). Arena-allocated trees (indices, not pointers) avoid borrow-checker pain in MCTS.
+* **Python** (via PyO3 bindings): tournament configs, Optuna/CMA-ES tuning, pandas/notebook analysis, plotting. Python can also implement the `Agent` interface directly for quick prototypes — slow, but fine to test an idea before porting the winners to Rust.
+* **Later**: the same Rust crate compiles to WASM for a web UI and to a GDExtension for Godot, so the original python/js/godot question becomes "which front end", not "which engine".
+* Cost: Rust's learning curve and compile times. If that is a blocker, C++ + pybind11 is the like-for-like alternative.
+* Avoid implementing the rules twice (e.g. Python prototype then Rust): Risk's rules are small enough to write in Rust from the start, and two implementations will drift.
+
+---
+
+# Roadmap
+
+1. **Core**: Rust Risk rules + classic map + random agent; JSONL game log; Python bindings; determinism, property and perft tests; benchmark.
+2. **Arena**: scheduler, parallel runner, SQLite results, TrueSkill ratings; port baseline agents from the old repo (passive, aggressive, pacifist, greedy BSR).
+3. **Battle oracle + first search**: Markov oracle and conquest-chain DP; MCTS skeleton with pluggable backup / chance / rollout; first ablations (MaxN vs Paranoid vs BRS on identical MCTS).
+4. **Maps & tuning**: map format, validator, the hand-made maps, procedural generator; Optuna tuning across maps; held-out map evaluation.
+5. **Strategy & commitment**: influence maps, auto theatres, coordinator auctions, persistent operations, risk-parameter strategy layer; behaviour metrics for flip-flopping.
+6. **Rule extensions**: naval/transport ruleset (where the commitment work gets tested properly), then multi-unit-type combat, then Shogun-style mechanics (sealed bids for turn order and ninja, castles, generals with large armies).
+7. **Front end**: replay viewer first, then playable UI (web via WASM or Godot via gdext).
+
+---
+
+# Implementation notes (phase 1, 2026-11-21)
+
+## Built
+
+- `crates/engine` contains:
+  - Risk rules: dealing, cards (escalating or fixed bonuses, wild cards, territory bonus, forced trades, taking a player's cards when they are eliminated), single-roll attacks and blitzes, occupying, fortifying (adjacent or along a connected path), and a turn limit with adjudication.
+  - The map format with a validator, and the procedural map generator.
+  - The battle oracle: exact roll tables, a DP over the Markov chain for P(win), expected survivors and the full outcome distribution, and `OracleDice`, which resolves a blitz in one draw.
+- `crates/ai` contains the `Agent` trait, decision traces, agent specs (`kind:key=value,...`), and the agents `random`, `passive`, `aggressive` and `greedy` (tunable, writes traces).
+- `crates/arena` is the CLI (`play`, `tournament`, `bench`, `mapgen`): JSONL logs, duplicate-format tournaments run in parallel, and `results.csv`.
+- `viewer/` is a static replay viewer: map, timeline, chart, action log, decision/plan panel.
+- `docs/log-format.md` is the contract between engine and viewer.
+
+## Design decisions
+
+- **The state has no RNG.** Randomness enters `apply` only through the `Dice` trait, so agents can't see future dice or the deck order. Search can pass its own dice (sampled, bucketed, oracle).
+- **Our own RNG** (xoshiro256**), pinned by a golden test, so logs replay identically across dependency upgrades. Dice, card draws, setup and each agent use separate streams.
+- **Actions are micro-actions.** `legal_actions` lists canonical counts (place 1 or all; occupy with the minimum, middle or maximum; fortify half or all). `apply` accepts any legal count.
+- Events go to a generic `EventSink`. `()` costs nothing in search loops and `Vec<Event>` collects them for logs.
+- **Tournaments:** each deal is played in every seat rotation with the same seed. Results come back in job order, so the output doesn't depend on the thread count (there's a test for this).
+
+## First numbers (16 threads, Twin Seas map, 4 players)
+
+| | |
+|---|---|
+| state clone | ~116 ns |
+| legal actions (mid-game) | ~32 ns |
+| P(win) lookup | ~2 ns |
+| full random game, 1 thread | ~0.4 ms (~1,260 games/s, 3.7M decisions/s) |
+| random games, 16 threads | ~12,800 games/s |
+| greedy games, 16 threads | ~5,200 games/s |
+
+`OracleDice::blitz` (1.5 µs) is currently *slower* than rolling a 20v15 blitz (0.27 µs), because it rebuilds the outcome distribution each call. Cache the distributions, or sample the per-roll tables, before using it in search.
+
+First tournament (1,200 games on 3 maps): `aggressive` 0.69 > `greedy` 0.66 > `greedy:attack_threshold=0.8` 0.63 >> `passive` 0.32 > `random` 0.19, where score is 1 for first place down to 0 for last. The one-step greedy heuristic doesn't yet beat simple aggression, which makes aggression a good baseline to beat. 18% of games hit the 200-round limit.
+
+## Parallelism and caching notes
+
+- Tournaments are embarrassingly parallel: one game per rayon task, and it scales close to linearly. Rust rules out data races at compile time (`Send`/`Sync`), so the shared `Arc<Map>` and rules need no locks.
+- For parallel MCTS, try **root parallelisation** first: independent trees whose statistics are merged at the end. Tree parallelisation with virtual loss is harder to get right. WASM builds would be single-threaded or need Web Workers.
+- What's worth caching:
+  - **Battle odds** (done), and whole outcome distributions (to do).
+  - A **transposition table within one search**. Turns made of many small actions create many transpositions: placing on A then B reaches the same state as B then A. Either key states by a Zobrist hash, or canonicalise action order to remove most transpositions at the source.
+  - **Reusing the subtree between decisions** in MCTS.
+  - Incremental feature updates (territory counts already are).
+- What isn't worth caching: whole states across games or turns. Army counts make exact repeats rare, so a global cache mostly costs memory. Grouping outcomes into buckets raises the hit rate within a search.
+
+## Next
+
+1. Python bindings (PyO3 + maturin), and TrueSkill / Plackett–Luce ratings plus SPRT in the analysis layer.
+2. Cache the oracle distributions. Add a Zobrist hash to `GameState`.
+3. An MCTS skeleton with pluggable backup policies (MaxN / Paranoid / BRS / scalarised), chance handling and rollouts. Its first job is to beat `aggressive`.
+4. More hand-made maps (UK counties and others), and Optuna tuning of `greedy` across generated maps, testing on held-out maps.

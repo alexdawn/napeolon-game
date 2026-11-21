@@ -1,0 +1,367 @@
+// Pure parsing + state reconstruction for game logs (docs/log-format.md v1).
+// No DOM access: this module is imported by the browser viewer and by node tests.
+
+export const SUPPORTED_VERSION = 1;
+
+/** Collects warnings, logging each distinct message once to the console. */
+function makeWarner(onWarn) {
+  const seen = new Map();
+  const list = [];
+  return {
+    list,
+    warn(key, msg) {
+      const n = (seen.get(key) || 0) + 1;
+      seen.set(key, n);
+      if (n === 1) {
+        list.push(msg);
+        if (onWarn) onWarn(msg);
+      }
+    },
+    counts: seen,
+  };
+}
+
+/**
+ * Parse JSONL text into a structured log.
+ * Never throws for bad lines; problems are reported in `warnings`.
+ * @returns {{header, setup, actions, turnEnds, result, warnings: string[], lineCount: number}}
+ */
+export function parseLog(text, { onWarn = (m) => console.warn('[log] ' + m) } = {}) {
+  const w = makeWarner(onWarn);
+  const out = { header: null, setup: null, actions: [], turnEnds: [], result: null, warnings: w.list, lineCount: 0 };
+  let start = 0;
+  let lineNo = 0;
+  const len = text.length;
+  while (start < len) {
+    let end = text.indexOf('\n', start);
+    if (end === -1) end = len;
+    const raw = text.slice(start, end).trim();
+    start = end + 1;
+    lineNo++;
+    if (!raw) continue;
+    out.lineCount++;
+    let obj;
+    try {
+      obj = JSON.parse(raw);
+    } catch (e) {
+      w.warn('badjson', `line ${lineNo}: invalid JSON (${e.message}); further bad lines not reported individually`);
+      continue;
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      w.warn('notobj', `line ${lineNo}: not a JSON object, ignored`);
+      continue;
+    }
+    switch (obj.type) {
+      case 'header':
+        if (out.header) w.warn('dupheader', `line ${lineNo}: duplicate header ignored`);
+        else out.header = obj;
+        if (obj.version !== undefined && obj.version !== SUPPORTED_VERSION) {
+          w.warn('version', `log version ${obj.version} differs from supported version ${SUPPORTED_VERSION}; trying anyway`);
+        }
+        break;
+      case 'setup':
+        if (out.setup) w.warn('dupsetup', `line ${lineNo}: duplicate setup ignored`);
+        else out.setup = obj;
+        break;
+      case 'action':
+        if (!Array.isArray(obj.events)) obj.events = [];
+        if (!obj.action || typeof obj.action !== 'object') obj.action = { kind: 'unknown' };
+        obj._turnEnd = null;
+        out.actions.push(obj);
+        break;
+      case 'turn_end':
+        obj._afterIndex = out.actions.length; // number of actions applied when this line was written
+        out.turnEnds.push(obj);
+        if (out.actions.length) out.actions[out.actions.length - 1]._turnEnd = obj;
+        break;
+      case 'result':
+        out.result = obj;
+        break;
+      default:
+        w.warn('type:' + obj.type, `unknown line type "${obj.type}" ignored`);
+    }
+  }
+  if (!out.setup) w.warn('nosetup', 'no setup line found; the board cannot be reconstructed');
+  if (!out.header) w.warn('noheader', 'no header line found');
+  return out;
+}
+
+/** Number of seats, inferred from the header or the data. */
+export function seatCount(log) {
+  if (log.header && Array.isArray(log.header.players) && log.header.players.length) {
+    return Math.max(...log.header.players.map((p, i) => (Number.isInteger(p.seat) ? p.seat : i))) + 1;
+  }
+  let n = 0;
+  if (log.setup) for (const o of log.setup.owner || []) if (Number.isInteger(o)) n = Math.max(n, o + 1);
+  for (const te of log.turnEnds) if (Array.isArray(te.territories)) n = Math.max(n, te.territories.length);
+  return n;
+}
+
+/** Initial board state from the setup line. */
+export function initialState(log) {
+  const setup = log.setup || { owner: [], armies: [] };
+  const owner = Int32Array.from(setup.owner || [], (x) => (Number.isInteger(x) ? x : -1));
+  const armies = Int32Array.from(setup.armies || [], (x) => Number(x) || 0);
+  const nSeats = seatCount(log);
+  return {
+    owner,
+    armies,
+    alive: new Array(nSeats).fill(true),
+    cards: new Array(nSeats).fill(0), // hand sizes, tracked from card events
+    gameOver: null,
+  };
+}
+
+export function cloneState(s) {
+  return {
+    owner: Int32Array.from(s.owner),
+    armies: Int32Array.from(s.armies),
+    alive: s.alive.slice(),
+    cards: s.cards.slice(),
+    gameOver: s.gameOver,
+  };
+}
+
+/**
+ * Apply one action's events to a state, in place.
+ * Unknown event kinds are ignored (reported via `warn`).
+ */
+export function applyAction(state, action, warn = defaultWarn) {
+  for (const ev of action.events) applyEvent(state, ev, warn);
+  return state;
+}
+
+const defaultWarned = new Set();
+function defaultWarn(key, msg) {
+  if (defaultWarned.has(key)) return;
+  defaultWarned.add(key);
+  console.warn('[log] ' + msg);
+}
+
+function inRange(state, t) {
+  return Number.isInteger(t) && t >= 0 && t < state.armies.length;
+}
+
+function ensureSeat(state, p) {
+  if (!Number.isInteger(p) || p < 0) return false;
+  while (state.alive.length <= p) { state.alive.push(true); state.cards.push(0); }
+  return true;
+}
+
+export function applyEvent(state, ev, warn = defaultWarn) {
+  if (!ev || typeof ev !== 'object') return;
+  switch (ev.kind) {
+    case 'placed':
+      if (inRange(state, ev.territory)) state.armies[ev.territory] += num(ev.count);
+      break;
+    case 'battle':
+      if (inRange(state, ev.from)) state.armies[ev.from] -= num(ev.attacker_losses);
+      if (inRange(state, ev.to)) state.armies[ev.to] -= num(ev.defender_losses);
+      break;
+    case 'conquered':
+      if (inRange(state, ev.to)) state.owner[ev.to] = ev.player;
+      break;
+    case 'moved':
+      if (inRange(state, ev.from)) state.armies[ev.from] -= num(ev.count);
+      if (inRange(state, ev.to)) state.armies[ev.to] += num(ev.count);
+      break;
+    case 'cards_traded':
+      if (ensureSeat(state, ev.player)) state.cards[ev.player] = Math.max(0, state.cards[ev.player] - (Array.isArray(ev.cards) ? ev.cards.length : 3));
+      break;
+    case 'card_drawn':
+      if (ensureSeat(state, ev.player)) state.cards[ev.player] += 1;
+      break;
+    case 'eliminated': {
+      if (ensureSeat(state, ev.player)) {
+        state.alive[ev.player] = false;
+        // cards_taken may be a count or a list of cards (spec is not explicit).
+        const taken = Array.isArray(ev.cards_taken) ? ev.cards_taken.length : Number.isFinite(ev.cards_taken) ? ev.cards_taken : state.cards[ev.player];
+        if (ensureSeat(state, ev.by)) state.cards[ev.by] += taken;
+        state.cards[ev.player] = 0;
+      }
+      break;
+    }
+    case 'game_over':
+      state.gameOver = ev.reason ?? 'unknown';
+      break;
+    case 'turn_started':
+      break;
+    default:
+      warn('event:' + ev.kind, `unknown event kind "${ev.kind}" ignored`);
+  }
+}
+
+function num(x) {
+  const n = Number(x);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * A replay over a parsed log with periodic snapshots for fast random access.
+ * Position p in [0, actions.length] means "state after the first p actions" (0 = setup).
+ */
+export class Replay {
+  constructor(log, { interval = 50, onWarn } = {}) {
+    this.log = log;
+    this.interval = Math.max(1, interval | 0);
+    const w = makeWarner(onWarn ?? ((m) => console.warn('[log] ' + m)));
+    this.warnings = w.list;
+    this._warn = w.warn;
+    this.snapshots = [];
+    const s = initialState(log);
+    this.snapshots.push(cloneState(s));
+    const acts = log.actions;
+    for (let i = 0; i < acts.length; i++) {
+      applyAction(s, acts[i], this._warn);
+      if ((i + 1) % this.interval === 0) this.snapshots.push(cloneState(s));
+    }
+    this.finalState = s;
+    this._cache = { pos: 0, state: cloneState(this.snapshots[0]) };
+  }
+
+  get length() { return this.log.actions.length; }
+
+  /** State after `pos` actions. Returned object must be treated as read-only. */
+  stateAt(pos) {
+    pos = Math.max(0, Math.min(this.length, pos | 0));
+    const c = this._cache;
+    const snapIdx = Math.floor(pos / this.interval);
+    const snapPos = snapIdx * this.interval;
+    // Step forward from the cache if it is closer than the nearest snapshot.
+    if (!(c.pos <= pos && c.pos >= snapPos)) {
+      c.state = cloneState(this.snapshots[snapIdx]);
+      c.pos = snapPos;
+    }
+    while (c.pos < pos) {
+      applyAction(c.state, this.log.actions[c.pos], this._warn);
+      c.pos++;
+    }
+    return c.state;
+  }
+}
+
+/** Per-seat totals from a state. */
+export function totals(state, nSeats) {
+  const territories = new Array(nSeats).fill(0);
+  const armies = new Array(nSeats).fill(0);
+  for (let t = 0; t < state.owner.length; t++) {
+    const o = state.owner[t];
+    if (o >= 0 && o < nSeats) { territories[o]++; armies[o] += state.armies[t]; }
+  }
+  return { territories, armies };
+}
+
+// ---------- human-readable text ----------
+
+export function makeNamer(map, header) {
+  const terr = (t) => {
+    if (t === null || t === undefined) return '?';
+    const m = map ? (map._byId ? map._byId.get(t) : (map.territories || []).find((x) => x.id === t)) : null;
+    return m ? m.name : `#${t}`;
+  };
+  const player = (p) => {
+    if (p === null || p === undefined) return '?';
+    const pl = header && Array.isArray(header.players) ? header.players.find((x) => x.seat === p) ?? header.players[p] : null;
+    return pl && pl.name ? pl.name : `Seat ${p}`;
+  };
+  return { terr, player };
+}
+
+const VERBS = {
+  place: 'places', trade_cards: 'trades cards', attack: 'attacks', blitz: 'blitzes', end_attack: 'ends attacks',
+  occupy: 'occupies', fortify: 'fortifies', end_turn: 'ends turn',
+};
+
+/** Text for an action object alone (no player/turn prefix), e.g. "blitz Redbank from Greyford". */
+export function describeActionObject(a, namer) {
+  if (!a || typeof a !== 'object') return '?';
+  const { terr } = namer;
+  switch (a.kind) {
+    case 'place': return `place ${a.count ?? '?'} on ${terr(a.territory)}`;
+    case 'trade_cards': return `trade cards${Array.isArray(a.cards) ? ` [${a.cards.join(', ')}]` : ''}`;
+    case 'attack': return `attack ${terr(a.to)} from ${terr(a.from)}${a.dice ? ` (${a.dice} dice)` : ''}`;
+    case 'blitz': return `blitz ${terr(a.to)} from ${terr(a.from)}`;
+    case 'end_attack': return 'end attack';
+    case 'occupy': return `occupy with ${a.count ?? '?'}`;
+    case 'fortify': return `fortify ${a.count ?? '?'} from ${terr(a.from)} to ${terr(a.to)}`;
+    case 'end_turn': return 'end turn';
+    default: return String(a.kind ?? '?');
+  }
+}
+
+/**
+ * Full sentence for an action line, e.g.
+ * "Turn 12 · greedy#0 blitzes Redbank from Greyford — lost 2, killed 3, conquered"
+ */
+export function describeAction(line, namer) {
+  const { terr, player } = namer;
+  const a = line.action || {};
+  const who = player(line.player);
+  const prefix = line.turn === 0 ? 'Setup' : `Turn ${line.turn ?? '?'}`;
+  let body;
+  const evs = line.events || [];
+  switch (a.kind) {
+    case 'place': body = `${who} places ${a.count ?? '?'} on ${terr(a.territory)}`; break;
+    case 'trade_cards': {
+      const tr = evs.find((e) => e.kind === 'cards_traded');
+      body = `${who} trades cards${tr && tr.armies != null ? ` for ${tr.armies} armies` : ''}`;
+      break;
+    }
+    case 'attack': body = `${who} attacks ${terr(a.to)} from ${terr(a.from)}${a.dice ? ` with ${a.dice} dice` : ''}`; break;
+    case 'blitz': body = `${who} blitzes ${terr(a.to)} from ${terr(a.from)}`; break;
+    case 'occupy': {
+      const mv = evs.find((e) => e.kind === 'moved');
+      body = `${who} moves ${a.count ?? '?'} into ${mv ? terr(mv.to) : 'conquered territory'}`;
+      break;
+    }
+    case 'fortify': body = `${who} fortifies ${terr(a.to)} with ${a.count ?? '?'} from ${terr(a.from)}`; break;
+    default: body = `${who} ${VERBS[a.kind] ?? String(a.kind ?? 'does something')}`;
+  }
+  const extras = [];
+  for (const e of evs) {
+    switch (e.kind) {
+      case 'battle': extras.push(`lost ${e.attacker_losses ?? 0}, killed ${e.defender_losses ?? 0}`); break;
+      case 'conquered': if (!['occupy'].includes(a.kind)) extras.push('conquered'); break;
+      case 'eliminated': extras.push(`eliminated ${player(e.player)}`); break;
+      case 'placed': if (e.source === 'card_bonus') extras.push(`+${e.count} card bonus on ${terr(e.territory)}`); break;
+      case 'moved': if (a.kind === 'attack' || a.kind === 'blitz') extras.push(`moved ${e.count ?? '?'} in`); break;
+      case 'card_drawn': extras.push('drew a card'); break;
+      case 'game_over': extras.push(`game over (${e.reason ?? '?'})`); break;
+      default: break;
+    }
+  }
+  return `${prefix} · ${body}${extras.length ? ' — ' + extras.join(', ') : ''}`;
+}
+
+/** Coarse category used for filtering the action list. */
+export function actionCategory(line) {
+  const k = line.action && line.action.kind;
+  if (k === 'place') return 'place';
+  if (k === 'attack' || k === 'blitz') return 'attack';
+  if (k === 'occupy') return 'occupy';
+  if (k === 'fortify') return 'fortify';
+  if (k === 'trade_cards') return 'cards';
+  return 'other'; // end_attack, end_turn, unknown
+}
+
+/** Territories involved in an action, for highlighting. */
+export function involvedTerritories(line) {
+  const a = line.action || {};
+  const out = { from: null, to: null, placed: [], conquered: [] };
+  if (Number.isInteger(a.from)) out.from = a.from;
+  if (Number.isInteger(a.to)) out.to = a.to;
+  if (a.kind === 'place' && Number.isInteger(a.territory)) out.placed.push(a.territory);
+  for (const e of line.events || []) {
+    if (e.kind === 'placed' && Number.isInteger(e.territory) && !out.placed.includes(e.territory)) out.placed.push(e.territory);
+    if (e.kind === 'conquered' && Number.isInteger(e.to)) out.conquered.push(e.to);
+    if (e.kind === 'moved' && out.from === null) { out.from = e.from; out.to = e.to; }
+  }
+  return out;
+}
+
+/** Index map from territory id to territory object (ids need not equal array indices). */
+export function indexMap(map) {
+  map._byId = new Map((map.territories || []).map((t) => [t.id, t]));
+  map._regionById = new Map((map.regions || []).map((r) => [r.id, r]));
+  return map;
+}

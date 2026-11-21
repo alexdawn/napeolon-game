@@ -1,0 +1,9 @@
+{
+  "name": "strategy-game-viewer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/",
+    "sample": "node samples/make-sample.mjs --seed 2"
+  }
+}

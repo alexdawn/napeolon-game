@@ -1,0 +1,111 @@
+//! Baseline agents (ported in spirit from the old python repo). They are reference points for
+//! ratings and give the benchmarks something cheap to play.
+
+use crate::util::{best_trade, is_border, threat};
+use crate::{ActContext, Agent, Decision};
+use engine::{Action, GameState, Observation, Phase, PlayerId, Rng};
+
+/// Uniform over the canonical legal actions.
+#[derive(Default)]
+pub struct RandomAgent {
+    rng: Option<Rng>,
+}
+
+impl Agent for RandomAgent {
+    fn kind(&self) -> &'static str {
+        "random"
+    }
+    fn new_game(&mut self, _seat: PlayerId, _state: &GameState, seed: u64) {
+        self.rng = Some(Rng::new(seed));
+    }
+    fn act(&mut self, _obs: Observation, legal: &[Action], _ctx: &ActContext) -> Decision {
+        let rng = self.rng.get_or_insert_with(|| Rng::new(0));
+        Decision::new(*rng.choose(legal).unwrap())
+    }
+}
+
+/// Reinforces its weakest territory and never attacks or fortifies.
+pub struct PassiveAgent;
+
+impl Agent for PassiveAgent {
+    fn kind(&self) -> &'static str {
+        "passive"
+    }
+    fn act(&mut self, obs: Observation, legal: &[Action], _ctx: &ActContext) -> Decision {
+        let s = obs.state;
+        if let Some(t) = best_trade(s, legal) {
+            return Decision::new(t);
+        }
+        let a = match s.phase {
+            Phase::SetupPlace | Phase::Reinforce | Phase::PlaceAfterTrade => {
+                let t = s.owned_by(s.current).min_by_key(|&t| (s.armies[t as usize], t)).unwrap();
+                let count = if s.phase == Phase::SetupPlace { 1 } else { s.pool };
+                Action::Place { territory: t, count }
+            }
+            Phase::Attack => Action::EndAttack,
+            Phase::Occupy { min, .. } => Action::Occupy { count: min },
+            Phase::Fortify => Action::EndTurn,
+            _ => legal[0],
+        };
+        Decision::new(a)
+    }
+}
+
+/// Stacks its largest border territory and blitzes anything it outnumbers.
+pub struct AggressiveAgent;
+
+impl Agent for AggressiveAgent {
+    fn kind(&self) -> &'static str {
+        "aggressive"
+    }
+    fn act(&mut self, obs: Observation, legal: &[Action], _ctx: &ActContext) -> Decision {
+        let s = obs.state;
+        let p = s.current;
+        if let Some(t) = best_trade(s, legal) {
+            return Decision::new(t);
+        }
+        let a = match s.phase {
+            Phase::SetupPlace | Phase::Reinforce | Phase::PlaceAfterTrade => {
+                let t = s
+                    .owned_by(p)
+                    .filter(|&t| is_border(s, t))
+                    .max_by_key(|&t| (s.armies[t as usize], std::cmp::Reverse(t)))
+                    .unwrap();
+                let count = if s.phase == Phase::SetupPlace { 1 } else { s.pool };
+                Action::Place { territory: t, count }
+            }
+            Phase::Attack => legal
+                .iter()
+                .filter_map(|a| match *a {
+                    Action::Blitz { from, to } if s.armies[from as usize] - 1 > s.armies[to as usize] => {
+                        Some(((s.armies[from as usize] * 100) / s.armies[to as usize], *a))
+                    }
+                    _ => None,
+                })
+                .max_by_key(|x| x.0)
+                .map(|x| x.1)
+                .unwrap_or(Action::EndAttack),
+            Phase::Occupy { from, .. } => Action::Occupy { count: s.armies[from as usize] - 1 },
+            Phase::Fortify => {
+                // Move the biggest interior stack to the most threatened connected border.
+                legal
+                    .iter()
+                    .filter_map(|a| match *a {
+                        Action::Fortify { from, to, count }
+                            if count == s.armies[from as usize] - 1
+                                && !is_border(s, from)
+                                && is_border(s, to) =>
+                        {
+                            Some(((count, threat(s, to)), *a))
+                        }
+                        _ => None,
+                    })
+                    .max_by_key(|x| x.0)
+                    .map(|x| x.1)
+                    .unwrap_or(Action::EndTurn)
+            }
+            _ => legal[0],
+        };
+        Decision::new(a)
+    }
+}

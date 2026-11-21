@@ -1,0 +1,63 @@
+//! Small board-analysis helpers shared by the heuristic agents.
+
+use engine::cards;
+use engine::{Action, GameState, PlayerId, TerritoryId};
+
+/// Total armies of other players adjacent to `t`.
+pub fn threat(s: &GameState, t: TerritoryId) -> u32 {
+    let me = s.owner[t as usize];
+    s.map
+        .neighbours(t)
+        .iter()
+        .filter(|&&n| s.owner[n as usize] != me)
+        .map(|&n| s.armies[n as usize])
+        .sum()
+}
+
+pub fn is_border(s: &GameState, t: TerritoryId) -> bool {
+    let me = s.owner[t as usize];
+    s.map.neighbours(t).iter().any(|&n| s.owner[n as usize] != me)
+}
+
+/// Fraction of region `r` owned by `p`.
+pub fn region_share(s: &GameState, p: PlayerId, r: u16) -> f64 {
+    let m = s.map.region_members(r);
+    m.iter().filter(|&&t| s.owner[t as usize] == p).count() as f64 / m.len() as f64
+}
+
+/// The most valuable trade in the current hand, if any. Trades from `legal` are scored by
+/// armies gained plus the territory bonus.
+pub fn best_trade(s: &GameState, legal: &[Action]) -> Option<Action> {
+    let p = s.current;
+    let hand = &s.hands[p as usize];
+    legal
+        .iter()
+        .filter_map(|a| match a {
+            Action::TradeCards { cards: idx } => {
+                let set = [hand[idx[0] as usize], hand[idx[1] as usize], hand[idx[2] as usize]];
+                let owned_bonus = set
+                    .iter()
+                    .filter_map(|c| c.territory)
+                    .any(|t| s.owner[t as usize] == p) as u32;
+                let fixed = cards::set_value_fixed(set).unwrap_or(0);
+                Some((fixed * 10 + owned_bonus, *a))
+            }
+            _ => None,
+        })
+        .max_by_key(|x| x.0)
+        .map(|x| x.1)
+}
+
+pub fn fmt_action(s: &GameState, a: &Action) -> String {
+    let n = |t: &TerritoryId| s.map.territory_name(*t).to_string();
+    match a {
+        Action::Place { territory, count } => format!("place {count} on {}", n(territory)),
+        Action::TradeCards { .. } => "trade cards".into(),
+        Action::Attack { from, to, dice } => format!("attack {} from {} ({dice} dice)", n(to), n(from)),
+        Action::Blitz { from, to } => format!("blitz {} from {}", n(to), n(from)),
+        Action::EndAttack => "end attack".into(),
+        Action::Occupy { count } => format!("occupy with {count}"),
+        Action::Fortify { from, to, count } => format!("fortify {count} {} -> {}", n(from), n(to)),
+        Action::EndTurn => "end turn".into(),
+    }
+}
