@@ -26,7 +26,10 @@ const CATEGORIES = [
 const ROW_H = 26;
 
 export class ActionLog {
-  constructor(listEl, filtersEl, countEl, { onSelect }) {
+  constructor(listEl, filtersEl, countEl, { onSelect, onHover }) {
+    this.onHover = onHover;
+    this.trail = null; // {start, end, current}: rows in this range get step numbers
+    this.linked = new Set();
     this.listEl = listEl;
     this.filtersEl = filtersEl;
     this.countEl = countEl;
@@ -40,6 +43,13 @@ export class ActionLog {
     this.listEl.appendChild(this.spacer);
     this.listEl.addEventListener('scroll', () => this.renderRows());
     new ResizeObserver(() => this.renderRows()).observe(this.listEl);
+    let hovered = null;
+    this.listEl.addEventListener('mouseover', (e) => {
+      const row = e.target.closest('.row-item');
+      const idx = row ? Number(row.dataset.idx) : null;
+      if (idx !== hovered) { hovered = idx; if (this.onHover) this.onHover(idx); }
+    });
+    this.listEl.addEventListener('mouseleave', () => { hovered = null; if (this.onHover) this.onHover(null); });
     this.listEl.addEventListener('click', (e) => {
       const row = e.target.closest('.row-item');
       if (row) this.onSelect(Number(row.dataset.idx));
@@ -117,6 +127,23 @@ export class ActionLog {
     return ans;
   }
 
+  /** Rows in [start, end) show their step number within the turn. */
+  setTrail(trail) { this.trail = trail; }
+
+  /** Highlight rows for these action indices (hover link from the map); scrolls the first into view. */
+  setLinked(idxs) {
+    this.linked = new Set(idxs || []);
+    this.renderRows(true);
+    if (this.linked.size) {
+      const first = Math.min(...this.linked);
+      const row = this.visible.indexOf(first);
+      const el = this.listEl;
+      if (row >= 0 && (row * ROW_H < el.scrollTop || row * ROW_H + ROW_H > el.scrollTop + el.clientHeight)) {
+        el.scrollTop = Math.max(0, row * ROW_H - el.clientHeight / 3);
+      }
+    }
+  }
+
   setCurrent(idx) {
     this.current = idx;
     this.renderRows(true);
@@ -155,9 +182,13 @@ export class ActionLog {
       const prev = r > 0 ? this.actions[this.visible[r - 1]] : null;
       const cls = ['row-item'];
       if (r === cur) cls.push('current');
+      if (this.linked.has(i)) cls.push('linked');
+      const tr = this.trail;
+      const inTrail = tr && i >= tr.start && i < tr.end;
       if (prev && prev.turn !== a.turn) cls.push('turn-start');
       frag.appendChild(h('div', { class: cls.join(' '), style: { top: `${r * ROW_H}px` }, 'data-idx': String(i), title: txt },
         h('span', { class: 'seq' }, a.seq ?? i),
+        inTrail ? h('span', { class: `step${i > tr.current ? ' future' : ''}`, title: 'Step in this turn' }, i - tr.start + 1) : null,
         h('span', { class: 'sw', style: { background: seatColor(a.player) } }),
         h('span', { class: 'txt' }, txt),
         a.decision ? h('span', { class: 'dec', title: 'Has decision trace' }, '◆') : null));
@@ -193,13 +224,50 @@ function eventText(e, namer) {
   }
 }
 
+export function formatStat(k, v) {
+  if (typeof v === 'number') {
+    if (/(_us|_micros)$/.test(k)) return v >= 1000 ? `${(v / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })} ms` : `${v} µs`;
+    if (/_ms$/.test(k)) return v >= 1000 ? `${(v / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })} s` : `${v} ms`;
+    if (Number.isInteger(v)) return v.toLocaleString();
+    return v.toLocaleString(undefined, { maximumFractionDigits: Math.abs(v) < 1 ? 3 : 2 });
+  }
+  if (typeof v === 'boolean' || typeof v === 'string') return String(v);
+  return JSON.stringify(v);
+}
+
+const PLAN_KEYS = new Set(['label', 'detail', 'children']);
+
+/** Label parts of a plan node, plus any extra scalar fields (player, turn, visits, value...) as muted key=value. */
+function planLabel(node) {
+  const out = [];
+  if (Number.isInteger(node.player)) out.push(h('span', { class: 'who', style: { background: seatColor(node.player) }, title: `seat ${node.player}` }));
+  out.push(h('span', {}, node.label ?? '(unnamed)'));
+  if (node.detail != null) out.push(h('span', { class: 'detail' }, String(node.detail)));
+  const extra = Object.entries(node).filter(([k, v]) => !PLAN_KEYS.has(k) && k !== 'player' && (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean'));
+  if (extra.length) out.push(h('span', { class: 'kv' }, extra.map(([k, v]) => `${k}=${formatStat(k, v)}`).join(' · ')));
+  return out;
+}
+
+/**
+ * Render a plan tree. Single-child chains (e.g. an MCTS principal variation spanning several turns)
+ * are flattened into a numbered list instead of nesting one level per move.
+ */
 function planNode(node, depth) {
   if (!node || typeof node !== 'object') return h('div', { class: 'leaf' }, String(node));
-  const label = [h('span', {}, node.label ?? '(unnamed)'), node.detail ? h('span', { class: 'detail' }, String(node.detail)) : null];
-  const kids = Array.isArray(node.children) ? node.children : [];
-  if (!kids.length) return h('div', { class: 'leaf' }, ...label);
-  const d = h('details', { open: depth < 2 }, h('summary', {}, ...label, h('span', { class: 'detail' }, `(${kids.length})`)));
-  for (const k of kids) d.appendChild(planNode(k, depth + 1));
+  const kids = (n) => (Array.isArray(n.children) ? n.children.filter((c) => c && typeof c === 'object') : []);
+  const chain = [];
+  let cur = node;
+  while (kids(cur).length === 1) { cur = kids(cur)[0]; chain.push(cur); }
+  const tail = kids(cur);
+  if (!chain.length && !tail.length) return h('div', { class: 'leaf' }, ...planLabel(node));
+  const count = chain.length >= 2 ? `(${chain.length} steps)` : `(${chain.length + tail.length})`;
+  const d = h('details', { open: depth < 2 }, h('summary', {}, ...planLabel(node), h('span', { class: 'detail' }, count)));
+  if (chain.length >= 2) {
+    d.appendChild(h('ol', { class: 'pv' }, chain.map((n) => h('li', {}, ...planLabel(n)))));
+    for (const k of tail) d.appendChild(planNode(k, depth + 1));
+  } else {
+    for (const k of kids(node)) d.appendChild(planNode(k, depth + 1));
+  }
   return d;
 }
 
@@ -234,10 +302,16 @@ export class DecisionPanel {
       const scores = d.candidates.map((c) => Number(c?.score)).filter(Number.isFinite);
       const maxAbs = Math.max(1e-9, ...scores.map(Math.abs));
       const tbody = h('tbody');
+      // Spec: candidates[0] is the action taken unless decision.chosen says otherwise.
+      let chosenIdx = Number.isInteger(d.chosen) ? d.chosen : 0;
+      if (!d.candidates[chosenIdx] || (!Number.isInteger(d.chosen) && !sameAction(d.candidates[0]?.action, line.action))) {
+        const m = d.candidates.findIndex((c) => sameAction(c?.action, line.action));
+        if (m >= 0) chosenIdx = m;
+      }
       d.candidates.forEach((c, i) => {
         if (!c || typeof c !== 'object') return;
         const s = Number(c.score);
-        const chosen = sameAction(c.action, line.action);
+        const chosen = i === chosenIdx;
         tbody.appendChild(h('tr', { class: chosen ? 'chosen' : null, title: chosen ? 'Chosen action' : null },
           h('td', { class: 'num muted' }, i + 1),
           h('td', {}, describeActionObject(c.action, namer), chosen ? ' ✓' : ''),
@@ -262,9 +336,9 @@ export class DecisionPanel {
 
     if (d.stats && typeof d.stats === 'object') {
       el.appendChild(h('h4', {}, 'Stats'));
-      el.appendChild(h('dl', { class: 'stats' }, Object.entries(d.stats).flatMap(([k, v]) => [
-        h('dt', {}, k), h('dd', {}, typeof v === 'object' ? JSON.stringify(v) : String(v)),
-      ])));
+      el.appendChild(h('div', { class: 'stat-tiles' }, Object.entries(d.stats).map(([k, v]) =>
+        h('div', { class: 'stat-tile', title: `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}` },
+          h('div', { class: 'k' }, (typeof v === 'number' ? k.replace(/_(us|ms|micros)$/, '') : k).replace(/_/g, ' ')), h('div', { class: 'v' }, formatStat(k, v))))));
     }
 
     const known = new Set(['agent', 'summary', 'candidates', 'plan', 'stats']);

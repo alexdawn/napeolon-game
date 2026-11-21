@@ -31,3 +31,10 @@ Layout:
 - `viewer/`: replay viewer
 - `maps/`: map files
 - `runs/`: output (git-ignored)
+
+## Licences
+
+Code is MIT. Map data has its own licences. See `maps/SOURCES.md` for full details:
+- `maps/us-states.*`: US Census cartographic boundary files, public domain.
+- `maps/gb-historic-counties.*`: Contains OS data © Crown copyright and database right 2015 (Open Government Licence v3).
+- `maps/japan-provinces.*`: derived from Miru Lab province data, licensed **CC BY-SA 4.0**. These files must be redistributed under the same licence.

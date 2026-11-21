@@ -3,3 +3,7 @@
 **/node_modules
 __pycache__/
 *.pyc
+
+# Map build pipeline: raw downloads and virtualenv
+/tools/mapbuild/cache/
+/tools/mapbuild/.venv/

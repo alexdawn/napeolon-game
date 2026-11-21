@@ -288,6 +288,163 @@ impl Dice for OracleDice<'_> {
     }
 }
 
+/// Precomputed final-outcome distributions for blitz battles up to `max` x `max`. Each cell is
+/// built on first use (thread-safe) and stored both as a CDF (binary search) and as a Walker
+/// alias table (O(1) sampling). Share one sampler between threads via `&` or `Arc`.
+pub struct BlitzSampler {
+    odds: BattleOdds,
+    cells: Vec<std::sync::OnceLock<BlitzCell>>,
+}
+
+struct BlitzCell {
+    /// Final `(attackers_left, defenders_left)`.
+    outcomes: Box<[(u32, u32)]>,
+    cdf: Box<[f64]>,
+    alias_prob: Box<[f64]>,
+    alias_idx: Box<[u32]>,
+}
+
+impl BlitzSampler {
+    pub fn new(max: usize) -> Self {
+        let odds = BattleOdds::new(max);
+        let cells = (0..(max + 1) * (max + 1)).map(|_| std::sync::OnceLock::new()).collect();
+        BlitzSampler { odds, cells }
+    }
+
+    pub fn odds(&self) -> &BattleOdds {
+        &self.odds
+    }
+
+    /// Build every cell now, instead of on first use (e.g. before timing anything).
+    pub fn warm(&self) {
+        let m = self.odds.max() as u32;
+        for a in 1..=m {
+            for d in 1..=m {
+                self.cell(a, d);
+            }
+        }
+    }
+
+    fn cell(&self, a: u32, d: u32) -> &BlitzCell {
+        let i = a as usize * (self.odds.max() + 1) + d as usize;
+        self.cells[i].get_or_init(|| {
+            let dist = self.odds.outcome_distribution(a, d);
+            let outcomes: Box<[(u32, u32)]> = dist.iter().map(|x| (x.0, x.1)).collect();
+            let mut acc = 0.0;
+            let mut cdf: Box<[f64]> = dist.iter().map(|x| { acc += x.2; acc }).collect();
+            *cdf.last_mut().unwrap() = 1.0;
+            let (alias_prob, alias_idx) = alias_table(&dist.iter().map(|x| x.2).collect::<Vec<_>>());
+            BlitzCell { outcomes, cdf, alias_prob, alias_idx }
+        })
+    }
+
+    fn in_range(&self, a: u32, d: u32) -> bool {
+        (a as usize) <= self.odds.max() && (d as usize) <= self.odds.max()
+    }
+
+    /// Sample the remaining armies `(attackers_left, defenders_left)` with a uniform `u` in [0, 1), by binary search on the CDF.
+    #[inline]
+    pub fn sample_cdf(&self, a: u32, d: u32, u: f64) -> (u32, u32) {
+        let c = self.cell(a, d);
+        let i = c.cdf.partition_point(|&x| x <= u).min(c.cdf.len() - 1);
+        c.outcomes[i]
+    }
+
+    /// Sample with the alias method using one 64-bit random word.
+    #[inline]
+    pub fn sample_alias(&self, a: u32, d: u32, bits: u64) -> (u32, u32) {
+        let c = self.cell(a, d);
+        let n = c.outcomes.len() as u64;
+        let i = (((bits >> 32) * n) >> 32) as usize;
+        let u = (bits & 0xFFFF_FFFF) as f64 * (1.0 / 4_294_967_296.0);
+        if u < c.alias_prob[i] { c.outcomes[i] } else { c.outcomes[c.alias_idx[i] as usize] }
+    }
+}
+
+/// Walker/Vose alias table for a discrete distribution.
+fn alias_table(p: &[f64]) -> (Box<[f64]>, Box<[u32]>) {
+    let n = p.len();
+    let mut prob = vec![0.0; n];
+    let mut alias = vec![0u32; n];
+    let mut scaled: Vec<f64> = p.iter().map(|x| x * n as f64).collect();
+    let (mut small, mut large): (Vec<usize>, Vec<usize>) = (0..n).partition(|&i| scaled[i] < 1.0);
+    while !small.is_empty() && !large.is_empty() {
+        let s = small.pop().unwrap();
+        let l = *large.last().unwrap();
+        prob[s] = scaled[s];
+        alias[s] = l as u32;
+        scaled[l] -= 1.0 - scaled[s];
+        if scaled[l] < 1.0 {
+            large.pop();
+            small.push(l);
+        }
+    }
+    for i in large.into_iter().chain(small) {
+        prob[i] = 1.0;
+    }
+    (prob.into(), alias.into())
+}
+
+/// How a `SampledDice` resolves blitzes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlitzMethod {
+    /// Roll by roll, each roll drawn from the exact single-roll table (one random draw per roll).
+    RollTable,
+    /// One draw from the cached outcome distribution, by binary search on the CDF.
+    Cdf,
+    /// One draw from the cached outcome distribution, by the alias method.
+    Alias,
+}
+
+/// Fast dice for simulation inside search. All methods are statistically identical to
+/// `RngDice` (see tests) but draw fewer random numbers.
+pub struct SampledDice<'a> {
+    pub sampler: &'a BlitzSampler,
+    pub rng: Rng,
+    pub method: BlitzMethod,
+}
+
+impl Dice for SampledDice<'_> {
+    #[inline]
+    fn roll(&mut self, att: u8, def: u8) -> RollLosses {
+        let r = self.rng.f64();
+        let table = self.sampler.odds.roll_table(att, def);
+        let mut acc = 0.0;
+        for &(al, dl, p) in table {
+            acc += p;
+            if r < acc {
+                return (al, dl);
+            }
+        }
+        let last = table[table.len() - 1];
+        (last.0, last.1)
+    }
+
+    fn blitz(&mut self, attackers: u32, defenders: u32) -> (u32, u32, u32) {
+        let cached = self.method != BlitzMethod::RollTable && self.sampler.in_range(attackers, defenders);
+        if !cached {
+            // Default roll-by-roll loop, using `roll` above.
+            let (mut a, mut d, mut rolls) = (attackers, defenders, 0);
+            while a > 0 && d > 0 {
+                let (al, dl) = self.roll(a.min(3) as u8, d.min(2) as u8);
+                a -= al as u32;
+                d -= dl as u32;
+                rolls += 1;
+            }
+            return (attackers - a, defenders - d, rolls);
+        }
+        let (a, d) = match self.method {
+            BlitzMethod::Cdf => self.sampler.sample_cdf(attackers, defenders, self.rng.f64()),
+            _ => self.sampler.sample_alias(attackers, defenders, self.rng.next_u64()),
+        };
+        (attackers - a, defenders - d, 0)
+    }
+
+    fn below(&mut self, n: u32) -> u32 {
+        self.rng.below(n)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,6 +505,72 @@ mod tests {
         let expected = o.p_win(a, d);
         let se = (expected * (1.0 - expected) / n as f64).sqrt();
         assert!((p - expected).abs() < 5.0 * se, "sim {p} vs exact {expected}");
+    }
+
+    /// Chi-square goodness of fit of each blitz method against the exact outcome distribution.
+    #[test]
+    fn sampled_dice_match_exact_distribution() {
+        let sampler = BlitzSampler::new(30);
+        for &(a, d) in &[(1u32, 1u32), (3, 2), (8, 6), (20, 15)] {
+            let exact = sampler.odds().outcome_distribution(a, d);
+            let n = 200_000;
+            let mut methods: Vec<(&str, Box<dyn Dice + '_>)> = vec![
+                ("rolled", Box::new(RngDice::new(Rng::new(a as u64 * 31 + d as u64)))),
+            ];
+            for m in [BlitzMethod::RollTable, BlitzMethod::Cdf, BlitzMethod::Alias] {
+                methods.push((
+                    "sampled",
+                    Box::new(SampledDice { sampler: &sampler, rng: Rng::new(7 + a as u64 + d as u64), method: m }),
+                ));
+            }
+            for (name, dice) in methods.iter_mut() {
+                let mut counts = std::collections::HashMap::new();
+                for _ in 0..n {
+                    let (al, dl, _) = dice.blitz(a, d);
+                    *counts.entry((a - al, d - dl)).or_insert(0u64) += 1;
+                }
+                // Pool outcomes with expected count < 5 into one bin.
+                let (mut chi2, mut bins, mut pooled_e, mut pooled_o) = (0.0, 0, 0.0, 0.0);
+                for &(x, y, p) in &exact {
+                    let e = p * n as f64;
+                    let o = *counts.get(&(x, y)).unwrap_or(&0) as f64;
+                    if e < 5.0 {
+                        pooled_e += e;
+                        pooled_o += o;
+                    } else {
+                        chi2 += (o - e).powi(2) / e;
+                        bins += 1;
+                    }
+                }
+                if pooled_e > 0.0 {
+                    chi2 += (pooled_o - pooled_e).powi(2) / pooled_e.max(1e-9);
+                    bins += 1;
+                }
+                let dof = (bins - 1).max(1) as f64;
+                // Generous bound (~ mean + 6 sd) so the test is not flaky but catches real bias.
+                let bound = dof + 6.0 * (2.0 * dof).sqrt() + 10.0;
+                assert!(chi2 < bound, "{name} {a}v{d}: chi2 {chi2:.1} over {dof} dof");
+                let total: u64 = counts.values().sum();
+                assert_eq!(total, n);
+            }
+        }
+    }
+
+    #[test]
+    fn alias_table_reproduces_probabilities() {
+        let p = [0.1, 0.5, 0.05, 0.35];
+        let (prob, alias) = alias_table(&p);
+        let n = p.len() as f64;
+        for (j, &pj) in p.iter().enumerate() {
+            // P(j) = (prob[j] + sum over i aliasing to j of (1 - prob[i])) / n
+            let mut q = prob[j];
+            for i in 0..p.len() {
+                if alias[i] as usize == j && i != j {
+                    q += 1.0 - prob[i];
+                }
+            }
+            assert!((q / n - pj).abs() < 1e-12, "outcome {j}");
+        }
     }
 
     #[test]

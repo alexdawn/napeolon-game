@@ -1,0 +1,9 @@
+# Map build pipeline (tools/mapbuild). Install into tools/mapbuild/.venv:
+#   python3 -m venv tools/mapbuild/.venv && tools/mapbuild/.venv/bin/pip install -r tools/mapbuild/requirements.txt
+shapely==2.2.0
+pyproj==3.8.0
+pyshp==3.1.9
+numpy==2.5.5
+certifi==2026.11.20
+# Only needed by preview.py (PNG previews for reviewing maps).
+pillow==13.0.0

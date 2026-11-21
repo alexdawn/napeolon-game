@@ -29,6 +29,17 @@ Identifiers:
 - `adjacency` lists undirected edges, each pair only once.
 - No polygons yet. Draw territories as nodes and adjacency as edges. Edges between territories in different regions are worth highlighting (e.g. dashed).
 
+### Optional shapes file (`maps/<id>.shapes.json`)
+
+```json
+{"id": "us-states", "width": 1000, "height": 620,
+ "territories": [{"id": 0, "paths": [[[x, y], [x, y], ...], ...]}]}
+```
+
+- Same coordinate space as the map file, with y pointing down. Each path is one ring and is implicitly closed (the first point is not repeated).
+- A territory may have several rings: islands, or holes such as lakes. Draw them with the even-odd fill rule.
+- Shared borders are identical between neighbours.
+
 ## Game log (`*.jsonl`)
 
 The file has one JSON object per line, and every line has a `type` field. A complete game is laid out as:
@@ -139,7 +150,7 @@ This is the agent's explanation of the decision. Every field is optional.
 ```
 
 - `candidates` is sorted best first.
-- `plan` is a tree of `{label, detail?, children?}` nodes. Future search agents will use it for theatres, operations and search trees.
+- `plan` is a tree of `{label, detail?, children?}` nodes, optionally with `player`, `turn`, `visits` and `value`. Future search agents will use it for theatres, operations and search trees.
 - `stats` holds free-form numbers.
 
 ### `turn_end`

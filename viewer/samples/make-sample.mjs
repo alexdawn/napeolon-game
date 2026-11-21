@@ -250,6 +250,51 @@ export function generate({ map, mapFile = 'maps/twin-seas.json', players: nPlaye
     };
   }
 
+  // MCTS-style trace: a principal variation spanning several turns and players, plus alternatives.
+  function mctsPlan(p, best, iterations) {
+    const turnsAhead = 2 + randInt(3);
+    const chain = [];
+    let visits = Math.floor(iterations * (0.35 + rng() * 0.3));
+    let q = 0.45 + rng() * 0.3;
+    chain.push({ label: `T${turn} ${players[p].name}: blitz ${name(best.to)} from ${name(best.from)}`, detail: `visits ${visits} · Q ${q.toFixed(2)}`, player: p, turn });
+    const live = players.map((x) => x.seat).filter((s) => alive[s]);
+    let seatIdx = live.indexOf(p);
+    for (let k = 1; k <= turnsAhead; k++) {
+      seatIdx = (seatIdx + 1) % live.length;
+      const s = live[seatIdx];
+      const own = owner.map((o, t) => (o === s ? t : -1)).filter((t) => t >= 0);
+      const plies = 1 + randInt(2);
+      for (let j = 0; j < plies && own.length; j++) {
+        visits = Math.max(1, Math.floor(visits * (0.4 + rng() * 0.4)));
+        q = Math.min(0.99, Math.max(0.01, q + (rng() - 0.5) * 0.1));
+        const from = own[randInt(own.length)];
+        const targets = adj[from].filter((n) => owner[n] !== s);
+        const label = targets.length && rng() < 0.7
+          ? `T${turn + k} ${players[s].name}: blitz ${name(targets[randInt(targets.length)])} from ${name(from)}`
+          : `T${turn + k} ${players[s].name}: place ${2 + randInt(4)} on ${name(from)}`;
+        chain.push({ label, detail: `visits ${visits} · Q ${q.toFixed(2)}`, player: s, turn: turn + k });
+      }
+    }
+    // Nest the chain: each node's only child is the next move.
+    for (let i = chain.length - 2; i >= 0; i--) chain[i].children = [chain[i + 1]];
+    const alts = attackOptions(p).slice(1, 3).map((o) => ({
+      label: `blitz ${name(o.to)} from ${name(o.from)}`,
+      detail: `visits ${Math.floor(iterations * rng() * 0.2)} · Q ${(o.pw * 0.6).toFixed(2)}`,
+      children: [],
+    }));
+    return {
+      plan: {
+        label: 'Search tree',
+        detail: `${iterations} iterations, ${turnsAhead} turns ahead`,
+        children: [
+          { label: 'Principal variation', detail: `${chain.length} plies`, children: [chain[0]] },
+          ...(alts.length ? [{ label: 'Alternatives at root', children: alts }] : []),
+        ],
+      },
+      stats: { iterations, tree_depth: chain.length + randInt(3), turns_ahead: turnsAhead, nodes: iterations * (3 + randInt(4)), best_visits: chain[0] ? Number(chain[0].detail.split(' ')[1]) : 0, value: Math.round(q * 1000) / 1000, time_us: iterations * (40 + randInt(30)) },
+    };
+  }
+
   function eliminate(victim, by, events) {
     alive[victim] = false;
     const taken = hands[victim].length;
@@ -339,8 +384,10 @@ export function generate({ map, mapFile = 'maps/twin-seas.json', players: nPlaye
           })),
           { action: { kind: 'end_attack' }, score: 0 },
         ],
-        plan: makePlan(p, best),
-        stats: { time_us: 100 + randInt(400), nodes: p === 1 ? 2000 : 0, ...(p === 1 ? { max_depth: 3 + randInt(4) } : {}) },
+        ...(players[p].agent === 'mcts' ? mctsPlan(p, best, players[p].config.iterations ?? 2000) : {
+          plan: makePlan(p, best),
+          stats: { time_us: 100 + randInt(400), nodes: 0 },
+        }),
       } : null;
       emit(turn, round, p, 'attack', action, events, decision);
       if (gameOver) return;

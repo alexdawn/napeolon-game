@@ -296,7 +296,24 @@ Requirements: fast forward model and search (millions of state copies/playouts),
 | random games, 16 threads | ~12,800 games/s |
 | greedy games, 16 threads | ~5,200 games/s |
 
-`OracleDice::blitz` (1.5 µs) is currently *slower* than rolling a 20v15 blitz (0.27 µs), because it rebuilds the outcome distribution each call. Cache the distributions, or sample the per-roll tables, before using it in search.
+**Blitz resolution experiment.** Times are per blitz in ns. All methods are verified against the exact distribution with a chi-square test.
+
+| battle | rolled dice | oracle, rebuilt each call | per-roll table | cached CDF | cached alias |
+|---|---|---|---|---|---|
+| 2v1 | 17 | 53 | 12 | 7.8 | 7.9 |
+| 3v2 | 33 | 104 | 16 | 9.2 | 7.6 |
+| 5v3 | 56 | 178 | 24 | 9.3 | 8.9 |
+| 10v8 | 139 | 538 | 68 | 11.6 | 9.3 |
+| 20v15 | 276 | 1,522 | 132 | 13.0 | 9.9 |
+| 40v30 | 550 | 4,958 | 263 | 15.8 | 8.5 |
+
+- The old oracle was slow only because it rebuilt the distribution on every call.
+- Cached, the cost is roughly constant: 2x faster than rolling for tiny battles, up to 65x for big ones.
+- The per-roll table halves the cost of rolling by using one random draw per roll instead of five dice plus sorting.
+- Warming every cell up to 60x60 takes 19 ms and is done once (cells otherwise fill lazily and thread-safely).
+- End to end, random playouts only get about 9% faster (407 µs down to 370 µs). Most battles are small, and random games are dominated by move generation and single-roll attacks.
+- The bigger gain for search is that the cached distributions are what chance-node enumeration and bucketing need.
+- Use `SampledDice` (alias) inside search, and keep `RngDice` for the real game.
 
 First tournament (1,200 games on 3 maps): `aggressive` 0.69 > `greedy` 0.66 > `greedy:attack_threshold=0.8` 0.63 >> `passive` 0.32 > `random` 0.19, where score is 1 for first place down to 0 for last. The one-step greedy heuristic doesn't yet beat simple aggression, which makes aggression a good baseline to beat. 18% of games hit the 200-round limit.
 
@@ -314,6 +331,25 @@ First tournament (1,200 games on 3 maps): `aggressive` 0.69 > `greedy` 0.66 > `g
 ## Next
 
 1. Python bindings (PyO3 + maturin), and TrueSkill / Plackett–Luce ratings plus SPRT in the analysis layer.
-2. Cache the oracle distributions. Add a Zobrist hash to `GameState`.
+2. Add a Zobrist hash to `GameState`. Bucketed chance nodes from `BlitzSampler`'s CDFs.
 3. An MCTS skeleton with pluggable backup policies (MaxN / Paranoid / BRS / scalarised), chance handling and rollouts. Its first job is to beat `aggressive`.
 4. More hand-made maps (UK counties and others), and Optuna tuning of `greedy` across generated maps, testing on held-out maps.
+
+## MCTS baseline (2026-11-21)
+
+`crates/ai/src/mcts.rs`: open-loop UCT with a MaxN-style reward vector (`backup=paranoid` is the alternative), coarse action filtering, `aggressive` rollouts for 4 player-turns, then a share-based evaluation.
+
+How deep the search reaches (4 players, Twin Seas map), in player-turns beyond the current one:
+
+| iterations | ms/decision | tree mean | tree deepest (typical) | rollout end |
+|---|---|---|---|---|
+| 100 | 1 | 0.36 | 1.2 | ~4 |
+| 500 | 5 | 0.44 | 1.5 | ~4 |
+| 2,000 | 23 | 0.55 | 1.9 | ~4 |
+| 10,000 | 105 | 0.74 | 2.3 | ~4 |
+
+Tournament (480 games, 3 maps): `greedy` 0.757 > `mcts:iterations=2000` 0.472 ≈ `mcts` 0.464 > `mcts:backup=paranoid` 0.433 > `aggressive` 0.377.
+
+- MCTS beats `aggressive` but not `greedy`.
+- 4x the iterations made no measurable difference, so the bottleneck is the rollout policy and evaluation, not the budget.
+- Next: greedy rollouts and a better evaluation; macro-actions so the tree reaches the next round; tree reuse within a turn.

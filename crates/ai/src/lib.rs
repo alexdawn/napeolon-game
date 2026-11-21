@@ -6,6 +6,7 @@
 
 pub mod baseline;
 pub mod greedy;
+pub mod mcts;
 pub mod util;
 
 use engine::{Action, Event, GameResult, GameState, Observation, PlayerId};
@@ -121,7 +122,7 @@ impl AgentSpec {
     }
 }
 
-pub const AGENT_KINDS: &[&str] = &["random", "passive", "aggressive", "greedy"];
+pub const AGENT_KINDS: &[&str] = &["random", "passive", "aggressive", "greedy", "mcts"];
 
 pub fn build_agent(spec: &AgentSpec) -> Result<Box<dyn Agent>, String> {
     let params = Value::Object(spec.params.clone());
@@ -131,6 +132,7 @@ pub fn build_agent(spec: &AgentSpec) -> Result<Box<dyn Agent>, String> {
         "passive" => Box::new(baseline::PassiveAgent),
         "aggressive" => Box::new(baseline::AggressiveAgent),
         "greedy" => Box::new(greedy::GreedyAgent::new(serde_json::from_value(params).map_err(bad)?)),
+        "mcts" => Box::new(mcts::MctsAgent::new(serde_json::from_value(params).map_err(bad)?)),
         other => return Err(format!("unknown agent kind '{other}', known: {AGENT_KINDS:?}")),
     })
 }

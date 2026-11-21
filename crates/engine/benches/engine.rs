@@ -1,6 +1,7 @@
 //! Micro-benchmarks of the engine's hot paths: `cargo bench -p engine`.
 
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use engine::battle::{BlitzMethod, BlitzSampler, SampledDice};
 use engine::*;
 use std::sync::Arc;
 
@@ -25,15 +26,61 @@ fn mid_game(players: u8) -> GameState {
 }
 
 fn random_playout(s: &GameState, seed: u64) -> u32 {
+    random_playout_with(s, seed, &mut RngDice::for_game(seed))
+}
+
+fn random_playout_with(s: &GameState, seed: u64, dice: &mut dyn Dice) -> u32 {
     let mut s = s.clone();
-    let mut dice = RngDice::for_game(seed);
     let mut r = Rng::new(seed);
     let mut legal = Vec::new();
     while !s.is_over() {
         s.legal_actions_into(&mut legal);
-        s.apply(*r.choose(&legal).unwrap(), &mut dice, &mut ()).unwrap();
+        s.apply(*r.choose(&legal).unwrap(), dice, &mut ()).unwrap();
     }
     s.turn
+}
+
+/// Blitz resolution methods compared across battle sizes.
+fn blitz_methods(c: &mut Criterion) {
+    let sampler = BlitzSampler::new(60);
+    sampler.warm();
+    let odds = BattleOdds::new(60);
+    let mut g = c.benchmark_group("blitz");
+    for &(a, d) in &[(2u32, 1u32), (3, 2), (5, 3), (10, 8), (20, 15), (40, 30)] {
+        let id = format!("{a}v{d}");
+        let mut rolled = RngDice::new(Rng::new(1));
+        g.bench_with_input(BenchmarkId::new("rolled", &id), &(a, d), |b, &(a, d)| {
+            b.iter(|| rolled.blitz(black_box(a), black_box(d)))
+        });
+        let mut old = OracleDice { odds: &odds, rng: Rng::new(1) };
+        g.bench_with_input(BenchmarkId::new("oracle_rebuild", &id), &(a, d), |b, &(a, d)| {
+            b.iter(|| old.blitz(black_box(a), black_box(d)))
+        });
+        for (name, m) in [("roll_table", BlitzMethod::RollTable), ("cached_cdf", BlitzMethod::Cdf), ("cached_alias", BlitzMethod::Alias)] {
+            let mut sd = SampledDice { sampler: &sampler, rng: Rng::new(1), method: m };
+            g.bench_with_input(BenchmarkId::new(name, &id), &(a, d), |b, &(a, d)| {
+                b.iter(|| sd.blitz(black_box(a), black_box(d)))
+            });
+        }
+    }
+    g.finish();
+
+    // Whole random games: does the dice method matter end to end?
+    let start = GameState::new(map(), Arc::new(RulesConfig { max_rounds: 100, ..Default::default() }), 4, 1);
+    let mut g = c.benchmark_group("playout_dice");
+    let mut seed = 0;
+    g.bench_function("rolled", |b| b.iter(|| { seed += 1; random_playout(&start, seed) }));
+    for (name, m) in [("roll_table", BlitzMethod::RollTable), ("cached_cdf", BlitzMethod::Cdf), ("cached_alias", BlitzMethod::Alias)] {
+        g.bench_function(name, |b| {
+            b.iter(|| {
+                seed += 1;
+                let mut d = SampledDice { sampler: &sampler, rng: Rng::new(seed), method: m };
+                random_playout_with(&start, seed, &mut d)
+            })
+        });
+    }
+    g.finish();
+    c.bench_function("blitz_sampler_warm_60", |b| b.iter(|| BlitzSampler::new(60).warm()));
 }
 
 fn benches(c: &mut Criterion) {
@@ -62,5 +109,5 @@ fn benches(c: &mut Criterion) {
     });
 }
 
-criterion_group!(engine_benches, benches);
+criterion_group!(engine_benches, benches, blitz_methods);
 criterion_main!(engine_benches);

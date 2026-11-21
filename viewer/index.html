@@ -44,7 +44,14 @@
       <div class="card map-card">
         <div class="map-head">
           <div id="status-line" class="status-line"></div>
+          <div class="seg" id="trail-toggle" role="radiogroup" aria-label="Map trail">
+            <button data-trail="action" title="Show only the selected action (key 1)">Action</button>
+            <button data-trail="sofar" class="on" title="Show the current turn up to the selected action (key 2)">Turn so far</button>
+            <button data-trail="turn" title="Show the whole turn of the selected action, including later steps (key 3)">Whole turn</button>
+            <button data-trail="steps" title="Step and play turn by turn, showing each finished turn (key 4)">Turn steps</button>
+          </div>
         </div>
+        <div id="turn-summary" class="turn-summary"></div>
         <div id="map" class="map-wrap" aria-label="Map"></div>
         <div id="result-banner" class="result-banner" hidden></div>
       </div>

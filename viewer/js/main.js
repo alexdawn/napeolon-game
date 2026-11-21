@@ -1,10 +1,11 @@
 // Entry point: loading (URL params, file pickers, drag-and-drop) and wiring the views together.
-import { parseLog, Replay, seatCount, makeNamer, indexMap } from './log.js';
+import { parseLog, Replay, seatCount, makeNamer, indexMap, describeAction } from './log.js';
 import { MapView, fallbackMap } from './map.js';
 import { LineChart } from './chart.js';
 import { Timeline } from './timeline.js';
 import { ActionLog, DecisionPanel, PlayerLegend, RegionLegend, ResultBanner, resultText } from './panels.js';
 import { seatColor } from './colors.js';
+import { turnGroups, buildTrail, summarizeTurn } from './trail.js';
 
 const REPO_ROOT = new URL('../../', import.meta.url); // viewer/js/main.js -> repo root
 const $ = (id) => document.getElementById(id);
@@ -18,11 +19,19 @@ const app = {
   log: null, map: null, replay: null, namer: null, nSeats: 0, pos: 0,
   warnings: [], logName: '', mapName: '',
   turnStarts: [], // positions where a new turn begins (pos = index of first action of the turn)
+  groups: null, // turnGroups(actions)
+  trailMode: 'sofar', // action | sofar | turn | steps
+  marks: [],
 };
 
 // ---------------------------------------------------------------- views
 
-const mapView = new MapView($('map'), { onTerritoryClick: () => {} });
+const mapView = new MapView($('map'), {
+  onTerritoryClick: () => {},
+  onMarkHover: (m) => actionLog.setLinked(m ? m.idxs : null),
+  onMarkClick: (m) => { timeline.pause(); timeline.seek(m.idxs[m.idxs.length - 1] + 1); },
+  describeMark: (m) => m.idxs.map((i, k) => `${m.steps[k]}. ${describeAction(app.log.actions[i], app.namer)}`).join('\n'),
+});
 const chart = new LineChart($('chart'), {
   onSeek: (te) => timeline.seek(te._afterIndex),
 });
@@ -31,7 +40,44 @@ chartLegend.className = 'filters';
 $('chart').after(chartLegend);
 const actionLog = new ActionLog($('action-log'), $('log-filters'), $('log-count'), {
   onSelect: (idx) => { timeline.pause(); timeline.seek(idx + 1); },
+  onHover: (idx) => hoverAction(idx),
 });
+
+/** Log row hover -> emphasise the matching trail mark, or preview the action if it is not drawn. */
+function hoverAction(idx) {
+  if (idx === null || !app.log) { mapView.hover(null); return; }
+  const keys = new Set(app.marks.filter((m) => m.idxs.includes(idx)).map((m) => m.key));
+  if (keys.size) { mapView.hover(keys); return; }
+  const [s] = app.groups.range(app.groups.groupOf[idx]);
+  mapView.hover(null, buildTrail(app.log.actions, { turnStart: s, from: idx, to: idx + 1, current: idx }));
+}
+
+// ---------------------------------------------------------------- trail mode
+
+const TRAIL_MODES = ['action', 'sofar', 'turn', 'steps'];
+function setTrailMode(mode, { rerender = true } = {}) {
+  if (!TRAIL_MODES.includes(mode)) return;
+  app.trailMode = mode;
+  try { localStorage.setItem('viewer.trail', mode); } catch { /* storage unavailable */ }
+  document.querySelectorAll('#trail-toggle button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.trail === mode);
+    b.setAttribute('aria-checked', String(b.dataset.trail === mode));
+  });
+  timeline.stepTurns = mode === 'steps';
+  if (!rerender || !app.replay) return;
+  // Turn steps shows finished turns: snap to the end of the current turn.
+  if (mode === 'steps' && !isTurnBoundary(app.pos)) timeline.seek(turnBoundary(app.pos, +1));
+  else render(app.pos);
+}
+function isTurnBoundary(pos) { return pos === 0 || pos === app.replay.length || app.turnStarts.includes(pos); }
+document.querySelectorAll('#trail-toggle button').forEach((b) => b.addEventListener('click', () => setTrailMode(b.dataset.trail)));
+document.addEventListener('keydown', (e) => {
+  const tag = e.target?.tagName || '';
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = Number(e.key);
+  if (k >= 1 && k <= 4) { setTrailMode(TRAIL_MODES[k - 1]); e.preventDefault(); }
+});
+
 const decisionPanel = new DecisionPanel($('decision'));
 const playerLegend = new PlayerLegend($('player-legend'));
 const regionLegend = new RegionLegend($('region-legend'));
@@ -73,7 +119,8 @@ function render(pos) {
   app.pos = pos;
   const state = app.replay.stateAt(pos);
   const line = pos > 0 ? app.log.actions[pos - 1] : null;
-  mapView.render(state, line);
+  mapView.renderState(state);
+  renderTrail(pos);
   timeline.show(pos);
   actionLog.setCurrent(pos - 1);
   decisionPanel.show(line, app.namer, app.log.header);
@@ -86,9 +133,33 @@ function render(pos) {
   clearTimeout(hashTimer);
   hashTimer = setTimeout(() => {
     const url = new URL(location.href);
-    url.hash = `pos=${pos}`;
+    url.hash = `pos=${pos}&trail=${app.trailMode}`;
     history.replaceState(null, '', url);
   }, 250);
+}
+
+function renderTrail(pos) {
+  const idx = pos - 1;
+  const sumEl = $('turn-summary');
+  if (idx < 0) {
+    app.marks = [];
+    mapView.drawTrail([]);
+    actionLog.setTrail(null);
+    sumEl.textContent = '';
+    return;
+  }
+  const [s, e] = app.groups.range(app.groups.groupOf[idx]);
+  const mode = app.trailMode;
+  const from = mode === 'action' ? idx : s;
+  const to = mode === 'action' || mode === 'sofar' ? idx + 1 : e;
+  app.marks = buildTrail(app.log.actions, { turnStart: s, from, to, current: idx, fade: mode === 'steps' ? 'soft' : 'strong' });
+  mapView.drawTrail(app.marks);
+  actionLog.setTrail({ start: s, end: to, current: idx, from });
+  const line = app.log.actions[idx];
+  sumEl.textContent = '';
+  const b = document.createElement('b');
+  b.textContent = line.turn === 0 ? 'Setup' : `Turn ${line.turn} · ${app.namer.player(line.player)}`;
+  sumEl.append(b, ` — step ${idx - s + 1} of ${e - s}${pos === e ? ' (turn complete)' : ''}: ${summarizeTurn(app.log.actions, s, e, app.namer)}`);
 }
 
 function renderStatus(line, seat) {
@@ -196,10 +267,8 @@ function start(initialPos) {
   console.info(`[viewer] replay built: ${app.replay.snapshots.length} snapshots in ${(performance.now() - t0).toFixed(0)} ms`);
   app.nSeats = seatCount(log);
   app.namer = makeNamer(map, log.header);
-  app.turnStarts = [];
-  for (let i = 0; i < log.actions.length; i++) {
-    if (i === 0 || log.actions[i].turn !== log.actions[i - 1].turn) app.turnStarts.push(i);
-  }
+  app.groups = turnGroups(log.actions);
+  app.turnStarts = app.groups.starts;
   setWarnings([...(app.parseWarnings || []), ...replayWarnings, ...extra]);
 
   const h = log.header || {};
@@ -323,6 +392,9 @@ async function init() {
   const logParam = params.get('log');
   const mapParam = params.get('map');
   const hashPos = Number((location.hash.match(/pos=(\d+)/) || [])[1]);
+  try { const saved = localStorage.getItem('viewer.trail'); if (TRAIL_MODES.includes(saved)) setTrailMode(saved, { rerender: false }); } catch { /* ignore */ }
+  const hashTrail = (location.hash.match(/trail=(\w+)/) || [])[1];
+  if (hashTrail) setTrailMode(hashTrail, { rerender: false });
   if (!logParam) { await showEmpty(); return; }
   try {
     // Params resolve relative to the page (viewer/), so "../runs/x.jsonl" and "samples/x.jsonl" both work.

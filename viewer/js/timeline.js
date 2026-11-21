@@ -17,6 +17,7 @@ export class Timeline {
     this.playing = false;
     this.speed = 10;
     this.byTurn = false;
+    this.stepTurns = false; // turn-steps mode: arrows and play move a whole turn at a time
     this.slider = root.querySelector('[data-role=slider]');
     this.posLabel = root.querySelector('[data-role=pos]');
     this.playBtn = root.querySelector('[data-act=play]');
@@ -67,8 +68,8 @@ export class Timeline {
     switch (act) {
       case 'start': this.pause(); this.seek(0); break;
       case 'end': this.pause(); this.seek(this.length); break;
-      case 'back': this.pause(); this.seek(this.pos - 1); break;
-      case 'fwd': this.pause(); this.seek(this.pos + 1); break;
+      case 'back': this.pause(); this.seek(this.stepTurns ? this.turnBoundary(this.pos, -1) : this.pos - 1); break;
+      case 'fwd': this.pause(); this.seek(this.stepTurns ? this.turnBoundary(this.pos, +1) : this.pos + 1); break;
       case 'prev-turn': this.pause(); this.seek(this.turnBoundary(this.pos, -1)); break;
       case 'next-turn': this.pause(); this.seek(this.turnBoundary(this.pos, +1)); break;
       case 'play': this.playing ? this.pause() : this.play(); break;
@@ -92,7 +93,7 @@ export class Timeline {
         let target = this.pos;
         const steps = Math.floor(acc);
         acc -= steps;
-        for (let i = 0; i < steps; i++) target = this.byTurn ? this.turnBoundary(target, +1) : target + 1;
+        for (let i = 0; i < steps; i++) target = this.byTurn || this.stepTurns ? this.turnBoundary(target, +1) : target + 1;
         target = Math.min(target, this.length);
         this.seek(target);
         if (target >= this.length) { this.pause(); return; }
