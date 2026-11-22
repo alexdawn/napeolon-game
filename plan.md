@@ -259,7 +259,7 @@ Requirements: fast forward model and search (millions of state copies/playouts),
 3. **Battle oracle + first search**: Markov oracle and conquest-chain DP; MCTS skeleton with pluggable backup / chance / rollout; first ablations (MaxN vs Paranoid vs BRS on identical MCTS).
 4. **Maps & tuning**: map format, validator, the hand-made maps, procedural generator; Optuna tuning across maps; held-out map evaluation.
 5. **Strategy & commitment**: influence maps, auto theatres, coordinator auctions, persistent operations, risk-parameter strategy layer; behaviour metrics for flip-flopping.
-6. **Rule extensions**: naval/transport ruleset (where the commitment work gets tested properly), then multi-unit-type combat, then Shogun-style mechanics (sealed bids for turn order and ninja, castles, generals with large armies).
+6. **Rule extensions**: naval/transport ruleset (draft: `docs/rules-naval.md`, where the commitment work gets tested properly), then multi-unit-type combat, then Shogun-style mechanics (sealed bids for turn order and ninja, castles, generals with large armies).
 7. **Front end**: replay viewer first, then playable UI (web via WASM or Godot via gdext).
 
 ---
@@ -352,4 +352,5 @@ Tournament (480 games, 3 maps): `greedy` 0.757 > `mcts:iterations=2000` 0.472 â‰
 
 - MCTS beats `aggressive` but not `greedy`.
 - 4x the iterations made no measurable difference, so the bottleneck is the rollout policy and evaluation, not the budget.
-- Next: greedy rollouts and a better evaluation; macro-actions so the tree reaches the next round; tree reuse within a turn.
+- Next: greedy rollouts and a better evaluation (task brief: `docs/tasks/mcts-greedy-rollouts.md`); macro-actions so the tree reaches the next round; tree reuse within a turn.
+- Outcome bucketing (explicit chance nodes) reduces noise and makes decisions depend on how the battle went, but it adds branching, so it doesn't deepen the tree. It's low priority while the estimates are biased; revisit together with macro-actions.

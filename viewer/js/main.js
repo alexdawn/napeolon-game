@@ -6,6 +6,7 @@ import { Timeline } from './timeline.js';
 import { ActionLog, DecisionPanel, PlayerLegend, RegionLegend, ResultBanner, resultText } from './panels.js';
 import { seatColor } from './colors.js';
 import { turnGroups, buildTrail, summarizeTurn } from './trail.js';
+import { analyzeShapes, isShapesFile, shapesPathFor } from './shapes.js';
 
 const REPO_ROOT = new URL('../../', import.meta.url); // viewer/js/main.js -> repo root
 const $ = (id) => document.getElementById(id);
@@ -215,10 +216,48 @@ async function fetchText(url) {
   return res.text();
 }
 
-function loadMapObject(obj, name) {
+function loadMapObject(obj, name, url = null) {
   if (!obj || !Array.isArray(obj.territories)) throw new Error(`${name} does not look like a map file (no territories array)`);
+  if (isShapesFile(obj)) throw new Error(`${name} is a shapes file, not a map`);
+  if (app.shapes && app.shapes.id && obj.id && app.shapes.id !== obj.id) app.shapes = null; // shapes belong to another map
   app.map = indexMap(obj);
   app.mapName = name;
+  app.mapUrl = url;
+}
+
+function loadShapesObject(obj, name) {
+  if (!isShapesFile(obj)) throw new Error(`${name} does not look like a shapes file (territories[].paths)`);
+  app.shapes = obj;
+  app.shapesName = name;
+}
+
+/**
+ * Look for a shapes file for the current map: the explicit `shapes=` param, else
+ * <map path>.shapes.json next to the map, else maps/<id>.shapes.json. Missing files are fine.
+ */
+async function tryShapes(explicitUrl) {
+  if (!app.map) return;
+  const candidates = [];
+  if (explicitUrl) candidates.push(explicitUrl);
+  else {
+    if (app.shapes && (!app.shapes.id || app.shapes.id === app.map.id)) return; // already have matching shapes
+    if (app.mapUrl) { const p = shapesPathFor(app.mapUrl.href); if (p) candidates.push(new URL(p)); }
+    if (app.map.id) candidates.push(new URL(`maps/${app.map.id}.shapes.json`, REPO_ROOT));
+  }
+  const seen = new Set();
+  for (const url of candidates) {
+    if (seen.has(url.href)) continue;
+    seen.add(url.href);
+    try {
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      loadShapesObject(await res.json(), url.pathname.split('/').pop());
+      return;
+    } catch (e) {
+      if (explicitUrl) throw e;
+    }
+  }
+  if (explicitUrl) throw new Error(`could not load shapes ${explicitUrl}`);
 }
 
 function loadLogText(text, name) {
@@ -237,7 +276,7 @@ async function tryHeaderMap() {
   if (!mf) return false;
   try {
     const url = new URL(mf, REPO_ROOT);
-    loadMapObject(JSON.parse(await fetchText(url)), mf);
+    loadMapObject(JSON.parse(await fetchText(url)), mf, url);
     return true;
   } catch (e) {
     console.warn('[viewer] could not load header map_file', mf, e);
@@ -269,6 +308,13 @@ function start(initialPos) {
   app.namer = makeNamer(map, log.header);
   app.groups = turnGroups(log.actions);
   app.turnStarts = app.groups.starts;
+  let shapeInfo = null;
+  if (app.shapes && app.map) {
+    const t1 = performance.now();
+    shapeInfo = analyzeShapes(map, app.shapes);
+    console.info(`[viewer] shapes ${app.shapesName}: ${shapeInfo.paths.size} territories, ${shapeInfo.seaLanes.length} sea lanes, in ${(performance.now() - t1).toFixed(0)} ms`);
+    extra.push(...shapeInfo.warnings.map((w) => `shapes: ${w}`));
+  }
   setWarnings([...(app.parseWarnings || []), ...replayWarnings, ...extra]);
 
   const h = log.header || {};
@@ -278,7 +324,7 @@ function start(initialPos) {
 
   ui.empty.hidden = true;
   ui.app.hidden = false;
-  mapView.setMap(map, app.namer);
+  mapView.setMap(map, app.namer, shapeInfo);
   playerLegend.setPlayers(h, app.nSeats, app.namer);
   regionLegend.setMap(map);
   chart.setData(log.turnEnds, app.nSeats, app.namer);
@@ -300,7 +346,7 @@ function start(initialPos) {
 }
 
 async function loadFiles(files) {
-  let logFile = null, mapFile = null;
+  let logFile = null, mapFile = null, shapesFile = null;
   for (const f of files) {
     if (/\.jsonl$/i.test(f.name) || /\.txt$/i.test(f.name)) { logFile = f; continue; }
     if (/\.json$/i.test(f.name)) {
@@ -308,6 +354,7 @@ async function loadFiles(files) {
       const text = await f.text();
       try {
         const obj = JSON.parse(text);
+        if (isShapesFile(obj)) { shapesFile = { f, obj }; continue; }
         if (Array.isArray(obj.territories)) { mapFile = { f, obj }; continue; }
       } catch { /* probably JSONL */ }
       logFile = f;
@@ -317,6 +364,7 @@ async function loadFiles(files) {
   }
   try {
     if (mapFile) loadMapObject(mapFile.obj, mapFile.f.name);
+    if (shapesFile) loadShapesObject(shapesFile.obj, shapesFile.f.name);
     if (logFile) {
       loadLogText(await logFile.text(), logFile.name);
       if (!mapFile && (!app.map || (app.log.header?.map_id && app.map.id !== app.log.header.map_id))) {
@@ -324,8 +372,9 @@ async function loadFiles(files) {
         await tryHeaderMap();
       }
     }
+    if (!shapesFile) await tryShapes();
     if (app.log) start(logFile ? 0 : app.pos);
-    else if (mapFile) setNotice(`Loaded map ${mapFile.f.name}. Now load a game log.`);
+    else if (mapFile || shapesFile) setNotice(`Loaded ${[mapFile?.f.name, shapesFile?.f.name].filter(Boolean).join(' and ')}. Now load a game log.`);
   } catch (e) {
     console.error(e);
     setNotice(`Could not load: ${e.message}`);
@@ -391,6 +440,7 @@ async function init() {
   const params = new URLSearchParams(location.search);
   const logParam = params.get('log');
   const mapParam = params.get('map');
+  const shapesParam = params.get('shapes');
   const hashPos = Number((location.hash.match(/pos=(\d+)/) || [])[1]);
   try { const saved = localStorage.getItem('viewer.trail'); if (TRAIL_MODES.includes(saved)) setTrailMode(saved, { rerender: false }); } catch { /* ignore */ }
   const hashTrail = (location.hash.match(/trail=(\w+)/) || [])[1];
@@ -406,10 +456,13 @@ async function init() {
     ]);
     loadLogText(logText, logParam.split('/').pop());
     if (mapText) {
-      try { loadMapObject(JSON.parse(mapText), mapParam); } catch (e) { mapError = e; }
+      try { loadMapObject(JSON.parse(mapText), mapParam, new URL(mapParam, location.href)); } catch (e) { mapError = e; }
     }
     if (!app.map) await tryHeaderMap();
+    let shapesError = null;
+    try { await tryShapes(shapesParam ? new URL(shapesParam, location.href) : null); } catch (e) { shapesError = e; }
     start(hashPos);
+    if (shapesError) setNotice(`Could not load shapes "${shapesParam}" (${shapesError.message}); drawing territories as nodes.`);
     if (mapError) setNotice(`Could not load map "${mapParam}" (${mapError.message}); ${app.map ? `using ${app.mapName} from the log header instead` : 'showing a fallback layout'}.`);
   } catch (e) {
     console.error(e);

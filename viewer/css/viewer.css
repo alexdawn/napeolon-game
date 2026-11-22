@@ -17,6 +17,12 @@
   --label-halo: #fcfcfb;
   --hl: #0b0b0b;
   --move: #1c5cab;
+  --shape-alpha: 0.5;
+  --shape-stroke: rgb(255 255 255 / 85%);
+  --region-border: #45443f;
+  --coast: #77766f;
+  --sea: #2f73b0;
+  --sea-bg: #edf2f6;
   --row-hover: #eceae5;
   --row-current: #dce9fa;
   --shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 1px 8px rgb(0 0 0 / 4%);
@@ -45,6 +51,12 @@
     --label-halo: #1a1a19;
     --hl: #f0efec;
     --move: #86b6ef;
+    --shape-alpha: 0.42;
+    --shape-stroke: rgb(0 0 0 / 55%);
+    --region-border: #d9d8d1;
+    --coast: #9a9990;
+    --sea: #6aa6d8;
+    --sea-bg: #121820;
     --row-hover: #262624;
     --row-current: #1f3350;
     --shadow: none;
@@ -58,7 +70,7 @@
   color-scheme: dark;
   --bg: #111110; --surface: #1a1a19; --surface-2: #232321; --border: #33332f;
   --text: #f0efec; --text-2: #c3c2b7; --text-3: #8d8c85; --accent: #3987e5; --warn: #e0a030;
-  --edge: #4a4a45; --edge-cross: #6a6a64; --node-stroke: #1a1a19; --label-halo: #1a1a19; --hl: #f0efec; --move: #86b6ef;
+  --edge: #4a4a45; --edge-cross: #6a6a64; --node-stroke: #1a1a19; --label-halo: #1a1a19; --hl: #f0efec; --move: #86b6ef; --shape-alpha: 0.42; --shape-stroke: rgb(0 0 0 / 55%); --region-border: #d9d8d1; --coast: #9a9990; --sea: #6aa6d8; --sea-bg: #121820;
   --row-hover: #262624; --row-current: #1f3350; --shadow: none;
   --seat-0: #3987e5; --seat-1: #d95926; --seat-2: #199e70; --seat-3: #c98500;
   --seat-4: #d55181; --seat-5: #0ca30c; --seat-6: #9085e9; --seat-7: #e66767; --seat-none: #5d5c57;
@@ -143,8 +155,9 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0
   .map-wrap { flex: 1 1 auto; min-height: 0; }
 }
 @media (max-width: 1000px) {
-  .layout { grid-template-columns: minmax(0, 1fr); align-content: start; }
-  .map-wrap { aspect-ratio: 10 / 7; }
+  .layout { grid-template-columns: minmax(0, 1fr); align-content: start; flex: 1 0 auto; }
+  .col-main > *, .col-side > * { flex-shrink: 0; }
+  .map-wrap { aspect-ratio: var(--map-aspect, 10 / 7); max-height: 85vh; }
   .action-log { height: 340px; }
   .decision { max-height: none; }
 }
@@ -167,34 +180,68 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0
   font-size: 13px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
   fill: var(--text-3); opacity: 0.8; pointer-events: none;
 }
-.edge { stroke: var(--edge); stroke-width: 2; }
+.map-wrap svg { touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.map-wrap svg.zoomed { cursor: grab; }
+.map-wrap svg.panning { cursor: grabbing; }
+.map-wrap svg.has-shapes { background: var(--sea-bg); }
+.edge { stroke: var(--edge); stroke-width: 2px; vector-effect: non-scaling-stroke; }
 .edge.cross { stroke: var(--edge-cross); stroke-dasharray: 6 5; }
+.has-shapes .edge.land { display: none; }
+.has-shapes.show-all-edges .edge.land { display: inline; stroke: var(--text-3); stroke-width: 1px; stroke-dasharray: none; opacity: 0.7; }
+.has-shapes .edge.sea { stroke: var(--sea); stroke-width: 1.6px; stroke-dasharray: 5 4; }
+.shape { fill-opacity: var(--shape-alpha); stroke: var(--shape-stroke); stroke-width: 0.8px; vector-effect: non-scaling-stroke; stroke-linejoin: round; transition: fill-opacity 0.1s; }
+.shape:hover { fill-opacity: calc(var(--shape-alpha) + 0.2); }
+.coast { fill: none; stroke: var(--coast); stroke-width: 1.1px; vector-effect: non-scaling-stroke; stroke-linejoin: round; pointer-events: none; }
+.region-border { fill: none; stroke: var(--region-border); stroke-width: 2.2px; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+.names-hidden .names { display: none; }
+.names text { pointer-events: none; text-anchor: middle; dominant-baseline: hanging; fill: var(--text-2); paint-order: stroke; stroke: var(--label-halo); stroke-width: 3px; stroke-linejoin: round; }
+.has-shapes .names text { fill: var(--text); font-weight: 500; }
+.region-labels { pointer-events: none; }
+.has-shapes .region-label { opacity: 0.55; paint-order: stroke; stroke: var(--label-halo); stroke-width: 3px; fill: var(--text-2); }
+.has-shapes.zoomed .region-label { display: none; }
+.sh-hl { fill: var(--hl); fill-opacity: 0.12; stroke: var(--hl); stroke-width: 0.9px; stroke-opacity: 0.8; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.sh-hl.placed { stroke-dasharray: 3 2; }
+.sh-hl.target { fill-opacity: 0.06; stroke-dasharray: 4 2; }
+.sh-hl.conquered { fill-opacity: 0.25; }
+.sh-hl.source { fill-opacity: 0; }
+.sh-hl.moved { fill: var(--move); fill-opacity: 0.14; stroke: var(--move); }
+.zoomed .sh-hl { stroke-width: 1.4px; }
+.mark.preview .sh-hl { stroke: var(--accent); fill: var(--accent); }
+.map-ctl { position: absolute; right: 8px; top: 8px; display: flex; flex-direction: column; gap: 4px; z-index: 2; }
+.icon-btn.small { min-width: 30px; height: 28px; font-size: 15px; background: var(--surface); opacity: 0.92; }
+.icon-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.map-tip { position: absolute; z-index: 3; pointer-events: none; background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+  padding: 6px 9px; font-size: 12px; box-shadow: 0 4px 14px rgb(0 0 0 / 15%); white-space: nowrap; }
+.map-tip .tip-name { font-weight: 600; font-size: 13px; }
+.map-tip .tip-region { color: var(--text-3); }
+.map-tip .tip-owner { display: flex; align-items: center; gap: 6px; }
+.map-tip .sw { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 .terr { cursor: pointer; }
 .terr circle.body { stroke: var(--node-stroke); stroke-width: 3; transition: fill 0.15s; }
+.has-shapes .terr circle.body { stroke-width: 2; }
 .terr:hover circle.body { stroke: var(--hl); }
 .terr text { pointer-events: none; text-anchor: middle; }
-.terr .count { font-weight: 700; font-size: 15px; fill: #fff; dominant-baseline: central;
+.terr .count { font-weight: 700; fill: #fff; text-anchor: middle; dominant-baseline: central;
   paint-order: stroke; stroke: rgb(0 0 0 / 35%); stroke-width: 2.5px; }
-.terr .name { font-size: 11.5px; fill: var(--text-2); paint-order: stroke; stroke: var(--label-halo); stroke-width: 3px; }
 .terr.eliminated-owner circle.body { opacity: 0.6; }
 /* trail marks (see js/trail.js + js/map.js) */
 .mark { cursor: pointer; transition: opacity 0.15s; }
 .tr-glow { fill: var(--hl); opacity: 0.1; }
-.tr-ring { fill: none; stroke: var(--hl); stroke-width: 2.5; stroke-dasharray: 4 3; }
-.tr-ring.conquered { stroke-dasharray: none; stroke-width: 3.5; }
-.tr-ring.source { stroke-dasharray: none; stroke-width: 2; }
-.state-current .tr-ring { stroke-width: 3.5; }
+.tr-ring { fill: none; stroke: var(--hl); stroke-width: calc(var(--px, 1px) * 2.5); stroke-dasharray: calc(var(--px, 1px) * 4) calc(var(--px, 1px) * 3); }
+.tr-ring.conquered { stroke-dasharray: none; stroke-width: calc(var(--px, 1px) * 3.5); }
+.tr-ring.source { stroke-dasharray: none; stroke-width: calc(var(--px, 1px) * 2); }
+.state-current .tr-ring { stroke-width: calc(var(--px, 1px) * 3.5); }
 .state-current.mark-place .tr-ring { animation: pulse 1.2s ease-in-out infinite; }
-.tr-arrow { fill: none; stroke: var(--hl); stroke-width: 3; stroke-linecap: round; }
-.tr-arrow-halo { fill: none; stroke: var(--surface); stroke-width: 7; stroke-linecap: round; opacity: 0.8; }
-.mark-attack.outcome-partial .tr-arrow { stroke-dasharray: 7 5; }
-.mark-attack.outcome-repelled .tr-arrow { stroke-dasharray: 2 5; }
-.mark-move .tr-arrow, .mark-fortify .tr-arrow { stroke: var(--move); stroke-width: 2.5; }
-.mark-fortify .tr-arrow { stroke-dasharray: 10 3 2 3; }
-.state-current .tr-arrow { stroke-width: 4; }
-.state-current.mark-attack .tr-arrow { animation: march 0.8s linear infinite; stroke-dasharray: 9 5; }
+.tr-arrow { fill: none; stroke: var(--hl); stroke-width: calc(var(--px, 1px) * 3); stroke-linecap: round; }
+.tr-arrow-halo { fill: none; stroke: var(--surface); stroke-width: calc(var(--px, 1px) * 7); stroke-linecap: round; opacity: 0.8; }
+.mark-attack.outcome-partial .tr-arrow { stroke-dasharray: calc(var(--px, 1px) * 7) calc(var(--px, 1px) * 5); }
+.mark-attack.outcome-repelled .tr-arrow { stroke-dasharray: calc(var(--px, 1px) * 2) calc(var(--px, 1px) * 5); }
+.mark-move .tr-arrow, .mark-fortify .tr-arrow { stroke: var(--move); stroke-width: calc(var(--px, 1px) * 2.5); }
+.mark-fortify .tr-arrow { stroke-dasharray: calc(var(--px, 1px) * 10) calc(var(--px, 1px) * 3) calc(var(--px, 1px) * 2) calc(var(--px, 1px) * 3); }
+.state-current .tr-arrow { stroke-width: calc(var(--px, 1px) * 4); }
+.state-current.mark-attack .tr-arrow { animation: march 0.8s linear infinite; stroke-dasharray: calc(var(--px, 1px) * 9) calc(var(--px, 1px) * 5); }
 .state-current.mark-attack.outcome-conquered .tr-arrow { animation: none; stroke-dasharray: none; }
-.state-future .tr-arrow { stroke-dasharray: 3 4; }
+.state-future .tr-arrow { stroke-dasharray: calc(var(--px, 1px) * 3) calc(var(--px, 1px) * 4); }
 .ah-fill { fill: var(--hl); }
 .ah-move { fill: var(--move); }
 .ah-open { fill: none; stroke: var(--hl); stroke-width: 2; stroke-linejoin: round; }
@@ -210,7 +257,7 @@ svg.trail-hovering .mark.hovered { opacity: 1 !important; }
 .mark.preview .tr-arrow, .mark.preview .tr-ring { stroke: var(--accent); }
 .mark.preview .pill-steps { fill: var(--accent); }
 @keyframes pulse { 50% { stroke-opacity: 0.35; } }
-@keyframes march { to { stroke-dashoffset: -14; } }
+@keyframes march { to { stroke-dashoffset: calc(var(--px, 1px) * -14); } }
 @media (prefers-reduced-motion: reduce) { .mark .tr-ring, .mark .tr-arrow { animation: none !important; } }
 
 .result-banner {

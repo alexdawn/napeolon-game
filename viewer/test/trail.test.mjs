@@ -154,6 +154,8 @@ test('summarizeTurn reads naturally', () => {
     act(9, 0, { kind: 'end_attack' }, []),
     act(9, 0, { kind: 'fortify', from: 8, to: 12, count: 6 }, [{ kind: 'moved', player: 0, from: 8, to: 12, count: 6 }]),
   ];
-  assert.equal(summarizeTurn(acts, 0, acts.length, namer),
+  // Uses the twin-seas names whatever LOG/MAP point at.
+  const twin = makeNamer(indexMap(JSON.parse(readFileSync(resolve(ROOT, 'maps/twin-seas.json'), 'utf8'))), { players: [{ seat: 0, name: 'greedy#0' }] });
+  assert.equal(summarizeTurn(acts, 0, acts.length, twin),
     'Placed 5 (Saltmere +3, Greyford +2); 1 blitz, 1 conquest (lost 2, killed 3); fortified 6 Kingsreach→Highmoor');
 });

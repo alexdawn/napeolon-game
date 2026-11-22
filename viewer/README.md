@@ -28,6 +28,7 @@ ES modules don't load from `file://`, so you need a local server.
 |---|---|
 | `log` | game log to load |
 | `map` | map file (optional) |
+| `shapes` | territory shapes file (optional; see below) |
 | `#pos=N` | (hash) start at position N; the viewer keeps it updated so you can share links |
 
 Paths resolve **relative to the viewer page** (`/viewer/`), as `fetch` does, so a file under
@@ -41,6 +42,41 @@ http://localhost:8000/viewer/?log=samples/sample-game.jsonl&map=../maps/twin-sea
 If you give no map, the viewer loads the header's `map_file`, which is relative to the repository
 root as the spec says. If that fails too, it lays the territories out on a circle with no edges and
 shows a notice.
+
+### Territory shapes
+
+When a map has a shapes file (`maps/<id>.shapes.json`, the "Optional shapes file" format in the
+spec), territories are drawn as real shapes, not as nodes and edges. The viewer looks for the file in
+this order:
+
+1. the `shapes=` URL parameter;
+2. `<map path without .json>.shapes.json` next to the map it loaded;
+3. `maps/<map id>.shapes.json` under the repository root.
+
+You can also drop or pick a shapes file together with the map. **Open map…** accepts both files at
+once, and a `.json` whose territories carry `paths` counts as a shapes file. With no shapes file, the
+node-and-edge drawing is used.
+
+How the shapes map is drawn:
+
+- Each territory is filled in its owner's colour, slightly translucent, using the even-odd fill rule
+  for islands and holes.
+- Borders between territories are thin, coastlines are medium, and region boundaries are heavy. All
+  are worked out from the shared ring edges in `js/shapes.js`.
+- Army badges sit at the map's `x`/`y` label points.
+- **Sea lanes** (adjacencies whose shapes don't touch) are dashed blue lines. Land adjacency lines are
+  hidden, because the shared borders already show them. The **⋯** map button shows every adjacency
+  line.
+- Trail marks also outline and tint the affected shapes: dashed for placements and attack targets,
+  stronger for conquests, blue for moves.
+- Hovering a territory shows its name, region (with bonus), owner and armies.
+- Path strings and border lines are built once per map (16–44 ms for the three geographic maps).
+  Each step afterwards only changes fills for territories whose owner changed.
+
+**Pan and zoom** work on every map: mouse wheel, drag, pinch, double-click (Shift+double-click zooms
+out), and the + / − / ⟲ buttons. Badges, labels and trail chips keep a readable screen size as you
+zoom. Territory names appear once there is room for them. On phones, one-finger drags scroll the
+page until you zoom in.
 
 ### Controls
 
@@ -147,6 +183,8 @@ viewer/
   index.html          page shell
   css/viewer.css      layout and theme tokens (light/dark through prefers-color-scheme)
   js/log.js           PURE: parseLog, Replay (snapshots and stateAt), applyEvent, describeAction, ...
+  js/shapes.js        PURE: ringsToPath, analyzeShapes (land borders vs sea lanes, region/coast lines), shapesPathFor
+  js/panzoom.js       pan/zoom controller; pure helpers zoomAt, clampView, screenScale
   js/trail.js         PURE: turnGroups, buildTrail (combine a turn's actions into map marks), summarizeTurn
   js/map.js           SVG map: region halos, edges (cross-region dashed), nodes, and trail marks with step chips
   js/chart.js         hand-rolled SVG line chart of turn_end metrics, with hover tooltip and click-to-seek
@@ -156,6 +194,7 @@ viewer/
   js/main.js          loading (URL params, pickers, drag and drop) and wiring
   samples/            make-sample.mjs and sample-game.jsonl
   test/state.test.mjs node tests for log.js
+  test/shapes.test.mjs node tests for shapes.js and the pan/zoom helpers (toy shapes and the three real maps)
   test/trail.test.mjs node tests for trail.js (grouping, combining, outcomes, emphasis, summaries)
   package.json        only "type": "module" plus convenience scripts; there are no dependencies
 ```
@@ -182,10 +221,8 @@ follows it:
 
 What is still open:
 
-1. **Plan node fields.** The spec defines only `{label, detail?, children?}`. Search agents will
-   want `player`, `turn`, `visits` and `value` per node. The viewer already shows extra scalar fields,
-   and an integer `player` becomes a coloured dot. Documenting optional `player` and `turn` (and maybe
-   `visits` and `value`) would let viewers rely on them.
+1. **Plan node fields** (`player`, `turn`, `visits`, `value`) are now documented. The viewer shows them,
+   and also takes the seat from MCTS labels such as `T12 P0: …` to draw a seat dot.
 2. **`setup.phase`.** Under `deal_and_random_place` the engine writes `"reinforce"`, while the spec
    example shows `setup_place`. A sentence would help.
 3. **No state after each action** (current player and phase). The status line uses the acting player
@@ -196,12 +233,19 @@ What is still open:
 6. **Attack outcomes** (*conquered*, *repelled*, *partial*) are worked out by the viewer: conquered
    if there is a `conquered` event, otherwise repelled if any roll in the group was a blitz or the
    defender lost nothing, otherwise partial. This is presentation only and needs no spec change.
+7. **Map data notes** (found by `analyzeShapes`; not spec issues):
+   - US: Arizona/Colorado and New Mexico/Utah touch at the Four Corners point but are not adjacent
+     (presumably on purpose).
+   - Japan: Musashi–Shimotsuke is listed as adjacent, but the shapes don't touch, so it is drawn as a
+     sea lane.
 
 ## Known limitations
 
-- On a phone, the map is drawn small (it fits the viewBox) and has no pan or zoom.
 - More than 8 seats fall back to generated hues, which are not checked for colour-vision safety.
-- Polygons from the map format are not drawn yet (the spec says "no polygons yet").
+- Corner-only contact between shapes counts as touching, so such adjacencies are drawn as land, not
+  sea lanes.
+- `python3 -m http.server` sends no cache headers, so after updating the viewer, reload with
+  Ctrl+Shift+R in case the browser serves stale modules.
 - A connected `fortify` (rules `fortify: "connected"`) is drawn as a straight arrow from source to
   destination, not along the path.
 - The whole file is read into memory before parsing (no streaming). Tens of MB is fine; hundreds
@@ -211,5 +255,5 @@ What is still open:
 - Trail chip widths are estimated from character counts, not measured, so unusual glyphs may fit
   loosely. Chips are not collision-avoided: in very busy turns, arrow labels can overlap territory
   names. The tooltip and the action log are the fallback.
-- Hovering a log row pans nothing. If the matching mark is off-screen on a zoomed-out phone layout,
-  you won't see it.
+- Hovering a log row doesn't pan the map. If the matching mark is outside the zoomed view, you won't
+  see it.

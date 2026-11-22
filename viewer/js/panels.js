@@ -240,7 +240,9 @@ const PLAN_KEYS = new Set(['label', 'detail', 'children']);
 /** Label parts of a plan node, plus any extra scalar fields (player, turn, visits, value...) as muted key=value. */
 function planLabel(node) {
   const out = [];
-  if (Number.isInteger(node.player)) out.push(h('span', { class: 'who', style: { background: seatColor(node.player) }, title: `seat ${node.player}` }));
+  // Seat from the documented optional `player` field, or from MCTS-style labels like "T12 P0: blitz X from Y".
+  const seat = Number.isInteger(node.player) ? node.player : Number((/^T\d+\s+P(\d+)\b/.exec(node.label ?? '') || [])[1]);
+  if (Number.isInteger(seat)) out.push(h('span', { class: 'who', style: { background: seatColor(seat) }, title: `seat ${seat}` }));
   out.push(h('span', {}, node.label ?? '(unnamed)'));
   if (node.detail != null) out.push(h('span', { class: 'detail' }, String(node.detail)));
   const extra = Object.entries(node).filter(([k, v]) => !PLAN_KEYS.has(k) && k !== 'player' && (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean'));
