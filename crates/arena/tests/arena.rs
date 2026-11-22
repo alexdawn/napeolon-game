@@ -30,6 +30,22 @@ fn logs_are_byte_identical_for_same_seed() {
     let specs = ["greedy", "aggressive", "random", "passive"];
     assert_eq!(log_game(twin_seas(), &specs, 11), log_game(twin_seas(), &specs, 11));
     assert_ne!(log_game(twin_seas(), &specs, 11), log_game(twin_seas(), &specs, 12));
+
+    // MCTS traces include wall-clock `time_us`; everything else must match exactly.
+    let strip = |log: Vec<u8>| {
+        let s = String::from_utf8(log).unwrap();
+        let mut out = String::new();
+        let mut rest = s.as_str();
+        while let Some(i) = rest.find("\"time_us\":") {
+            let j = i + "\"time_us\":".len();
+            out.push_str(&rest[..j]);
+            rest = rest[j..].trim_start_matches(|c: char| c.is_ascii_digit());
+        }
+        out.push_str(rest);
+        out
+    };
+    let specs = ["mcts:iterations=40", "greedy", "mcts:iterations=30,selection=puct,rollout_policy=greedy,rollout_epsilon=0.2", "aggressive"];
+    assert_eq!(strip(log_game(twin_seas(), &specs, 4)), strip(log_game(twin_seas(), &specs, 4)));
 }
 
 /// Rebuild the board from `setup` + events exactly as docs/log-format.md says, and check it
@@ -106,6 +122,18 @@ fn log_replay_matches_engine_state() {
     }
 }
 
+/// Small-budget MCTS variants exercising every config option.
+const MCTS_VARIANTS: &[&str] = &[
+    "mcts:iterations=40",
+    "mcts:iterations=40,rollout_policy=greedy",
+    "mcts:iterations=40,rollout_policy=random,rollout_turns=2",
+    "mcts:iterations=40,rollout_policy=greedy,rollout_epsilon=0.3",
+    "mcts:iterations=40,selection=puct,c_puct=2.5,prior_temperature=0.5",
+    "mcts:iterations=40,selection=puct,rollout_policy=greedy,backup=paranoid",
+    "mcts:iterations=40,expansion=prior,eval=regions,w_regions=2",
+    "mcts:iterations=40,coarse_actions=false,rollout_turns=0,selection=puct",
+];
+
 #[test]
 fn every_agent_plays_legally_on_many_maps() {
     let mut maps = vec![twin_seas()];
@@ -114,7 +142,8 @@ fn every_agent_plays_legally_on_many_maps() {
     }
     for (i, map) in maps.iter().enumerate() {
         for seed in 0..5 {
-            let mut specs: Vec<&str> = AGENT_KINDS.to_vec();
+            let mut specs: Vec<&str> = AGENT_KINDS.iter().filter(|&&k| k != "mcts").copied().collect();
+            specs.push(MCTS_VARIANTS[(seed as usize + i) % MCTS_VARIANTS.len()]);
             let k = specs.len();
             specs.rotate_left((seed as usize + i) % k);
             let (mut a, labels) = agents(&specs);
@@ -149,3 +178,17 @@ fn tournament_is_thread_count_independent() {
         }
     }
 }
+
+/// FNV-1a, so a golden log can be pinned by a short constant.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+}
+
+/// `greedy` must keep behaving exactly as before its policy-API refactor: this hash was taken
+/// from the log (with traces) written before the refactor.
+#[test]
+fn greedy_log_matches_golden() {
+    let log = log_game(twin_seas(), &["greedy", "greedy", "greedy", "greedy:attack_threshold=0.8"], 5);
+    assert_eq!(fnv1a(&log), GREEDY_GOLDEN, "greedy log changed: got {:#018x}", fnv1a(&log));
+}
+const GREEDY_GOLDEN: u64 = 0x968d93186aa264db;

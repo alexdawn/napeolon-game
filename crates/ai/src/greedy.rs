@@ -1,10 +1,27 @@
 //! One-step heuristic agent built on the exact battle odds. It is the first agent that writes
 //! decision traces, and the first with tunable parameters.
+//!
+//! Besides the `Agent` impl, `GreedyAgent` is a cheap policy for search: `choose` returns the
+//! action greedy would play, and `score_actions` scores every action in a list (used as
+//! priors). Neither needs an `Observation` or `ActContext`, and neither allocates notes.
 
 use crate::util::{best_trade, fmt_action, is_border, region_share, threat};
 use crate::{ActContext, Agent, Candidate, Decision, PlanNode, Trace};
 use engine::{Action, BattleOdds, GameState, Observation, Phase, PlayerId, TerritoryId};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
+
+/// One shared odds table for every greedy instance and thread.
+fn odds() -> &'static BattleOdds {
+    static O: OnceLock<BattleOdds> = OnceLock::new();
+    O.get_or_init(|| BattleOdds::new(80))
+}
+
+/// Score given by `score_actions` to actions greedy never considers (single-roll attacks,
+/// partial placements, blitzes below the threshold, non-chosen trades and fortifies).
+pub const IGNORED_SCORE: f64 = -1.0;
+/// Score given by `score_actions` to the best card trade (greedy always trades when it can).
+pub const TRADE_SCORE: f64 = 10.0;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -42,102 +59,162 @@ impl Default for GreedyConfig {
     }
 }
 
+#[derive(Clone)]
 pub struct GreedyAgent {
     cfg: GreedyConfig,
-    odds: BattleOdds,
     me: PlayerId,
 }
 
 struct Scored {
     action: Action,
     score: f64,
-    note: String,
+    /// Only built when explaining (tracing).
+    note: Option<String>,
+}
+
+impl Scored {
+    fn new(action: Action, score: f64, note: Option<String>) -> Self {
+        Scored { action, score, note }
+    }
+}
+
+/// What greedy does in a state: a fixed action, or the best of some scored candidates.
+enum Choice {
+    Fixed(Action),
+    Scored(Vec<Scored>),
+}
+
+/// First candidate with the highest score (same tie-breaking as a stable descending sort).
+fn argmax(cands: &[Scored]) -> usize {
+    let mut best = 0;
+    for (i, c) in cands.iter().enumerate().skip(1) {
+        if c.score > cands[best].score {
+            best = i;
+        }
+    }
+    best
 }
 
 impl GreedyAgent {
     pub fn new(cfg: GreedyConfig) -> Self {
-        GreedyAgent { cfg, odds: BattleOdds::new(80), me: 0 }
+        GreedyAgent { cfg, me: 0 }
     }
 
-    /// Value of conquering `to`, ignoring the cost of the battle.
-    fn target_value(&self, s: &GameState, to: TerritoryId) -> (f64, Vec<String>) {
+    /// Value of conquering `to`, ignoring the cost of the battle. Reasons are collected into
+    /// `why` only when it is given.
+    fn target_value(&self, s: &GameState, to: TerritoryId, mut why: Option<&mut Vec<String>>) -> f64 {
         let me = s.current;
         let r = s.map.region_of(to);
         let bonus = s.map.region_bonus(r) as f64;
         let members = s.map.region_members(r).len() as f64;
         let owner = s.owner[to as usize];
         let mut v = 1.0;
-        let mut why = Vec::new();
+        let mut say = |msg: &dyn Fn() -> String| {
+            if let Some(w) = why.as_deref_mut() {
+                w.push(msg());
+            }
+        };
         let share_after = region_share(s, me, r) + 1.0 / members;
         v += self.cfg.progress_weight * bonus * (1.0 / members);
         if share_after >= 0.999 {
             v += self.cfg.region_weight * bonus;
-            why.push(format!("completes region (+{bonus})"));
+            say(&|| format!("completes region (+{bonus})"));
         }
         if s.owns_region(owner, r) {
             v += self.cfg.break_weight * bonus;
-            why.push("breaks enemy region".into());
+            say(&|| "breaks enemy region".into());
         }
         if !s.conquered_this_turn {
             v += self.cfg.card_value;
-            why.push("earns card".into());
+            say(&|| "earns card".into());
         }
         if s.territory_count[owner as usize] == 1 {
             v += self.cfg.elimination_value + s.hands[owner as usize].len() as f64;
-            why.push("eliminates player".into());
+            say(&|| "eliminates player".into());
         }
-        (v, why)
+        v
     }
 
-    /// Score of blitzing `to` with `attackers` fighting armies.
-    fn blitz_score(&self, s: &GameState, attackers: u32, to: TerritoryId) -> (f64, f64, Vec<String>) {
+    /// `(score, P(win))` of blitzing `to` with `attackers` fighting armies.
+    fn blitz_score(&self, s: &GameState, attackers: u32, to: TerritoryId, why: Option<&mut Vec<String>>) -> (f64, f64) {
         let d = s.armies[to as usize];
-        let p = self.odds.p_win(attackers, d);
-        let (ea, _) = self.odds.expected_survivors(attackers, d);
+        let p = odds().p_win(attackers, d);
+        let (ea, _) = odds().expected_survivors(attackers, d);
         let expected_loss = attackers as f64 - ea;
-        let (v, why) = self.target_value(s, to);
-        (p * v - self.cfg.loss_cost * expected_loss, p, why)
+        let v = self.target_value(s, to, why);
+        (p * v - self.cfg.loss_cost * expected_loss, p)
     }
 
-    fn attack_candidates(&self, s: &GameState, legal: &[Action]) -> Vec<Scored> {
+    /// Score and P(win) of a blitz action, with an optional note.
+    fn scored_blitz(&self, s: &GameState, from: TerritoryId, to: TerritoryId, explain: bool) -> (f64, f64, Option<String>) {
+        let mut why = explain.then(Vec::new);
+        let (score, p) = self.blitz_score(s, s.armies[from as usize] - 1, to, why.as_mut());
+        let note = why.map(|w| format!("P(win)={p:.2} {}", w.join(", ")));
+        (score, p, note)
+    }
+
+    fn attack_candidates(&self, s: &GameState, legal: &[Action], explain: bool) -> Vec<Scored> {
         let mut out: Vec<Scored> = legal
             .iter()
             .filter_map(|a| match *a {
                 Action::Blitz { from, to } => {
-                    let (score, p, why) = self.blitz_score(s, s.armies[from as usize] - 1, to);
-                    if p < self.cfg.attack_threshold {
-                        return None;
-                    }
-                    Some(Scored { action: *a, score, note: format!("P(win)={p:.2} {}", why.join(", ")) })
+                    let (score, p, note) = self.scored_blitz(s, from, to, explain);
+                    (p >= self.cfg.attack_threshold).then(|| Scored::new(*a, score, note))
                 }
                 _ => None,
             })
             .collect();
-        out.push(Scored { action: Action::EndAttack, score: 0.0, note: "stop".into() });
+        out.push(Scored::new(Action::EndAttack, 0.0, explain.then(|| "stop".into())));
         out
     }
 
-    fn placement_candidates(&self, s: &GameState, count: u32) -> Vec<Scored> {
+    /// Placement score for putting `count` armies on border territory `t`.
+    fn placement_score(&self, s: &GameState, t: TerritoryId, count: u32) -> (f64, f64, f64) {
+        let me = s.current;
+        let a = s.armies[t as usize] + count;
+        let best_attack = s
+            .map
+            .neighbours(t)
+            .iter()
+            .filter(|&&n| s.owner[n as usize] != me)
+            .map(|&n| self.blitz_score(s, a - 1, n, None).0)
+            .fold(0.0, f64::max);
+        let thr = threat(s, t) as f64;
+        let pressure = (thr / (s.armies[t as usize] as f64 + 1.0)).min(3.0);
+        (best_attack + self.cfg.defence_weight * pressure, best_attack, pressure)
+    }
+
+    fn placement_candidates(&self, s: &GameState, count: u32, explain: bool) -> Vec<Scored> {
         let me = s.current;
         s.owned_by(me)
             .filter(|&t| is_border(s, t))
             .map(|t| {
-                let a = s.armies[t as usize] + count;
-                let best_attack = s
-                    .map
-                    .neighbours(t)
-                    .iter()
-                    .filter(|&&n| s.owner[n as usize] != me)
-                    .map(|&n| self.blitz_score(s, a - 1, n).0)
-                    .fold(0.0, f64::max);
-                let thr = threat(s, t) as f64;
-                let pressure = thr / (s.armies[t as usize] as f64 + 1.0);
-                let score = best_attack + self.cfg.defence_weight * pressure.min(3.0);
-                Scored {
-                    action: Action::Place { territory: t, count },
+                let (score, best_attack, pressure) = self.placement_score(s, t, count);
+                Scored::new(
+                    Action::Place { territory: t, count },
                     score,
-                    note: format!("attack {best_attack:.2}, pressure {:.2}", pressure.min(3.0)),
-                }
+                    explain.then(|| format!("attack {best_attack:.2}, pressure {pressure:.2}")),
+                )
+            })
+            .collect()
+    }
+
+    fn setup_score(&self, s: &GameState, t: TerritoryId) -> (f64, f64) {
+        let r = s.map.region_of(t);
+        let share = region_share(s, s.current, r);
+        let border = is_border(s, t) as u32 as f64;
+        (share * s.map.region_bonus(r) as f64 + border - 0.1 * s.armies[t as usize] as f64, share)
+    }
+
+    fn setup_candidates(&self, s: &GameState, explain: bool) -> Vec<Scored> {
+        s.owned_by(s.current)
+            .map(|t| {
+                let (score, share) = self.setup_score(s, t);
+                Scored::new(
+                    Action::Place { territory: t, count: 1 },
+                    score,
+                    explain.then(|| format!("region share {share:.2}")),
+                )
             })
             .collect()
     }
@@ -155,7 +232,7 @@ impl GreedyAgent {
         want.clamp(min, max)
     }
 
-    fn fortify(&self, s: &GameState) -> Option<Scored> {
+    fn fortify_action(&self, s: &GameState) -> Option<Action> {
         let me = s.current;
         // Biggest interior stack -> connected border with the highest threat ratio.
         let from = s
@@ -173,24 +250,125 @@ impl GreedyAgent {
             })?;
         let action = Action::Fortify { from, to, count: s.armies[from as usize] - 1 };
         s.check(&action).ok()?;
-        Some(Scored { action, score: 1.0, note: "interior stack to most threatened border".into() })
+        Some(action)
+    }
+
+    fn fortify_candidates(&self, s: &GameState, explain: bool) -> Vec<Scored> {
+        let mut cands: Vec<Scored> = self
+            .fortify_action(s)
+            .map(|a| Scored::new(a, 1.0, explain.then(|| "interior stack to most threatened border".into())))
+            .into_iter()
+            .collect();
+        cands.push(Scored::new(Action::EndTurn, 0.0, explain.then(|| "no useful move".into())));
+        cands
+    }
+
+    fn decide(&self, s: &GameState, legal: &[Action], explain: bool) -> Choice {
+        match s.phase {
+            Phase::Reinforce | Phase::ForcedTrade => {
+                if let Some(t) = best_trade(s, legal) {
+                    return Choice::Fixed(t);
+                }
+                Choice::Scored(self.placement_candidates(s, s.pool, explain))
+            }
+            Phase::PlaceAfterTrade => Choice::Scored(self.placement_candidates(s, s.pool, explain)),
+            Phase::SetupPlace => Choice::Scored(self.setup_candidates(s, explain)),
+            Phase::Attack => Choice::Scored(self.attack_candidates(s, legal, explain)),
+            Phase::Occupy { from, to, min } => {
+                Choice::Fixed(Action::Occupy { count: self.occupy_count(s, from, to, min) })
+            }
+            Phase::Fortify => Choice::Scored(self.fortify_candidates(s, explain)),
+            Phase::GameOver => Choice::Fixed(legal[0]),
+        }
+    }
+
+    /// The action greedy plays in `s` (possibly a legal action not in `legal`, e.g. an
+    /// occupy count between the canonical ones). Same result as `act`, without tracing.
+    pub fn choose(&self, s: &GameState, legal: &[Action]) -> Action {
+        match self.decide(s, legal, false) {
+            Choice::Fixed(a) => a,
+            Choice::Scored(c) => c[argmax(&c)].action,
+        }
+    }
+
+    /// Score every action in `legal` (in order) into `out` as `(action, score)`. The action
+    /// `choose` would play scores highest; actions greedy never considers get
+    /// `IGNORED_SCORE` (below `EndAttack`/`EndTurn`, which score 0).
+    pub fn score_actions(&self, s: &GameState, legal: &[Action], out: &mut Vec<(Action, f64)>) {
+        out.clear();
+        let trade = match s.phase {
+            Phase::Reinforce | Phase::ForcedTrade => best_trade(s, legal),
+            _ => None,
+        };
+        let fortify = if s.phase == Phase::Fortify { self.fortify_action(s) } else { None };
+        for &a in legal {
+            let score = match a {
+                Action::TradeCards { .. } => {
+                    if Some(a) == trade {
+                        TRADE_SCORE
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
+                Action::Place { territory, count } => {
+                    if s.phase == Phase::SetupPlace {
+                        self.setup_score(s, territory).0
+                    } else if count == s.pool && is_border(s, territory) && trade.is_none() {
+                        self.placement_score(s, territory, count).0
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
+                Action::Blitz { from, to } => {
+                    let (score, p) = self.blitz_score(s, s.armies[from as usize] - 1, to, None);
+                    if p >= self.cfg.attack_threshold {
+                        score
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
+                Action::Attack { .. } => IGNORED_SCORE,
+                Action::EndAttack | Action::EndTurn => 0.0,
+                Action::Occupy { count } => match s.phase {
+                    Phase::Occupy { from, to, min } => {
+                        // 1 for greedy's count, falling linearly to 0 across the allowed range.
+                        let want = self.occupy_count(s, from, to, min) as f64;
+                        let span = (s.armies[from as usize] - 1).saturating_sub(min).max(1) as f64;
+                        1.0 - (count as f64 - want).abs() / span
+                    }
+                    _ => IGNORED_SCORE,
+                },
+                Action::Fortify { .. } => {
+                    if Some(a) == fortify {
+                        1.0
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
+            };
+            out.push((a, score));
+        }
     }
 }
 
 fn finish(s: &GameState, mut cands: Vec<Scored>, ctx: &ActContext, plan: Option<PlanNode>) -> Decision {
+    if !ctx.trace {
+        return Decision::new(cands[argmax(&cands)].action);
+    }
     cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
     let best = cands[0].action;
-    let trace = ctx.trace.then(|| Trace {
-        summary: Some(format!("{} — {}", fmt_action(s, &best), cands[0].note)),
+    let note = |c: &Scored| c.note.clone().unwrap_or_default();
+    let trace = Trace {
+        summary: Some(format!("{} — {}", fmt_action(s, &best), note(&cands[0]))),
         candidates: cands
             .iter()
             .take(6)
-            .map(|c| Candidate { action: c.action, score: c.score, note: Some(c.note.clone()) })
+            .map(|c| Candidate { action: c.action, score: c.score, note: Some(note(c)) })
             .collect(),
         plan,
         stats: None,
-    });
-    Decision { action: best, trace }
+    };
+    Decision { action: best, trace: Some(trace) }
 }
 
 impl Agent for GreedyAgent {
@@ -206,60 +384,63 @@ impl Agent for GreedyAgent {
 
     fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
         let s = obs.state;
-        match s.phase {
-            Phase::Reinforce | Phase::ForcedTrade => {
-                if let Some(t) = best_trade(s, legal) {
-                    return Decision::new(t);
+        let cands = match self.decide(s, legal, ctx.trace) {
+            Choice::Fixed(a) => return Decision::new(a),
+            Choice::Scored(c) => c,
+        };
+        let plan = (ctx.trace && s.phase == Phase::Attack).then(|| {
+            let mut sorted: Vec<&Scored> = cands.iter().filter(|c| c.score > 0.0).collect();
+            sorted.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
+            PlanNode {
+                label: format!("Attack options above P(win) {:.2}", self.cfg.attack_threshold),
+                detail: None,
+                children: sorted
+                    .iter()
+                    .take(5)
+                    .map(|c| PlanNode::leaf(fmt_action(s, &c.action), c.note.clone()))
+                    .collect(),
+            }
+        });
+        finish(s, cands, ctx, plan)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::mapgen::{generate, MapGenConfig};
+    use engine::{RngDice, RulesConfig};
+    use std::sync::Arc;
+
+    /// `choose` plays exactly what `act` plays (traced or not), and `score_actions` scores
+    /// every action with greedy's choice on top.
+    #[test]
+    fn policy_api_matches_act() {
+        let map = Arc::new(generate(&MapGenConfig::default(), 2).unwrap());
+        let mut g = GreedyAgent::new(GreedyConfig::default());
+        let traced = ActContext { trace: true, ..Default::default() };
+        let quiet = ActContext::default();
+        let mut scores = Vec::new();
+        let mut checked_scores = 0;
+        for seed in 0..6 {
+            let mut s = GameState::new(map.clone(), Arc::new(RulesConfig::default()), 4, seed);
+            let mut dice = RngDice::for_game(seed);
+            while !s.is_over() && s.turn < 150 {
+                let legal = s.legal_actions();
+                let a = g.choose(&s, &legal);
+                assert_eq!(g.act(s.observe(s.current), &legal, &quiet).action, a);
+                assert_eq!(g.act(s.observe(s.current), &legal, &traced).action, a);
+                g.score_actions(&s, &legal, &mut scores);
+                assert_eq!(scores.len(), legal.len());
+                assert!(scores.iter().zip(&legal).all(|(x, l)| x.0 == *l && x.1.is_finite()));
+                if let Some(i) = legal.iter().position(|l| *l == a) {
+                    let top = scores.iter().map(|x| x.1).fold(f64::MIN, f64::max);
+                    assert_eq!(scores[i].1, top, "greedy's choice {a:?} should score highest in {:?}", s.phase);
+                    checked_scores += 1;
                 }
-                finish(s, self.placement_candidates(s, s.pool), ctx, None)
+                s.apply(a, &mut dice, &mut ()).unwrap();
             }
-            Phase::PlaceAfterTrade => finish(s, self.placement_candidates(s, s.pool), ctx, None),
-            Phase::SetupPlace => {
-                // Favour regions where we already hold the biggest share.
-                let me = s.current;
-                let cands = s
-                    .owned_by(me)
-                    .map(|t| {
-                        let r = s.map.region_of(t);
-                        let share = region_share(s, me, r);
-                        let border = is_border(s, t) as u32 as f64;
-                        let score = share * s.map.region_bonus(r) as f64 + border
-                            - 0.1 * s.armies[t as usize] as f64;
-                        Scored {
-                            action: Action::Place { territory: t, count: 1 },
-                            score,
-                            note: format!("region share {share:.2}"),
-                        }
-                    })
-                    .collect();
-                finish(s, cands, ctx, None)
-            }
-            Phase::Attack => {
-                let cands = self.attack_candidates(s, legal);
-                let plan = ctx.trace.then(|| {
-                    let mut sorted: Vec<&Scored> = cands.iter().filter(|c| c.score > 0.0).collect();
-                    sorted.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
-                    PlanNode {
-                        label: format!("Attack options above P(win) {:.2}", self.cfg.attack_threshold),
-                        detail: None,
-                        children: sorted
-                            .iter()
-                            .take(5)
-                            .map(|c| PlanNode::leaf(fmt_action(s, &c.action), Some(c.note.clone())))
-                            .collect(),
-                    }
-                });
-                finish(s, cands, ctx, plan)
-            }
-            Phase::Occupy { from, to, min } => {
-                Decision::new(Action::Occupy { count: self.occupy_count(s, from, to, min) })
-            }
-            Phase::Fortify => {
-                let mut cands: Vec<Scored> = self.fortify(s).into_iter().collect();
-                cands.push(Scored { action: Action::EndTurn, score: 0.0, note: "no useful move".into() });
-                finish(s, cands, ctx, None)
-            }
-            Phase::GameOver => Decision::new(legal[0]),
         }
+        assert!(checked_scores > 500);
     }
 }

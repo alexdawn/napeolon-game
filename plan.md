@@ -354,3 +354,47 @@ Tournament (480 games, 3 maps): `greedy` 0.757 > `mcts:iterations=2000` 0.472 �
 - 4x the iterations made no measurable difference, so the bottleneck is the rollout policy and evaluation, not the budget.
 - Next: greedy rollouts and a better evaluation (task brief: `docs/tasks/mcts-greedy-rollouts.md`); macro-actions so the tree reaches the next round; tree reuse within a turn.
 - Outcome bucketing (explicit chance nodes) reduces noise and makes decisions depend on how the battle went, but it adds branching, so it doesn't deepen the tree. It's low priority while the estimates are biased; revisit together with macro-actions.
+
+## MCTS with greedy rollouts / priors (2026-11-22)
+
+Task brief: `docs/tasks/mcts-greedy-rollouts.md`. New `MctsConfig` options (defaults reproduce the old agent exactly; checked against pre-change logs):
+`rollout_policy` (`aggressive` | `greedy` | `random`), `rollout_epsilon`, `selection` (`uct` | `puct`), `expansion` (`random` | `prior`, UCT only), `prior_temperature`, `c_puct`, and the stretch option `eval` (`shares` | `regions`, plus `w_regions`).
+`GreedyAgent` now has a policy API (`choose`, `score_actions`), a shared odds table, and builds notes only when tracing. Its logs are pinned by a golden hash test (`greedy_log_matches_golden`).
+Tools: `arena search-bench` (µs per iteration, depth, per-call costs), `tools/depth_stats.py`, `tools/turn_times.py`.
+
+**Cost** (idle machine, 1 thread, twin-seas, 200 positions):
+
+| config | µs/iter | ms/decision | tree depth | tree turns | horizon |
+|---|---|---|---|---|---|
+| `mcts` (aggressive rollouts) | 11.5 | 5.7 | 3.79 | 0.47 | 4.3 |
+| `rollout_policy=greedy` | 19.0 | 9.5 | 3.76 | 0.45 | 4.2 |
+| `rollout_policy=random` | 9.5 | 4.8 | 3.68 | 0.42 | 4.4 |
+| `selection=puct,rollout_policy=greedy` | 19.6 | 9.8 | 4.74 | 0.48 | 4.2 |
+| same, `rollout_turns=0` | 2.1 | 1.0 | 4.54 | 0.42 | 0.4 |
+| same, `rollout_turns=8` | 38.4 | 19.2 | 4.83 | 0.51 | 7.5 |
+
+Per call: state clone 141 ns, `legal_actions` 65 ns, aggressive act 93 ns, greedy `choose` 249 ns, `score_actions` 231 ns. Greedy rollouts cost about 1.7x aggressive. `perf` was unavailable (`perf_event_paranoid=4`).
+Wait per AI turn for a human (`puct`, greedy rollouts, `rollout_turns=8`, 500 iterations): mean 0.12 s, p90 0.2 s, max 0.7 s.
+
+**Tournaments** (4 maps: twin-seas, gen-1-42, gen-2-42, japan-provinces; 4 players; duplicate format; 40 deals unless noted). P = `mcts:selection=puct,rollout_policy=greedy`. Scores are comparable only within a run.
+
+| run | result (score ± se) |
+|---|---|
+| A | greedy 0.927±.008, `rollout_policy=greedy` 0.409±.013, `rollout_policy=greedy,rollout_epsilon=0.1` 0.350±.012, mcts 0.315±.011 |
+| B | greedy 0.777±.012, P 0.532±.015, mcts 0.430±.012, `selection=puct` 0.261±.012 |
+| C (iterations) | P@200 0.658±.016, greedy 0.632±.015, P@2000 0.438±.016, P@500 0.433±.016, mcts 0.334±.013 |
+| D (rollout_turns) | P,8 0.736±.017 > P,4 0.600±.018 > P,2 0.498±.018 > mcts 0.391±.015 ≈ greedy 0.390±.016 ≈ P,0 0.375±.017 |
+| E (rollout_turns=8; 20 deals) | P@500 0.607±.021, P@200 0.553±.020, P@1000 0.551±.021, greedy 0.289±.017 (0 wins) |
+| F (eval; 20 deals) | greedy 0.702±.018, P+`eval=regions` 0.514±.021, mcts 0.401±.018, P 0.383±.021 |
+| H1 (2 greedy vs 2 P) | **P 0.670±.010** (356 wins) vs greedy 0.330±.009 (10 wins); P wins on every map (0.61–0.73) |
+| H2 (2 greedy vs 2 mcts) | greedy 0.516±.011 vs mcts 0.484±.009 |
+
+Search depth (traced games): tree mean 0.6–0.8 player-turns ahead (max ~1.5–2.0), mean depth 4–5 decisions, rollouts end ~4.3 turns ahead (7.5 with `rollout_turns=8`).
+
+**Conclusions.**
+- Search beats greedy head-to-head once rollouts and priors use greedy: 0.670 vs 0.330, up from about even for the old `mcts`. In 1-greedy-vs-3-MCTS fields, greedy still often comes first, because the MCTS players fight each other (a kingmaking effect). So head-to-head is the cleaner test.
+- Nearly all of the value comes from rollouts: the score rises at every step from 0 to 8 rollout turns, and with no rollout (evaluation only) it's no better than greedy. The share-based evaluation is the bottleneck. `eval=regions` already gains about 4 SE.
+- It doesn't scale with budget. At `rollout_turns=4`, more iterations hurt (200 > 500 ≈ 2000): PUCT follows the greedy priors at low budget, then trusts biased Q values. At `rollout_turns=8` the drop is gone, but 1000 iterations is no better than 500.
+- Priors only help together with greedy rollouts. PUCT with aggressive rollouts is the worst variant (the priors and the rollouts disagree). Epsilon-random rollouts hurt.
+- The rules matter. With escalating cards, a mid-game trade is worth 8–15 turns of income, and MCTS learns to turtle and cash in. MCTS never holds cards back (0 of 104 optional trades): the trade prior is about 1, the rollouts always trade, and only the best set is offered.
+- Next: a better evaluation (regions, cards in hand, the escalation counter); card-holding actions with rollouts that hold; check that the advantage survives `card_bonus=fixed` (runs H1-fixed and H2-fixed were launched; results go to `runs/mcts-H*-fixed.txt`); macro-actions and tree reuse to reach the next round.

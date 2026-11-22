@@ -69,6 +69,19 @@ enum Cmd {
         #[arg(long, default_value_t = 2000)]
         games: usize,
     },
+    /// Time MCTS search on fixed mid-game positions: µs per iteration and depth stats.
+    SearchBench {
+        #[arg(long, default_value = "maps/twin-seas.json")]
+        map: PathBuf,
+        /// MCTS specs to compare (kind must be `mcts`).
+        #[arg(long = "agent", required = true)]
+        agents: Vec<String>,
+        /// Positions sampled from greedy self-play games.
+        #[arg(long, default_value_t = 200)]
+        positions: usize,
+        #[arg(long, default_value_t = 4)]
+        players: usize,
+    },
     /// Generate a procedural map.
     Mapgen {
         #[arg(long, default_value_t = 40)]
@@ -172,6 +185,7 @@ fn main() {
             println!("results: {}", out.join("results.csv").display());
         }
         Cmd::Bench { map, agent, players, games } => bench(load_map(&map), &agent, players, games),
+        Cmd::SearchBench { map, agents, positions, players } => search_bench(load_map(&map), &agents, positions, players),
         Cmd::Mapgen { territories, regions, seed, out } => {
             let cfg = MapGenConfig { territories, regions, ..Default::default() };
             let m = mapgen::generate(&cfg, seed).expect("generator produced invalid map");
@@ -240,4 +254,108 @@ fn bench(map: Arc<Map>, agent: &str, players: usize, games: usize) {
         games as f64 / secs,
         decisions as f64 / secs / 1e6
     );
+}
+
+/// Positions with a real choice (more than one legal action), sampled every few decisions from
+/// greedy self-play.
+fn sample_positions(map: &Arc<Map>, players: usize, count: usize) -> Vec<GameState> {
+    let rules = Arc::new(RulesConfig::default());
+    let greedy = ai::greedy::GreedyAgent::new(Default::default());
+    let mut out = Vec::new();
+    let mut seed = 0;
+    while out.len() < count {
+        seed += 1;
+        let mut s = GameState::new(map.clone(), rules.clone(), players as u8, seed);
+        let mut dice = RngDice::for_game(seed);
+        let mut k = 0u64;
+        while !s.is_over() && out.len() < count && s.turn < 200 {
+            let legal = s.legal_actions();
+            if s.turn > players as u32 && legal.len() > 1 && k.is_multiple_of(7) {
+                out.push(s.clone());
+            }
+            k += 1;
+            s.apply(greedy.choose(&s, &legal), &mut dice, &mut ()).unwrap();
+        }
+    }
+    out
+}
+
+fn search_bench(map: Arc<Map>, agents: &[String], positions: usize, players: usize) {
+    use ai::mcts::{MctsAgent, MctsConfig};
+    let states = sample_positions(&map, players, positions);
+    println!("{} positions from greedy self-play on {}", states.len(), map.def.id);
+    policy_costs(&states);
+    println!(
+        "{:<60} {:>9} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "agent", "us/iter", "ms/dec", "depth", "turns", "maxturn", "horizon"
+    );
+    for spec in specs(agents) {
+        assert_eq!(spec.kind, "mcts", "search-bench only times mcts agents");
+        let cfg: MctsConfig = serde_json::from_value(serde_json::Value::Object(spec.params.clone())).unwrap();
+        let mut agent = MctsAgent::new(cfg);
+        let ctx = ai::ActContext::default();
+        let (mut it, mut us, mut depth, mut turns, mut maxt, mut hor) = (0u64, 0u64, 0.0, 0.0, 0.0, 0.0);
+        for (i, s) in states.iter().enumerate() {
+            agent.new_game(s.current, s, i as u64);
+            let legal = s.legal_actions();
+            agent.act(s.observe(s.current), &legal, &ctx);
+            let st = agent.game_stats.last().unwrap();
+            it += st.iterations;
+            us += st.time_us;
+            depth += st.mean_tree_depth;
+            turns += st.mean_tree_turns;
+            maxt += st.max_tree_turns as f64;
+            hor += st.mean_horizon_turns;
+        }
+        let n = states.len() as f64;
+        println!(
+            "{:<60} {:>9.2} {:>8.2} {:>8.2} {:>8.2} {:>8.2} {:>8.2}",
+            spec.label,
+            us as f64 / it as f64,
+            us as f64 / n / 1000.0,
+            depth / n,
+            turns / n,
+            maxt / n,
+            hor / n
+        );
+    }
+}
+
+/// Per-call cost of the pieces of a rollout step, averaged over the sampled positions (a
+/// stand-in for a profiler where `perf` isn't available).
+fn policy_costs(states: &[GameState]) {
+    use ai::baseline::AggressiveAgent;
+    use ai::greedy::GreedyAgent;
+    let greedy = GreedyAgent::new(Default::default());
+    let quiet = ai::ActContext::default();
+    let legal: Vec<Vec<engine::Action>> = states.iter().map(|s| s.legal_actions()).collect();
+    let reps = 200;
+    let time = |name: &str, f: &mut dyn FnMut(usize) -> usize| {
+        let t0 = Instant::now();
+        let mut acc = 0usize;
+        for _ in 0..reps {
+            for i in 0..states.len() {
+                acc = acc.wrapping_add(f(i));
+            }
+        }
+        std::hint::black_box(acc);
+        println!("  {name:<28} {:>8.0} ns/call", t0.elapsed().as_nanos() as f64 / (reps * states.len()) as f64);
+    };
+    let mut buf = Vec::new();
+    let mut scores = Vec::new();
+    println!("per-call costs (mean over positions, {:.1} legal actions):", legal.iter().map(|l| l.len()).sum::<usize>() as f64 / states.len() as f64);
+    time("state clone", &mut |i| states[i].clone().armies.len());
+    time("legal_actions", &mut |i| {
+        states[i].legal_actions_into(&mut buf);
+        buf.len()
+    });
+    time("aggressive act", &mut |i| {
+        let s = &states[i];
+        matches!(AggressiveAgent.act(s.observe(s.current), &legal[i], &quiet).action, engine::Action::EndTurn) as usize
+    });
+    time("greedy choose", &mut |i| matches!(greedy.choose(&states[i], &legal[i]), engine::Action::EndTurn) as usize);
+    time("greedy score_actions", &mut |i| {
+        greedy.score_actions(&states[i], &legal[i], &mut scores);
+        scores.len()
+    });
 }
