@@ -182,4 +182,171 @@ JP = {
     ],
 }
 
-CONFIGS = {c["id"]: c for c in (US, GB, JP)}
+# Europe: Natural Earth admin-1 units (public domain) aggregated into territories named after
+# historical provinces and lands of the Napoleonic period. Boundaries are modern
+# (Natural Earth 5.1.1); only the grouping and names are historically flavoured.
+# Selectors: "a0:ISO3" whole country, "rg:ISO3:Region" by NE region field, "a1:CODE" by
+# iso_3166_2 (see build.load_groups).
+_RO_TRANSYLVANIA = ["SM", "BH", "AR", "TM", "CS", "HD", "AB", "CJ", "SJ", "MM", "BN", "MS", "HR",
+                    "CV", "BV", "SB"]
+_RO_MOLDAVIA = ["SV", "BT", "IS", "NT", "BC", "VS", "GL", "VN"]
+_RO_WALLACHIA = ["MH", "GJ", "DJ", "VL", "OT", "AG", "TR", "DB", "GR", "PH", "B", "IF", "BZ", "IL",
+                 "CL", "BR", "CT", "TL"]
+_UA_KYIV_VOLHYNIA = ["07", "56", "18", "32", "30", "74", "46", "61", "26", "21", "77", "68", "05", "71"]
+_UA_STEPPE = ["51", "48", "65", "35", "53", "59", "63", "12", "23", "14", "09", "43", "40"]
+_TR_ANATOLIA = ["17", "10", "16", "77", "41", "54", "11", "35", "45", "09", "48", "20", "64", "43"]
+
+
+def _a1(prefix, codes):
+    return [f"a1:{prefix}-{c}" for c in codes]
+
+
+EU_GROUPS = {
+    # British Isles
+    "Scotland": ["rg:GBR:Highlands and Islands", "rg:GBR:North Eastern", "rg:GBR:Eastern",
+                 "rg:GBR:South Western"],
+    "Ireland": ["a0:IRL", "rg:GBR:Northern Ireland"],
+    "Wales": ["rg:GBR:East Wales", "rg:GBR:West Wales and the Valleys"],
+    "Northern England": ["rg:GBR:North East", "rg:GBR:North West", "rg:GBR:Yorkshire and the Humber",
+                         "a0:IMN"],
+    "Southern England": ["rg:GBR:East Midlands", "rg:GBR:West Midlands", "rg:GBR:East",
+                         "rg:GBR:Greater London", "rg:GBR:South East", "rg:GBR:South West"],
+    # Iberia and Morocco
+    "Portugal": _a1("PT", ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12",
+                           "13", "14", "15", "16", "17", "18"]),
+    "León and Galicia": ["rg:ESP:Galicia", "rg:ESP:Asturias", "rg:ESP:Cantabria",
+                         "rg:ESP:Castilla y León"],
+    "Aragon and Catalonia": ["rg:ESP:País Vasco", "rg:ESP:Foral de Navarra", "rg:ESP:La Rioja",
+                             "rg:ESP:Aragón", "rg:ESP:Cataluña", "rg:ESP:Valenciana",
+                             "rg:ESP:Islas Baleares", "rg:ESP:Murcia", "a0:AND"],
+    "New Castile": ["rg:ESP:Madrid", "rg:ESP:Castilla-La Mancha", "rg:ESP:Extremadura"],
+    "Andalusia": ["rg:ESP:Andalucía", "a0:GIB"],
+    "Morocco": _a1("MA", ["01", "02", "03", "05", "07", "08"]),
+    # France
+    "Brittany and Normandy": ["rg:FRA:Bretagne", "rg:FRA:Pays de la Loire", "rg:FRA:Normandie"],
+    "Île-de-France and Picardy": ["rg:FRA:Île-de-France", "rg:FRA:Hauts-de-France",
+                                  "rg:FRA:Centre-Val de Loire"],
+    "Champagne and Lorraine": ["rg:FRA:Grand Est"],
+    "Burgundy and Lyonnais": ["rg:FRA:Bourgogne-Franche-Comté", "rg:FRA:Auvergne-Rhône-Alpes"],
+    "Aquitaine": ["rg:FRA:Nouvelle-Aquitaine"],
+    "Languedoc": ["rg:FRA:Occitanie"],
+    "Provence and Corsica": ["rg:FRA:Provence-Alpes-Côte-d'Azur", "rg:FRA:Corse", "a0:MCO"],
+    # Rhine and Low Countries
+    "Holland": ["a0:NLD"],
+    "Brabant and Flanders": ["a0:BEL", "a0:LUX"],
+    "Westphalia and Hanover": _a1("DE", ["NW", "NI", "HB", "HH", "SH", "HE"]),
+    "Baden and the Palatinate": _a1("DE", ["BW", "RP", "SL"]),
+    "Bavaria": ["a1:DE-BY"],
+    "Switzerland": ["a0:CHE", "a0:LIE"],
+    # Prussia and Poland
+    "Brandenburg": _a1("DE", ["BE", "BB", "MV"]),
+    "Saxony": _a1("DE", ["SN", "TH", "ST"]),
+    "Pomerania and Posen": _a1("PL", ["ZP", "PM", "KP", "LB", "WP"]),
+    "Silesia": _a1("PL", ["DS", "OP", "SL"]),
+    "East Prussia": _a1("PL", ["WN", "PD"]) + ["a1:RU-KGD"],
+    "Warsaw": _a1("PL", ["MZ", "LD", "SK", "LU", "MA", "PK"]),
+    # Habsburg lands
+    "Austria": ["a0:AUT"],
+    "Bohemia": ["a0:CZE"],
+    "Hungary": ["a0:HUN", "a0:SVK"],
+    "Transylvania": _a1("RO", _RO_TRANSYLVANIA),
+    "Illyria": ["a0:SVN", "a0:HRV", "a0:BIH"],
+    # Italy
+    "Piedmont": ["rg:ITA:Piemonte", "rg:ITA:Valle d'Aosta", "rg:ITA:Liguria"],
+    "Lombardy-Venetia": ["rg:ITA:Lombardia", "rg:ITA:Veneto", "rg:ITA:Friuli-Venezia Giulia",
+                         "rg:ITA:Trentino-Alto Adige"],
+    "Tuscany": ["rg:ITA:Toscana", "rg:ITA:Emilia-Romagna", "a0:SMR"],
+    "Papal States": ["rg:ITA:Lazio", "rg:ITA:Umbria", "rg:ITA:Marche", "rg:ITA:Abruzzo",
+                     "rg:ITA:Molise", "a0:VAT"],
+    "Naples": ["rg:ITA:Campania", "rg:ITA:Apulia", "rg:ITA:Basilicata", "rg:ITA:Calabria"],
+    "Sicily": ["rg:ITA:Sicily", "a0:MLT"],
+    "Sardinia": ["rg:ITA:Sardegna"],
+    # Nordic kingdoms
+    "Denmark": ["a0:DNK"],
+    "Norway": ["a0:NOR"],
+    "Sweden": ["a0:SWE"],
+    "Finland": ["a0:FIN", "a0:ALD"],
+    # Russian Empire
+    "Livonia": ["a0:EST", "a0:LVA"],
+    "Lithuania": ["a0:LTU"],
+    "White Russia": ["a0:BLR"],
+    "Ingria": _a1("RU", ["LEN", "SPE", "NGR", "PSK", "KR"]),
+    "Muscovy": _a1("RU", ["MOW", "MOS", "TVE", "SMO", "KLU", "TUL", "BRY", "ORL", "KRS", "BEL"]),
+    "Kyiv and Volhynia": _a1("UA", _UA_KYIV_VOLHYNIA),
+    "Crimea and the Steppe": _a1("UA", _UA_STEPPE),
+    # Ottoman Empire
+    "Moldavia": _a1("RO", _RO_MOLDAVIA) + ["a0:MDA"],
+    "Wallachia": _a1("RO", _RO_WALLACHIA),
+    "Serbia": ["a0:SRB", "a0:KOS", "a0:MNE"],
+    "Albania and Epirus": ["a0:ALB", "a1:GR-D"],
+    "Macedonia": ["a0:MKD", "a1:GR-B", "a1:GR-C", "a1:GR-A", "a1:GR-69"],
+    "Greece": _a1("GR", ["E", "H", "A1", "J", "G", "F", "M", "L", "K"]),
+    "Rumelia": ["a0:BGR"] + _a1("TR", ["22", "39", "59", "34"]),
+    "Anatolia": _a1("TR", _TR_ANATOLIA),
+}
+
+EU_REGIONS = {
+    "British Isles": ["Scotland", "Ireland", "Wales", "Northern England", "Southern England"],
+    "Iberia and Morocco": ["Portugal", "León and Galicia", "Aragon and Catalonia", "New Castile",
+                           "Andalusia", "Morocco"],
+    "France": ["Brittany and Normandy", "Île-de-France and Picardy", "Champagne and Lorraine",
+               "Burgundy and Lyonnais", "Aquitaine", "Languedoc", "Provence and Corsica"],
+    "Rhine and Low Countries": ["Holland", "Brabant and Flanders", "Westphalia and Hanover",
+                                "Baden and the Palatinate", "Bavaria", "Switzerland"],
+    "Prussia and Poland": ["Brandenburg", "Saxony", "Pomerania and Posen", "Silesia",
+                           "East Prussia", "Warsaw"],
+    "Habsburg Lands": ["Austria", "Bohemia", "Hungary", "Transylvania", "Illyria"],
+    "Italy": ["Piedmont", "Lombardy-Venetia", "Tuscany", "Papal States", "Naples", "Sicily",
+              "Sardinia"],
+    "Nordic Kingdoms": ["Denmark", "Norway", "Sweden", "Finland"],
+    "Russian Empire": ["Livonia", "Lithuania", "White Russia", "Ingria", "Muscovy",
+                       "Kyiv and Volhynia", "Crimea and the Steppe"],
+    "Ottoman Empire": ["Moldavia", "Wallachia", "Serbia", "Albania and Epirus", "Macedonia",
+                       "Greece", "Rumelia", "Anatolia"],
+}
+
+EU = {
+    "id": "europe-napoleonic",
+    "name": "Napoleonic Europe",
+    "loader": "groups",
+    "groups": EU_GROUPS,
+    "group_fields": {"a0": "adm0_a3", "a1": "iso_3166_2", "rg": "region", "name": "name"},
+    "src_crs": "EPSG:4326",
+    "crs": "EPSG:3035",  # ETRS89 / LAEA Europe (equal-area)
+    "regions": EU_REGIONS,
+    # Keep the European frame: drops Svalbard, Bouvet, Azores/Madeira/Canaries (not selected
+    # anyway) and anything far outside the map.
+    "clip_lonlat": (-11.0, 32.0, 41.5, 71.5),
+    # Jan Mayen is part of Nordland county in the source; remove it.
+    "erase_lonlat": [(-10.0, 70.5, -7.0, 71.5)],
+    "snap": 500.0,
+    "min_shared": 15000.0,
+    "sea_dist": 40000.0,
+    "simplify": 100.0,
+    "shapes_tol": 4000.0,
+    "manual_lanes": [
+        ("Ireland", "Wales", "Irish Sea: Dublin–Holyhead packet, the mail route after the 1801 Union"),
+        ("Southern England", "Brittany and Normandy", "English Channel: Portsmouth/Plymouth to Le Havre, Cherbourg and Brest"),
+        ("Southern England", "Holland", "North Sea: Harwich–Hellevoetsluis packet"),
+        ("Denmark", "Norway", "Skagerrak: Skagen–Kristiansand; Denmark–Norway were one realm until 1814"),
+        ("Sweden", "Brandenburg", "Southern Baltic: Ystad–Stralsund, the link to Swedish Pomerania (Swedish until 1815)"),
+        ("Finland", "Livonia", "Gulf of Finland: Helsinki–Reval (Tallinn), about 80 km port to port (about 45 km between the outer islands)"),
+        ("Sardinia", "Piedmont", "Ligurian Sea: Cagliari–Genoa (long, ~300 km, kept for history and to give Sardinia a second link); the Savoy court sat in Cagliari 1799–1814"),
+        ("Naples", "Albania and Epirus", "Strait of Otranto: Otranto–Vlorë, about 75 km"),
+        ("Papal States", "Illyria", "Adriatic: Ancona–Zara (Zadar) crossing"),
+    ],
+    "exclude_edges": [],
+    "doubtful": [
+        ("Rumelia", "Anatolia", "Bosporus/Sea of Marmara: a land edge, not a sea lane, because Istanbul province (in Rumelia) spans both shores of the Bosporus and borders Kocaeli."),
+        ("Macedonia", "Anatolia", "Automatic strait (~25 km) between Samothrace (Greek Thrace) and Imbros/Gökçeada (Çanakkale), at the mouth of the Dardanelles. Kept."),
+        ("Anatolia", "Greece", "Automatic strait (~2 km): the eastern Aegean islands (Lesbos, Chios, Samos, Kos, Rhodes) lie off the Anatolian coast. Kept."),
+        ("Baden and the Palatinate", "Austria", "Meet only across Lake Constance (no land border); correctly rejected as a near miss."),
+        ("Bavaria", "Switzerland", "Meet only across Lake Constance; correctly rejected."),
+        ("Morocco", "Andalusia", "Strait of Gibraltar is Morocco's only link (degree 1), like a classic one-entry corner."),
+        ("Sicily", "Naples", "Strait of Messina is Sicily's only link (degree 1). Malta is merged into Sicily."),
+        ("Crimea and the Steppe", "Crimea and the Steppe", "Natural Earth 5.1.1 files Crimea and Sevastopol under adm0 RUS with iso_3166_2 UA-43/UA-40; they are selected by iso code and grouped with the southern Ukrainian oblasts (historically the Taurida and New Russia governorates)."),
+        ("East Prussia", "East Prussia", "Includes Russia's Kaliningrad oblast (the core of historical East Prussia) together with Poland's Warmia-Masuria and Podlaskie."),
+    ],
+}
+
+CONFIGS = {c["id"]: c for c in (US, GB, JP, EU)}

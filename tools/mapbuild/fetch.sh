@@ -4,7 +4,7 @@
 #   tools/mapbuild/fetch.sh [cache-dir]     (default: tools/mapbuild/cache)
 set -euo pipefail
 CACHE=${1:-"$(dirname "$0")/cache"}
-mkdir -p "$CACHE/dl-us" "$CACHE/dl-gb" "$CACHE/dl-jp"
+mkdir -p "$CACHE/dl-us" "$CACHE/dl-gb" "$CACHE/dl-jp" "$CACHE/dl-eu"
 
 # US: Census cartographic boundary file, states, 1:5,000,000 (public domain).
 curl -fsSL -o "$CACHE/dl-us/cb_2023_us_state_5m.zip" \
@@ -20,4 +20,9 @@ unzip -o -q "$CACHE/dl-gb/historic-counties-shp.zip" -d "$CACHE/dl-gb/hc"
 # Honda Kenichi late-Edo village territories and MAFF 2015 settlement boundaries.
 curl -fsSL -o "$CACHE/dl-jp/kuni.geojson" https://miru-lab.jp/data/ryoseikoku/kuni.geojson
 
-sha256sum "$CACHE"/dl-us/*.zip "$CACHE"/dl-gb/*.zip "$CACHE"/dl-jp/kuni.geojson
+# Europe: Natural Earth 1:10m admin-1 states and provinces, version 5.1.1 (public domain).
+curl -fsSL -o "$CACHE/dl-eu/ne_10m_admin_1_states_provinces.zip" \
+  https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_1_states_provinces.zip
+unzip -o -q "$CACHE/dl-eu/ne_10m_admin_1_states_provinces.zip" -d "$CACHE/dl-eu/a1"
+
+sha256sum "$CACHE"/dl-us/*.zip "$CACHE"/dl-gb/*.zip "$CACHE"/dl-jp/kuni.geojson "$CACHE"/dl-eu/*.zip

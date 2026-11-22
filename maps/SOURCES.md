@@ -75,6 +75,43 @@ Hand-made and generated fictional maps (`twin-seas.json`, `gen-*.json`) are not 
 - **Regions:** the Gokishichidō circuits (Kinai, Tōkaidō, Tōsandō, Hokurikudō, San'indō,
   San'yōdō, Nankaidō, Saikaidō).
 
+## `europe-napoleonic.json`, `europe-napoleonic.shapes.json`
+
+- **Source:** Natural Earth, 1:10m Cultural Vectors, Admin 1 – States, Provinces, version 5.1.1
+  (`ne_10m_admin_1_states_provinces.zip`):
+  <https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_1_states_provinces.zip>,
+  described at <https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-admin-1-states-provinces/>
+  (sha256 `efc59726337323058f9446210adc96673179cd344e053666ee3d28cb58ba2b05`).
+- **Licence:** Public domain (<https://www.naturalearthdata.com/about/terms-of-use/>). No
+  attribution required; credit "Made with Natural Earth" as a courtesy.
+- **Era:** boundaries are **modern** (Natural Earth 5.1.1). No openly licensed c. 1800–1815
+  boundary dataset suitable for redistribution was found: the best-known one, aourednik's
+  *historical-basemaps*, is GPL-3.0, and CShapes starts in 1886. The Napoleonic flavour comes
+  only from how units are grouped and named: each territory is a union of whole admin-1
+  units, named after a historical province or land of the period (e.g. Westphalia and Hanover,
+  Illyria, Papal States, Ingria, Moldavia, Rumelia). Territory outlines therefore follow
+  today's internal and international borders, not those of 1810.
+- **Extent:** Portugal to Muscovy (Moscow, Tver, Smolensk … Belgorod oblasts, cut at the
+  oblasts' eastern borders) and North Cape to Crete, plus two edge territories for the classic
+  straits: northern Morocco (the six northernmost regions of NE's older 16-region division) for
+  Gibraltar, and western Anatolia (14 Marmara and Aegean provinces) for the Bosporus and
+  Dardanelles. Iceland, Cyprus, the Caucasus, the Canaries, Azores, Madeira, Svalbard, Jan
+  Mayen and the rest of North Africa are excluded. Ceuta, Melilla, Jersey, Guernsey and the
+  Faroes are not selected.
+- **Processing:** 61 territories built from about 1,580 admin-1 units by the `groups` table in
+  `configs.py` (whole countries, NE `region` values, or ISO 3166-2 codes; every unit used per
+  territory is listed in the report). Micro-states are folded into their neighbours (Andorra →
+  Aragon and Catalonia, Monaco → Provence and Corsica, Liechtenstein → Switzerland, San Marino →
+  Tuscany, Vatican → Papal States, Gibraltar → Andalusia, Malta → Sicily, Isle of Man → Northern
+  England, Åland → Finland). Crimea and Sevastopol (filed under adm0 RUS with codes UA-43/UA-40
+  in this NE release) are selected by ISO code and grouped with southern Ukraine; Kaliningrad is
+  grouped into East Prussia. Clip box lon −11…41.5°E, lat 32…71.5°N; Jan Mayen (part of Nordland
+  in the source) is erased. Projection: ETRS89 / LAEA Europe (EPSG:3035).
+- **Regions:** ten groupings in the spirit of c. 1810, made for this map: British Isles, Iberia
+  and Morocco, France, Rhine and Low Countries, Prussia and Poland, Habsburg Lands, Italy, Nordic
+  Kingdoms, Russian Empire, Ottoman Empire. Territory names, groupings and bonuses are derived
+  from the data and the pipeline's bonus formula; they are not taken from any Risk edition.
+
 ## Rebuilding
 
 ```sh
