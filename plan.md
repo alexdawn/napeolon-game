@@ -388,6 +388,8 @@ Wait per AI turn for a human (`puct`, greedy rollouts, `rollout_turns=8`, 500 it
 | F (eval; 20 deals) | greedy 0.702±.018, P+`eval=regions` 0.514±.021, mcts 0.401±.018, P 0.383±.021 |
 | H1 (2 greedy vs 2 P) | **P 0.670±.010** (356 wins) vs greedy 0.330±.009 (10 wins); P wins on every map (0.61–0.73) |
 | H2 (2 greedy vs 2 mcts) | greedy 0.516±.011 vs mcts 0.484±.009 |
+| H1-fixed (`card_bonus=fixed`) | **P 0.707±.008** (542 wins) vs greedy 0.293±.009 (86 wins); 12 of 640 hit the turn limit |
+| H2-fixed (`card_bonus=fixed`) | mcts 0.595±.008 vs greedy 0.405±.012 |
 
 Search depth (traced games): tree mean 0.6–0.8 player-turns ahead (max ~1.5–2.0), mean depth 4–5 decisions, rollouts end ~4.3 turns ahead (7.5 with `rollout_turns=8`).
 
@@ -396,5 +398,6 @@ Search depth (traced games): tree mean 0.6–0.8 player-turns ahead (max ~1.5–
 - Nearly all of the value comes from rollouts: the score rises at every step from 0 to 8 rollout turns, and with no rollout (evaluation only) it's no better than greedy. The share-based evaluation is the bottleneck. `eval=regions` already gains about 4 SE.
 - It doesn't scale with budget. At `rollout_turns=4`, more iterations hurt (200 > 500 ≈ 2000): PUCT follows the greedy priors at low budget, then trusts biased Q values. At `rollout_turns=8` the drop is gone, but 1000 iterations is no better than 500.
 - Priors only help together with greedy rollouts. PUCT with aggressive rollouts is the worst variant (the priors and the rollouts disagree). Epsilon-random rollouts hurt.
+- The search advantage holds under fixed card values (H1-fixed, H2-fixed): P scores 0.707 vs greedy, and even the old `mcts` beats greedy (0.595). Games are much more decisive (2% hit the turn limit, against about 40% with escalating cards). Greedy is relatively weaker here.
 - The rules matter. With escalating cards, a mid-game trade is worth 8–15 turns of income, and MCTS learns to turtle and cash in. MCTS never holds cards back (0 of 104 optional trades): the trade prior is about 1, the rollouts always trade, and only the best set is offered.
-- Next: a better evaluation (regions, cards in hand, the escalation counter); card-holding actions with rollouts that hold; check that the advantage survives `card_bonus=fixed` (runs H1-fixed and H2-fixed were launched; results go to `runs/mcts-H*-fixed.txt`); macro-actions and tree reuse to reach the next round.
+- Next: a better evaluation (regions, cards in hand, the escalation counter); card-holding actions with rollouts that hold; macro-actions and tree reuse to reach the next round.
