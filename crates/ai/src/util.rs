@@ -59,5 +59,15 @@ pub fn fmt_action(s: &GameState, a: &Action) -> String {
         Action::Occupy { count } => format!("occupy with {count}"),
         Action::Fortify { from, to, count } => format!("fortify {count} {} -> {}", n(from), n(to)),
         Action::EndTurn => "end turn".into(),
+        Action::Build { zone, ship_kind } => {
+            let k = match ship_kind {
+                engine::ShipKind::Fleet => "fleet",
+                engine::ShipKind::Transport => "transport",
+            };
+            format!("build {k} in {}", s.map.sea_name(*zone))
+        }
+        Action::Load { ship, from, count } => format!("load {count} from {} onto ship {ship}", n(from)),
+        Action::MoveShip { ship, to } => format!("move ship {ship} to {}", s.map.sea_name(*to)),
+        Action::Unload { ship, to } => format!("unload ship {ship} on {}", n(to)),
     }
 }

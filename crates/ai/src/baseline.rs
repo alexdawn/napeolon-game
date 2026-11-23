@@ -66,9 +66,11 @@ impl Agent for AggressiveAgent {
         }
         let a = match s.phase {
             Phase::SetupPlace | Phase::Reinforce | Phase::PlaceAfterTrade => {
+                // Border territories; with none (possible on maps with seas), all of them.
+                let any_border = s.owned_by(p).any(|t| is_border(s, t));
                 let t = s
                     .owned_by(p)
-                    .filter(|&t| is_border(s, t))
+                    .filter(|&t| !any_border || is_border(s, t))
                     .max_by_key(|&t| (s.armies[t as usize], std::cmp::Reverse(t)))
                     .unwrap();
                 let count = if s.phase == Phase::SetupPlace { 1 } else { s.pool };

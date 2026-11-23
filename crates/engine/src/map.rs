@@ -1,10 +1,15 @@
 //! Map definition (serialised form) and the validated, indexed runtime `Map`.
+//!
+//! Sea zones (naval ruleset, `docs/rules-naval.md`) are optional and have their own id space
+//! (`SeaId`), so land territories, and everything indexed by them, are the same with or
+//! without seas. A map without seas is a plain Risk map.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub type TerritoryId = u16;
 pub type RegionId = u16;
+pub type SeaId = u16;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TerritoryDef {
@@ -23,6 +28,14 @@ pub struct RegionDef {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SeaDef {
+    pub id: SeaId,
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct MapDef {
     pub id: String,
     pub name: String,
@@ -33,6 +46,16 @@ pub struct MapDef {
     pub regions: Vec<RegionDef>,
     pub territories: Vec<TerritoryDef>,
     pub adjacency: Vec<[TerritoryId; 2]>,
+    /// Sea zones. They can't be owned and hold only ships.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seas: Vec<SeaDef>,
+    /// Coast edges `[territory, sea]`: armies load and unload across them, and ships are built
+    /// in a sea next to an owned coastal territory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coasts: Vec<[u16; 2]>,
+    /// Edges between sea zones, along which ships move.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sea_adjacency: Vec<[SeaId; 2]>,
 }
 
 fn default_width() -> f32 {
@@ -54,6 +77,12 @@ pub enum MapError {
     SelfLoop(TerritoryId),
     DuplicateEdge([TerritoryId; 2]),
     Isolated(TerritoryId),
+    NonContiguousSeaIds(usize),
+    BadCoast([u16; 2]),
+    DuplicateCoast([u16; 2]),
+    BadSeaEdge([SeaId; 2]),
+    DuplicateSeaEdge([SeaId; 2]),
+    IsolatedSea(SeaId),
     Disconnected { reachable: usize, total: usize },
 }
 
@@ -73,6 +102,10 @@ pub struct Map {
     region_members: Vec<Vec<TerritoryId>>,
     /// Dense adjacency bit matrix, row-major, `n` x `n`.
     adj: Vec<bool>,
+    /// Seas next to each territory, and territories next to each sea (both sorted).
+    coast_seas: Vec<Vec<SeaId>>,
+    sea_coasts: Vec<Vec<TerritoryId>>,
+    sea_neighbours: Vec<Vec<SeaId>>,
 }
 
 impl Map {
@@ -122,28 +155,74 @@ impl Map {
             neighbours[ai].push(b);
             neighbours[bi].push(a);
         }
+        // Seas.
+        let ns = def.seas.len();
+        for (i, z) in def.seas.iter().enumerate() {
+            if z.id as usize != i {
+                return Err(MapError::NonContiguousSeaIds(i));
+            }
+        }
+        let mut coast_seas = vec![Vec::new(); n];
+        let mut sea_coasts = vec![Vec::new(); ns];
+        for &[t, z] in &def.coasts {
+            if t as usize >= n || z as usize >= ns {
+                return Err(MapError::BadCoast([t, z]));
+            }
+            if coast_seas[t as usize].contains(&z) {
+                return Err(MapError::DuplicateCoast([t, z]));
+            }
+            coast_seas[t as usize].push(z);
+            sea_coasts[z as usize].push(t);
+        }
+        let mut sea_neighbours = vec![Vec::new(); ns];
+        for &[a, b] in &def.sea_adjacency {
+            if a as usize >= ns || b as usize >= ns || a == b {
+                return Err(MapError::BadSeaEdge([a, b]));
+            }
+            if sea_neighbours[a as usize].contains(&b) {
+                return Err(MapError::DuplicateSeaEdge([a, b]));
+            }
+            sea_neighbours[a as usize].push(b);
+            sea_neighbours[b as usize].push(a);
+        }
+        for v in coast_seas.iter_mut().chain(sea_coasts.iter_mut()).chain(sea_neighbours.iter_mut()) {
+            v.sort_unstable();
+        }
         for (i, nb) in neighbours.iter_mut().enumerate() {
-            if nb.is_empty() {
+            if nb.is_empty() && coast_seas[i].is_empty() {
                 return Err(MapError::Isolated(i as TerritoryId));
             }
             nb.sort_unstable();
         }
-        // Connectivity (BFS from 0).
-        let mut seen = vec![false; n];
+        for (z, c) in sea_coasts.iter().enumerate() {
+            if c.is_empty() && sea_neighbours[z].is_empty() {
+                return Err(MapError::IsolatedSea(z as SeaId));
+            }
+        }
+        // Connectivity over land, coast and sea edges together (BFS from territory 0); seas
+        // are nodes n..n+ns.
+        let total = n + ns;
+        let mut seen = vec![false; total];
         let mut stack = vec![0usize];
         seen[0] = true;
         let mut reachable = 1;
-        while let Some(t) = stack.pop() {
-            for &m in &neighbours[t] {
-                if !seen[m as usize] {
-                    seen[m as usize] = true;
+        while let Some(x) = stack.pop() {
+            let next: Vec<usize> = if x < n {
+                neighbours[x].iter().map(|&m| m as usize).chain(coast_seas[x].iter().map(|&z| n + z as usize)).collect()
+            } else {
+                let z = x - n;
+                sea_coasts[z].iter().map(|&t| t as usize).chain(sea_neighbours[z].iter().map(|&w| n + w as usize)).collect()
+            };
+            for m in next {
+                if !seen[m] {
+                    seen[m] = true;
                     reachable += 1;
-                    stack.push(m as usize);
+                    stack.push(m);
                 }
             }
         }
-        if reachable != n {
-            return Err(MapError::Disconnected { reachable, total: n });
+        if reachable != total {
+            return Err(MapError::Disconnected { reachable, total });
         }
         let region_of: Vec<RegionId> = def.territories.iter().map(|t| t.region).collect();
         let mut region_members = vec![Vec::new(); def.regions.len()];
@@ -155,7 +234,7 @@ impl Map {
                 return Err(MapError::EmptyRegion(r as RegionId));
             }
         }
-        Ok(Map { def, neighbours, region_of, region_members, adj })
+        Ok(Map { def, neighbours, region_of, region_members, adj, coast_seas, sea_coasts, sea_neighbours })
     }
 
     #[inline]
@@ -192,6 +271,33 @@ impl Map {
     pub fn territory_ids(&self) -> impl Iterator<Item = TerritoryId> {
         0..self.num_territories() as TerritoryId
     }
+    #[inline]
+    pub fn num_seas(&self) -> usize {
+        self.sea_neighbours.len()
+    }
+    pub fn has_seas(&self) -> bool {
+        !self.sea_neighbours.is_empty()
+    }
+    /// Seas next to territory `t` (empty unless `t` is coastal).
+    #[inline]
+    pub fn coast_seas(&self, t: TerritoryId) -> &[SeaId] {
+        &self.coast_seas[t as usize]
+    }
+    /// Territories next to sea `z`.
+    #[inline]
+    pub fn sea_coasts(&self, z: SeaId) -> &[TerritoryId] {
+        &self.sea_coasts[z as usize]
+    }
+    #[inline]
+    pub fn sea_neighbours(&self, z: SeaId) -> &[SeaId] {
+        &self.sea_neighbours[z as usize]
+    }
+    pub fn is_coast(&self, t: TerritoryId, z: SeaId) -> bool {
+        self.coast_seas[t as usize].contains(&z)
+    }
+    pub fn sea_name(&self, z: SeaId) -> &str {
+        &self.def.seas[z as usize].name
+    }
 }
 
 #[cfg(test)]
@@ -209,6 +315,9 @@ mod tests {
                 .map(|i| TerritoryDef { id: i, name: format!("t{i}"), region: 0, x: 0.0, y: 0.0 })
                 .collect(),
             adjacency: edges,
+            seas: Vec::new(),
+            coasts: Vec::new(),
+            sea_adjacency: Vec::new(),
         }
     }
 
@@ -237,5 +346,38 @@ mod tests {
         d.territories.push(TerritoryDef { id: 3, name: "t3".into(), region: 0, x: 0., y: 0. });
         d.adjacency.push([2, 3]);
         assert_eq!(Map::new(d).unwrap_err(), MapError::Disconnected { reachable: 2, total: 4 });
+    }
+
+    /// Two islands joined only by sea: valid with seas, disconnected without.
+    #[test]
+    fn seas_connect_islands() {
+        let mut d = tiny(vec![[0, 1]]);
+        d.territories.push(TerritoryDef { id: 3, name: "t3".into(), region: 0, x: 0., y: 0. });
+        d.adjacency.push([2, 3]);
+        d.seas = vec![
+            SeaDef { id: 0, name: "s0".into(), x: 0., y: 0. },
+            SeaDef { id: 1, name: "s1".into(), x: 0., y: 0. },
+        ];
+        d.coasts = vec![[1, 0], [2, 1]];
+        d.sea_adjacency = vec![[0, 1]];
+        let m = Map::new(d.clone()).unwrap();
+        assert_eq!(m.num_seas(), 2);
+        assert_eq!(m.coast_seas(1), &[0]);
+        assert_eq!(m.sea_coasts(1), &[2]);
+        assert_eq!(m.sea_neighbours(0), &[1]);
+        assert!(m.is_coast(2, 1) && !m.is_coast(2, 0));
+        // An island with only a coast is fine; a sea with no edges is not.
+        let mut lone = d.clone();
+        lone.territories.push(TerritoryDef { id: 4, name: "t4".into(), region: 0, x: 0., y: 0. });
+        lone.coasts.push([4, 1]);
+        assert!(Map::new(lone).is_ok());
+        let mut bad = d.clone();
+        bad.seas.push(SeaDef { id: 2, name: "s2".into(), x: 0., y: 0. });
+        assert_eq!(Map::new(bad).unwrap_err(), MapError::IsolatedSea(2));
+        let mut dup = d.clone();
+        dup.coasts.push([1, 0]);
+        assert_eq!(Map::new(dup).unwrap_err(), MapError::DuplicateCoast([1, 0]));
+        d.sea_adjacency.clear();
+        assert_eq!(Map::new(d).unwrap_err(), MapError::Disconnected { reachable: 3, total: 6 });
     }
 }

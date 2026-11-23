@@ -7,7 +7,8 @@
 use crate::action::{Action, EndReason, Event, EventSink, PlaceSource, PlayerId};
 use crate::battle::Dice;
 use crate::cards::{self, Card, CardBonus};
-use crate::map::{Map, TerritoryId};
+use crate::map::{Map, SeaId, TerritoryId};
+use crate::naval::{Ship, ShipId, ShipKind};
 use crate::rng::{streams, Rng};
 use crate::rules::{FortifyMode, RulesConfig, SetupMode};
 use serde::{Deserialize, Serialize};
@@ -101,6 +102,9 @@ pub struct GameState {
     pub setup_pool: Vec<u32>,
     pub elimination_order: Vec<PlayerId>,
     pub result: Option<GameResult>,
+    /// Ships at sea (naval ruleset; always empty on maps without seas), in id order.
+    pub ships: Vec<Ship>,
+    pub next_ship_id: ShipId,
 }
 
 /// Read-only view given to agents. For now it shows the whole state; it exists so hidden
@@ -165,6 +169,8 @@ impl GameState {
             setup_pool,
             elimination_order: Vec::new(),
             result: None,
+            ships: Vec::new(),
+            next_ship_id: 0,
         };
 
         match s.rules.setup {
@@ -226,11 +232,39 @@ impl GameState {
         base + bonus
     }
 
+    pub fn ship(&self, id: ShipId) -> Option<&Ship> {
+        self.ships.iter().find(|s| s.id == id)
+    }
+
+    fn ship_mut(&mut self, id: ShipId) -> &mut Ship {
+        self.ships.iter_mut().find(|s| s.id == id).expect("ship exists")
+    }
+
+    /// Does sea `z` hold fleets of a player other than `p`?
+    pub fn enemy_fleets_in(&self, z: SeaId, p: PlayerId) -> bool {
+        self.ships.iter().any(|s| s.zone == z && s.owner != p && s.kind == ShipKind::Fleet)
+    }
+
+    /// Can `p` build in sea `z`: next to a territory `p` owns, and free of enemy fleets?
+    pub fn can_build_in(&self, z: SeaId, p: PlayerId) -> bool {
+        self.map.sea_coasts(z).iter().any(|&t| self.owner[t as usize] == p) && !self.enemy_fleets_in(z, p)
+    }
+
+    pub fn ship_cost(&self, kind: ShipKind) -> u32 {
+        match kind {
+            ShipKind::Fleet => self.rules.naval.fleet_cost,
+            ShipKind::Transport => self.rules.naval.transport_cost,
+        }
+    }
+
     pub fn stats(&self) -> PlayerStats {
         let np = self.num_players as usize;
         let mut armies = vec![0u32; np];
         for (t, &o) in self.owner.iter().enumerate() {
             armies[o as usize] += self.armies[t];
+        }
+        for sh in &self.ships {
+            armies[sh.owner as usize] += sh.cargo;
         }
         PlayerStats {
             territories: self.territory_count.clone(),
@@ -278,6 +312,7 @@ impl GameState {
                 }
                 if !must_trade {
                     self.push_placements(out);
+                    self.push_builds(out);
                 }
             }
             Phase::Attack => {
@@ -293,6 +328,7 @@ impl GameState {
                         }
                     }
                 }
+                self.push_naval(out);
                 out.push(Action::EndAttack);
             }
             Phase::Occupy { from, min, .. } => {
@@ -353,6 +389,53 @@ impl GameState {
             out.push(Action::Place { territory: t, count: self.pool });
             if self.pool > 1 {
                 out.push(Action::Place { territory: t, count: 1 });
+            }
+        }
+    }
+
+    fn push_builds(&self, out: &mut Vec<Action>) {
+        let p = self.current;
+        for z in 0..self.map.num_seas() as SeaId {
+            if self.can_build_in(z, p) {
+                for kind in [ShipKind::Fleet, ShipKind::Transport] {
+                    if self.pool >= self.ship_cost(kind) {
+                        out.push(Action::Build { zone: z, ship_kind: kind });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Load (1 or as many as fit), move one zone, and unload, for the current player's ships.
+    fn push_naval(&self, out: &mut Vec<Action>) {
+        let p = self.current;
+        let cap = self.rules.naval.transport_capacity;
+        for sh in self.ships.iter().filter(|s| s.owner == p) {
+            if sh.kind == ShipKind::Transport {
+                if !sh.moved && sh.cargo < cap {
+                    for &t in self.map.sea_coasts(sh.zone) {
+                        let a = self.armies[t as usize];
+                        if self.owner[t as usize] == p && a >= 2 {
+                            let k = (cap - sh.cargo).min(a - 1);
+                            out.push(Action::Load { ship: sh.id, from: t, count: k });
+                            if k > 1 {
+                                out.push(Action::Load { ship: sh.id, from: t, count: 1 });
+                            }
+                        }
+                    }
+                }
+                if sh.cargo > 0 && sh.loaded_turn != self.turn {
+                    for &t in self.map.sea_coasts(sh.zone) {
+                        out.push(Action::Unload { ship: sh.id, to: t });
+                    }
+                }
+            }
+            if sh.moves_left > 0 {
+                for &z in self.map.sea_neighbours(sh.zone) {
+                    if sh.kind == ShipKind::Fleet || !self.enemy_fleets_in(z, p) {
+                        out.push(Action::MoveShip { ship: sh.id, to: z });
+                    }
+                }
             }
         }
     }
@@ -450,6 +533,61 @@ impl GameState {
                 Ok(())
             }
             (Phase::Attack, Action::EndAttack) => Ok(()),
+            (Phase::Reinforce | Phase::PlaceAfterTrade, Action::Build { zone, ship_kind: kind }) => {
+                if self.phase == Phase::Reinforce
+                    && self.hands[p as usize].len() >= self.rules.forced_trade_hand
+                {
+                    err("must trade cards first")
+                } else if zone as usize >= self.map.num_seas() {
+                    err("no such sea")
+                } else if !self.can_build_in(zone, p) {
+                    err("build next to your own coast, away from enemy fleets")
+                } else if self.pool < self.ship_cost(kind) {
+                    err("not enough reinforcements")
+                } else {
+                    Ok(())
+                }
+            }
+            (Phase::Attack, Action::Load { ship, from, count }) => {
+                let Some(sh) = self.ship(ship).filter(|s| s.owner == p) else { return err("not your ship") };
+                if sh.kind != ShipKind::Transport {
+                    err("only transports carry armies")
+                } else if sh.moved {
+                    err("transport has already moved")
+                } else if !own(from) || !self.map.is_coast(from, sh.zone) {
+                    err("load from your own territory on the transport's coast")
+                } else if count == 0 || sh.cargo + count > self.rules.naval.transport_capacity {
+                    err("bad load count")
+                } else if count >= self.armies[from as usize] {
+                    err("must leave one army behind")
+                } else {
+                    Ok(())
+                }
+            }
+            (Phase::Attack, Action::MoveShip { ship, to }) => {
+                let Some(sh) = self.ship(ship).filter(|s| s.owner == p) else { return err("not your ship") };
+                if sh.moves_left == 0 {
+                    err("ship has no moves left")
+                } else if to as usize >= self.map.num_seas() || !self.map.sea_neighbours(sh.zone).contains(&to) {
+                    err("not an adjacent sea")
+                } else if sh.kind == ShipKind::Transport && self.enemy_fleets_in(to, p) {
+                    err("transports can't enter a sea with enemy fleets")
+                } else {
+                    Ok(())
+                }
+            }
+            (Phase::Attack, Action::Unload { ship, to }) => {
+                let Some(sh) = self.ship(ship).filter(|s| s.owner == p) else { return err("not your ship") };
+                if sh.cargo == 0 {
+                    err("nothing to unload")
+                } else if sh.loaded_turn == self.turn {
+                    err("can't unload in the turn of loading")
+                } else if !valid_t(to) || !self.map.is_coast(to, sh.zone) {
+                    err("not a coast of the transport's sea")
+                } else {
+                    Ok(())
+                }
+            }
             (Phase::Occupy { from, min, .. }, Action::Occupy { count }) => {
                 if count < min || count > self.armies[from as usize] - 1 {
                     err("bad occupy count")
@@ -556,6 +694,43 @@ impl GameState {
                 self.end_turn(dice, sink);
             }
             (_, Action::EndTurn) => self.end_turn(dice, sink),
+            (_, Action::Build { zone, ship_kind: kind }) => {
+                self.pool -= self.ship_cost(kind);
+                let id = self.next_ship_id;
+                self.next_ship_id += 1;
+                self.ships.push(Ship { id, owner: p, kind, zone, cargo: 0, moves_left: 0, moved: false, loaded_turn: 0 });
+                sink.emit(|| Event::ShipBuilt { player: p, ship: id, ship_kind: kind, zone });
+                if kind == ShipKind::Fleet {
+                    // No enemy fleets can be here, but unescorted enemy transports are sunk.
+                    self.naval_combat(zone, dice, sink);
+                }
+                if self.pool == 0 {
+                    self.phase = Phase::Attack;
+                }
+            }
+            (_, Action::Load { ship, from, count }) => {
+                self.armies[from as usize] -= count;
+                let turn = self.turn;
+                let sh = self.ship_mut(ship);
+                sh.cargo += count;
+                sh.loaded_turn = turn;
+                sink.emit(|| Event::Loaded { player: p, ship, from, count });
+            }
+            (_, Action::MoveShip { ship, to }) => {
+                let sh = self.ship_mut(ship);
+                let (from, kind) = (sh.zone, sh.kind);
+                sh.zone = to;
+                sh.moves_left -= 1;
+                sh.moved = true;
+                sink.emit(|| Event::ShipMoved { player: p, ship, from, to });
+                if kind == ShipKind::Fleet {
+                    if self.enemy_fleets_in(to, p) {
+                        self.ship_mut(ship).moves_left = 0;
+                    }
+                    self.naval_combat(to, dice, sink);
+                }
+            }
+            (_, Action::Unload { ship, to }) => self.unload(ship, to, dice, sink),
             _ => unreachable!("check() accepted {action:?} in {:?}", self.phase),
         }
         Ok(())
@@ -592,15 +767,122 @@ impl GameState {
         self.discard.extend(traded);
     }
 
-    fn conquer<S: EventSink>(&mut self, from: TerritoryId, to: TerritoryId, min: u32, sink: &mut S) {
+    /// The current player attacks every enemy in sea `z` with its fleets there: a battle to
+    /// the end against each enemy with fleets (in seat order), then whichever side is left
+    /// without fleets loses its transports.
+    fn naval_combat<D: Dice + ?Sized, S: EventSink>(&mut self, z: SeaId, dice: &mut D, sink: &mut S) {
+        let p = self.current;
+        let hit = self.rules.naval.fleet_hit;
+        let fleets = |s: &Self, q: PlayerId| {
+            s.ships.iter().filter(|sh| sh.zone == z && sh.owner == q && sh.kind == ShipKind::Fleet).count() as u32
+        };
+        for q in 0..self.num_players {
+            let d0 = fleets(self, q);
+            let a0 = fleets(self, p);
+            if q == p || d0 == 0 || a0 == 0 {
+                continue;
+            }
+            let (mut a, mut d, mut rounds) = (a0, d0, 0);
+            while a > 0 && d > 0 {
+                let ha = dice.fleet_hits(a, hit);
+                let hd = dice.fleet_hits(d, hit);
+                a -= hd.min(a);
+                d -= ha.min(d);
+                rounds += 1;
+            }
+            sink.emit(|| Event::NavalBattle {
+                zone: z,
+                attacker: p,
+                defender: q,
+                attacker_losses: a0 - a,
+                defender_losses: d0 - d,
+                rounds,
+            });
+            // The attacker loses the fleets with the fewest moves left first, the defender
+            // its lowest ids first.
+            let mut mine: Vec<(u8, ShipId)> = self
+                .ships
+                .iter()
+                .filter(|sh| sh.zone == z && sh.owner == p && sh.kind == ShipKind::Fleet)
+                .map(|sh| (sh.moves_left, sh.id))
+                .collect();
+            mine.sort_unstable();
+            let theirs: Vec<ShipId> = self
+                .ships
+                .iter()
+                .filter(|sh| sh.zone == z && sh.owner == q && sh.kind == ShipKind::Fleet)
+                .map(|sh| sh.id)
+                .collect();
+            let lost: Vec<ShipId> =
+                mine.iter().take((a0 - a) as usize).map(|x| x.1).chain(theirs.into_iter().take((d0 - d) as usize)).collect();
+            self.sink_ships(|sh| lost.contains(&sh.id), sink);
+        }
+        let (mine, enemy) = (fleets(self, p) > 0, self.enemy_fleets_in(z, p));
+        if mine {
+            self.sink_ships(|sh| sh.zone == z && sh.owner != p, sink);
+        } else if enemy {
+            self.sink_ships(|sh| sh.zone == z && sh.owner == p, sink);
+        }
+    }
+
+    fn sink_ships<S: EventSink>(&mut self, which: impl Fn(&Ship) -> bool, sink: &mut S) {
+        self.ships.retain(|sh| {
+            if which(sh) {
+                sink.emit(|| Event::ShipSunk { ship: sh.id, owner: sh.owner, zone: sh.zone, cargo: sh.cargo });
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn unload<D: Dice + ?Sized, S: EventSink>(&mut self, ship: ShipId, to: TerritoryId, dice: &mut D, sink: &mut S) {
+        let p = self.current;
+        let sh = self.ship_mut(ship);
+        let count = std::mem::take(&mut sh.cargo);
+        sh.moves_left = 0;
+        sh.moved = true;
+        let prev = self.owner[to as usize];
+        if prev == p {
+            self.armies[to as usize] += count;
+            sink.emit(|| Event::Unloaded { player: p, ship, to, count });
+            return;
+        }
+        // Amphibious assault: every landed army fights, there is no retreat to the ship, and
+        // the survivors of a successful landing all move in.
+        let (al, dl, rolls) = dice.blitz(count, self.armies[to as usize]);
+        self.armies[to as usize] -= dl;
+        let conquered = self.armies[to as usize] == 0;
+        sink.emit(|| Event::Landed {
+            player: p,
+            ship,
+            to,
+            count,
+            attacker_losses: al,
+            defender_losses: dl,
+            rolls,
+            conquered,
+            previous_owner: prev,
+        });
+        if conquered {
+            self.armies[to as usize] = count - al;
+            if self.take_territory(to, sink) {
+                self.finish(EndReason::Conquest, sink);
+            } else if self.hands[p as usize].len() >= self.rules.elimination_trade_hand {
+                self.phase = Phase::ForcedTrade;
+            }
+        }
+    }
+
+    /// The current player takes `to` (its armies are set by the caller). Handles elimination.
+    /// Returns true if the current player is now the only one left.
+    fn take_territory<S: EventSink>(&mut self, to: TerritoryId, sink: &mut S) -> bool {
         let p = self.current;
         let prev = self.owner[to as usize];
         self.owner[to as usize] = p;
         self.territory_count[p as usize] += 1;
         self.territory_count[prev as usize] -= 1;
         self.conquered_this_turn = true;
-        sink.emit(|| Event::Conquered { player: p, from, to, previous_owner: prev });
-
         if self.territory_count[prev as usize] == 0 {
             self.alive[prev as usize] = false;
             self.elimination_order.push(prev);
@@ -608,15 +890,24 @@ impl GameState {
             let n = taken.len() as u32;
             self.hands[p as usize].extend(taken);
             sink.emit(|| Event::Eliminated { player: prev, by: p, cards_taken: n });
-            if self.alive.iter().filter(|&&a| a).count() == 1 {
-                // Move in so every territory still has an army, then end the game.
-                let count = self.armies[from as usize] - 1;
-                self.armies[from as usize] -= count;
-                self.armies[to as usize] += count;
-                sink.emit(|| Event::Moved { player: p, from, to, count });
-                self.finish(EndReason::Conquest, sink);
-                return;
-            }
+            self.sink_ships(|sh| sh.owner == prev, sink);
+            return self.alive.iter().filter(|&&a| a).count() == 1;
+        }
+        false
+    }
+
+    fn conquer<S: EventSink>(&mut self, from: TerritoryId, to: TerritoryId, min: u32, sink: &mut S) {
+        let p = self.current;
+        let prev = self.owner[to as usize];
+        sink.emit(|| Event::Conquered { player: p, from, to, previous_owner: prev });
+        if self.take_territory(to, sink) {
+            // Move in so every territory still has an army, then end the game.
+            let count = self.armies[from as usize] - 1;
+            self.armies[from as usize] -= count;
+            self.armies[to as usize] += count;
+            sink.emit(|| Event::Moved { player: p, from, to, count });
+            self.finish(EndReason::Conquest, sink);
+            return;
         }
         let max = self.armies[from as usize] - 1;
         if min >= max {
@@ -649,6 +940,11 @@ impl GameState {
         self.conquered_this_turn = false;
         self.pool = self.reinforcement(p);
         self.phase = Phase::Reinforce;
+        let moves = self.rules.naval.ship_moves;
+        for sh in self.ships.iter_mut().filter(|s| s.owner == p) {
+            sh.moves_left = moves;
+            sh.moved = false;
+        }
         let (turn, round, pool) = (self.turn, self.round, self.pool);
         sink.emit(|| Event::TurnStarted { player: p, turn, round, reinforcements: pool });
     }

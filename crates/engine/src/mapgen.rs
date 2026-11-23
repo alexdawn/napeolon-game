@@ -158,6 +158,9 @@ pub fn generate(cfg: &MapGenConfig, seed: u64) -> Result<Map, MapError> {
         regions: region_defs,
         territories,
         adjacency,
+        seas: Vec::new(),
+        coasts: Vec::new(),
+        sea_adjacency: Vec::new(),
     })
 }
 

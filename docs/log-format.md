@@ -164,6 +164,27 @@ This line holds per-player summary stats, so charts can be drawn without replayi
 
 Arrays are indexed by seat. `income` is the reinforcement each player would get at the start of their next turn, not counting cards.
 
+### Naval games (version 2)
+
+Games on a map with sea zones (see `docs/rules-naval.md`) write `"version": 2, "ruleset": "naval"` in the header. Everything above still applies; version 2 adds:
+
+- **Map file:** optional `seas` (`[{"id", "name", "x", "y"}]`, ids from 0, a separate id space from territories), `coasts` (`[[territory, sea], ...]`) and `sea_adjacency` (`[[sea, sea], ...]`).
+- **Action kinds:** `build` (`zone`, `ship_kind`: `"fleet"` or `"transport"`), `load` (`ship`, `from`, `count`), `move_ship` (`ship`, `to`: a sea), `unload` (`ship`, `to`: a territory).
+- **Events.** Ships are identified by `ship` ids, which are never reused.
+
+| kind | fields | state change |
+|---|---|---|
+| `ship_built` | `player`, `ship`, `ship_kind`, `zone` | new ship, empty, in `zone` |
+| `loaded` | `player`, `ship`, `from`, `count` | `armies[from] -= count`; cargo `+= count` |
+| `ship_moved` | `player`, `ship`, `from`, `to` (seas) | ship's zone = `to` |
+| `naval_battle` | `zone`, `attacker`, `defender`, `attacker_losses`, `defender_losses`, `rounds` | none (summary; each lost ship has a `ship_sunk`) |
+| `ship_sunk` | `ship`, `owner`, `zone`, `cargo` | ship and its cargo removed |
+| `unloaded` | `player`, `ship`, `to`, `count` | `armies[to] += count`; cargo = 0 |
+| `landed` | `player`, `ship`, `to`, `count`, `attacker_losses`, `defender_losses`, `rolls`, `conquered`, `previous_owner` | cargo = 0; `armies[to] -= defender_losses`; if `conquered`: `owner[to] = player`, `armies[to] = count - attacker_losses` |
+
+- **`turn_end.armies`** includes armies aboard ships.
+- An elimination writes a `ship_sunk` for each of the eliminated player's ships, after `eliminated`.
+
 ### `result`
 
 ```json

@@ -62,6 +62,8 @@ fn replay_and_check(log: &[u8], map: &Map) {
     let np = lines[0]["players"].as_array().unwrap().len();
     let mut owner: Vec<usize> = serde_json::from_value(lines[1]["owner"].clone()).unwrap();
     let mut armies: Vec<i64> = serde_json::from_value(lines[1]["armies"].clone()).unwrap();
+    // Ships by id: (owner, zone, cargo).
+    let mut ships: std::collections::BTreeMap<usize, (usize, usize, i64)> = Default::default();
     let mut seq = 0;
     for l in &lines[2..] {
         match l["type"].as_str().unwrap() {
@@ -85,6 +87,42 @@ fn replay_and_check(log: &[u8], map: &Map) {
                             armies[u("from")] -= u("count") as i64;
                             armies[u("to")] += u("count") as i64;
                         }
+                        "ship_built" => {
+                            assert!(ships.insert(u("ship"), (u("player"), u("zone"), 0)).is_none());
+                        }
+                        "loaded" => {
+                            armies[u("from")] -= u("count") as i64;
+                            ships.get_mut(&u("ship")).unwrap().2 += u("count") as i64;
+                        }
+                        "ship_moved" => {
+                            let sh = ships.get_mut(&u("ship")).unwrap();
+                            assert_eq!((sh.0, sh.1), (u("player"), u("from")));
+                            sh.1 = u("to");
+                        }
+                        "naval_battle" => {}
+                        "ship_sunk" => {
+                            let sh = ships.remove(&u("ship")).unwrap();
+                            assert_eq!((sh.0, sh.1, sh.2), (u("owner"), u("zone"), u("cargo") as i64));
+                        }
+                        "unloaded" => {
+                            let sh = ships.get_mut(&u("ship")).unwrap();
+                            assert_eq!(sh.2, u("count") as i64);
+                            sh.2 = 0;
+                            assert_eq!(owner[u("to")], u("player"));
+                            armies[u("to")] += u("count") as i64;
+                        }
+                        "landed" => {
+                            let sh = ships.get_mut(&u("ship")).unwrap();
+                            assert_eq!(sh.2, u("count") as i64);
+                            sh.2 = 0;
+                            assert_eq!(owner[u("to")], u("previous_owner"));
+                            armies[u("to")] -= u("defender_losses") as i64;
+                            if e["conquered"].as_bool().unwrap() {
+                                assert_eq!(armies[u("to")], 0);
+                                owner[u("to")] = u("player");
+                                armies[u("to")] = (u("count") - u("attacker_losses")) as i64;
+                            }
+                        }
                         "cards_traded" | "card_drawn" | "eliminated" | "turn_started" | "game_over" => {}
                         other => panic!("unknown event {other}"),
                     }
@@ -97,6 +135,9 @@ fn replay_and_check(log: &[u8], map: &Map) {
                 for t in 0..map.num_territories() {
                     terr[owner[t]] += 1;
                     arm[owner[t]] += armies[t];
+                }
+                for &(o, _, cargo) in ships.values() {
+                    arm[o] += cargo;
                 }
                 let want_t: Vec<u64> = serde_json::from_value(l["territories"].clone()).unwrap();
                 let want_a: Vec<i64> = serde_json::from_value(l["armies"].clone()).unwrap();
@@ -294,4 +335,33 @@ fn schedule_skips_identical_rotations() {
     for seat in 0..4 {
         assert_eq!(jobs[..2].iter().filter(|j| j.seats[seat] == 0).count(), 1);
     }
+}
+
+fn twin_seas_naval() -> Arc<Map> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/twin-seas-naval.json");
+    Arc::new(Map::load(std::path::Path::new(path)).unwrap())
+}
+
+/// On a map with seas: every agent kind plays legally, and logs (format v2, with ship events)
+/// replay to the engine's state. Random players build, sail, fight and land.
+#[test]
+fn naval_map_plays_and_replays() {
+    let map = twin_seas_naval();
+    let mut kinds = 0;
+    for seed in 0..6 {
+        let specs: [&str; 4] = match seed % 3 {
+            0 => ["random", "random", "random", "greedy"],
+            1 => ["random", "aggressive", "passive", "random"],
+            _ => ["random", "mcts:iterations=20,selection=puct,rollout_policy=greedy", "random", "mcts:iterations=20"],
+        };
+        let log = log_game(map.clone(), &specs, seed);
+        let text = std::str::from_utf8(&log).unwrap();
+        let header: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!((header["version"].as_u64(), header["ruleset"].as_str()), (Some(2), Some("naval")));
+        for k in ["\"ship_built\"", "\"ship_moved\"", "\"loaded\""] {
+            kinds += text.contains(k) as u32;
+        }
+        replay_and_check(&log, &map);
+    }
+    assert_eq!(kinds, 3 * 6, "every game builds, sails and loads ships");
 }

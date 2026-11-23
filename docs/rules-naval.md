@@ -1,4 +1,28 @@
-# Naval ruleset (draft v0)
+# Naval ruleset (v0)
+
+## Implemented (engine v0)
+
+The engine implements the rules below as a **superset of Risk**: a map without seas plays exactly as before (checked against logs from the previous build), and agents that know nothing about ships keep working. Where this differs from the original draft (kept further down), the implementation wins:
+
+- **Map format:** sea zones are optional `seas`, `coasts` (`[territory, sea]`) and `sea_adjacency` (`[sea, sea]`) lists. They have their own id space (`SeaId`), so territory ids and everything indexed by them are unchanged. The validator checks connectivity over land, coast and sea edges together; a territory may be an island with coasts only.
+- **Rules config:** `RulesConfig.naval` (`fleet_cost` 3, `transport_cost` 2, `transport_capacity` 2, `ship_moves` 2, `fleet_hit` 4). It is left out of serialised configs when default.
+- **Building:** `Build { zone, ship_kind }` spends reinforcement points in the reinforce phase (also after a forced trade, so card armies can buy ships). The sea must touch a territory the player owns and hold no enemy fleets. Ships can't move in the turn they are built. Building a fleet in a sea with unescorted enemy transports sinks them.
+- **Naval actions happen in the attack phase,** in any order with land attacks (the draft had separate load / move / combat / unload phases). Combined assaults need no special rule.
+  - `Load { ship, from, count }`: a transport that hasn't moved this turn (a freshly built one may load) takes armies from an owned coast, leaving one behind.
+  - `MoveShip { ship, to }`: one sea per action, up to 2 per turn. Transports can't enter a sea holding enemy fleets; clear it with fleets first (there is no escorted passage).
+  - `Unload { ship, to }`: all the cargo, onto any coast of the ship's sea, but not in the turn it was loaded. Onto a friendly territory it is a move. Onto an enemy one it is an amphibious assault: a blitz with every landed army, no retreat, and the survivors of a win all move in (no occupy choice). It earns a card like any conquest.
+- **Naval combat** happens as soon as a fleet enters a sea holding enemy ships, against each enemy with fleets there in seat order, fought to the end (no withdrawal). Each round every fleet rolls a die and hits on 4+. The attacker loses the fleets with the fewest moves left first. Afterwards the side with no fleets left loses its transports and their cargo. Both sides can be wiped out, and then transports survive. A fleet that meets enemy fleets stops; sinking unescorted transports doesn't stop it.
+- **Cargo counts as armies** in player stats and turn-limit adjudication. An eliminated player's ships are removed.
+- **No reaction moves:** only the current player acts (strict turn order).
+- `NavalOdds` gives the exact P(win) and P(both wiped out) of a fleet battle.
+- **Logs:** a game on a map with seas writes header `"version": 2, "ruleset": "naval"` and the new events in `docs/log-format.md`.
+- **Test map:** `maps/twin-seas-naval.json`. The Southern Isles and the Far East are island groups reachable only by sea, with six sea zones from the Western Ocean to the Northern Gulf.
+
+**Not done yet:** naval heuristics for `greedy` (it never builds ships, and MCTS only sees naval actions unfiltered through random-ish rollouts), the viewer, the archipelago generator, sea zones for the real-geography maps, and the behaviour metrics below.
+
+---
+
+# Original draft
 
 A minimal extension of the Risk rules that makes **multi-turn commitment** unavoidable. An invasion has to be bought, loaded, sailed and landed over several turns, and the enemy can see it coming and react. This is the setting where AIs typically shuffle transports back and forth (see plan.md). Everything else stays as close to the current rules as possible, so results remain comparable.
 

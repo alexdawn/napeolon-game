@@ -186,8 +186,11 @@ impl GreedyAgent {
 
     fn placement_candidates(&self, s: &GameState, count: u32, explain: bool) -> Vec<Scored> {
         let me = s.current;
+        // Border territories; with none (possible on maps with seas, e.g. owning a whole
+        // island group), all of them.
+        let any_border = s.owned_by(me).any(|t| is_border(s, t));
         s.owned_by(me)
-            .filter(|&t| is_border(s, t))
+            .filter(|&t| !any_border || is_border(s, t))
             .map(|t| {
                 let (score, best_attack, pressure) = self.placement_score(s, t, count);
                 Scored::new(
@@ -301,6 +304,9 @@ impl GreedyAgent {
             _ => None,
         };
         let fortify = if s.phase == Phase::Fortify { self.fortify_action(s) } else { None };
+        // As in `placement_candidates`: border territories, or all of them if none borders.
+        let any_border = matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade)
+            && s.owned_by(s.current).any(|t| is_border(s, t));
         for &a in legal {
             let score = match a {
                 Action::TradeCards { .. } => {
@@ -313,7 +319,7 @@ impl GreedyAgent {
                 Action::Place { territory, count } => {
                     if s.phase == Phase::SetupPlace {
                         self.setup_score(s, territory).0
-                    } else if count == s.pool && is_border(s, territory) && trade.is_none() {
+                    } else if count == s.pool && (!any_border || is_border(s, territory)) && trade.is_none() {
                         self.placement_score(s, territory, count).0
                     } else {
                         IGNORED_SCORE
@@ -327,7 +333,12 @@ impl GreedyAgent {
                         IGNORED_SCORE
                     }
                 }
-                Action::Attack { .. } => IGNORED_SCORE,
+                // Single rolls, and naval actions (greedy has no naval heuristics yet).
+                Action::Attack { .. }
+                | Action::Build { .. }
+                | Action::Load { .. }
+                | Action::MoveShip { .. }
+                | Action::Unload { .. } => IGNORED_SCORE,
                 Action::EndAttack | Action::EndTurn => 0.0,
                 Action::Occupy { count } => match s.phase {
                     Phase::Occupy { from, to, min } => {
