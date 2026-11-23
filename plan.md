@@ -401,3 +401,38 @@ Search depth (traced games): tree mean 0.6–0.8 player-turns ahead (max ~1.5–
 - The search advantage holds under fixed card values (H1-fixed, H2-fixed): P scores 0.707 vs greedy, and even the old `mcts` beats greedy (0.595). Games are much more decisive (2% hit the turn limit, against about 40% with escalating cards). Greedy is relatively weaker here.
 - The rules matter. With escalating cards, a mid-game trade is worth 8–15 turns of income, and MCTS learns to turtle and cash in. MCTS never holds cards back (0 of 104 optional trades): the trade prior is about 1, the rollouts always trade, and only the best set is offered.
 - Next: a better evaluation (regions, cards in hand, the escalation counter); card-holding actions with rollouts that hold; macro-actions and tree reuse to reach the next round.
+
+## MCTS card holding (2026-11-23)
+
+**Options added** (`crates/ai/src/mcts.rs`). All default to the old behaviour, and default logs are byte-identical.
+- `trade_sets=distinct`: offer one trade per distinct set value, not only the best set.
+- `trade_prior=m`: a trade's prior is the best placement's score + m + 0.15 × (gain − best gain). Previously trades had a prior of about 1, so PUCT never explored placing instead.
+- `rollout_trade=forced|full_value`: rollouts hold cards until forced (or until a 10-set under fixed values) instead of always trading.
+- `w_cards=w`: cards in hand count as w × expected armies in the evaluation's army share.
+
+**Arena changes.** `--resume` reuses finished games (a `.done` record per game, or the game is rebuilt from its log). The scheduler now skips seat rotations that repeat an earlier seating. In 2-vs-2 fields with 4 seats, half the rotations were duplicates, so the earlier H1/H2 standard errors are too small by about √2. Their scores are unaffected.
+
+**Tournaments.** Head-to-head 2 vs 2 against P, on the same 4 maps, with fixed card values unless noted. 40 deals = 640 games, 20 deals = 320. ALL = `trade_sets=distinct,trade_prior=0,rollout_trade=forced,w_cards=0.5`. *Held* = the share of optional trade opportunities (a valid set, hand below 5) where the agent placed instead of trading. P holds 0% in every run.
+
+| variant vs P | deals | score ± se | held |
+|---|---|---|---|
+| ALL | 40 | 0.504±.014 | 42% |
+| ALL, escalating | 40 | 0.510±.015 | 38% |
+| `trade_prior=0,rollout_trade=forced` | 40 | 0.490±.015 | 35% |
+| `trade_prior=0,rollout_trade=forced`, escalating | 20 | 0.478±.021 | 18% |
+| `w_cards=0.5` | 40 | 0.503±.014 | 0% |
+| ALL with `rollout_trade=full_value` | 40 | 0.494±.015 | 47% |
+| `rollout_trade=forced` only | 20 | 0.482±.021 | 0% |
+| `trade_prior=0` only | 20 | 0.509±.021 | 45% |
+| ALL, `w_cards=0.25` | 20 | 0.477±.021 | 38% |
+| ALL, `w_cards=1` | 20 | 0.487±.021 | 52% |
+| ALL, `trade_prior=-1` | 20 | 0.472±.021 | 99% |
+| ALL, `trade_prior=1` | 20 | 0.507±.021 | 1% |
+| ALL vs greedy (not P) | 20 | **0.676±.018** | 16% |
+
+**Conclusions.**
+- When to trade doesn't matter in this engine. Behaviour ranges from never holding (`trade_prior=1`) to almost always holding (`trade_prior=-1`, which trades only when forced). Every score is within 1.4 SE of 0.5. Pooled over the fixed-value variants, the score is 0.493±0.006. Holding only delays trades: the total number of trades and the armies per trade barely change. Holding mostly turns optional trades into forced ones a turn or two later.
+- Only the prior changes root behaviour. `rollout_trade` and `w_cards` alone leave the hold rate at 0%. The value differences they create are too small for the search to overturn a strong prior within 500 iterations.
+- The options cost nothing. ALL against greedy scores 0.676, matching P's 0.707 in H1-fixed. That sits within noise, given H1's understated SE.
+- The search sees every hand and the deck order is drawn fresh in each rollout. A held set never loses value under fixed cards, and under escalating cards the timing effect is swamped by the rest of the game. A real gain would need a reason to hold, such as defending a set bonus, timing for an elimination, or hiding hand strength. Holding becomes worth revisiting only with hidden-hand determinization or rules that reward timing.
+- Keep the defaults. `trade_sets=distinct` and `trade_prior` stay available as behaviour knobs (for example, a "hoarder" personality), not as strength gains.
