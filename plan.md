@@ -79,6 +79,54 @@ One turn is many micro-actions; naive search drowns.
 * **Variance reduction** — duplicate games (same seed, rotated seats), common random numbers, seat-order balancing.
 * **Ratings** — TrueSkill / Plackett–Luce / Bradley–Terry for multiplayer placements; **SPRT** (as used by chess engine testing) to stop a head-to-head once significant.
 
+## Evaluation function (current bottleneck)
+
+MCTS rollouts stop about 4 turns ahead and score the position with `evaluate` (`crates/ai/src/mcts.rs`): equal-weight shares of territory, armies and income. Runs D and F show this is the bottleneck. With no rollout, MCTS is no better than greedy; every extra rollout turn helps, because the rollouts make up for the evaluation; more iterations don't help; and `eval=regions` alone gains about 4 SE. The shares can't tell 40 armies on a chokepoint from 40 spread thinly, 5/6 of a continent from 5 scattered territories, an opponent about to complete a bonus, a weak player whose cards are there for the taking, or the escalating card counter.
+
+**Candidate features** (all map-independent, most already computed by greedy):
+- Region progress: closeness to completing a bonus, plus a penalty when an opponent is close (`eval=regions` covers part of this).
+- Border security: armies on frontier territories relative to the adjacent enemy armies (the Wolf-style border score).
+- Threat / vulnerability: territories an enemy could take next turn, from the battle-odds table.
+- Elimination opportunity: a weak, reachable opponent who holds cards.
+- Expected next income: territory bonus + region bonuses + expected card value; the card counter under escalating rules.
+- Naval: transports that can reach undefended coasts (progress shaping, see the map analysis section).
+
+**Learning the weights from logged games.** Features describe a *position*, not an agent's reasoning, so they can be measured afterwards on games where no agent used them:
+1. Replay logs and snapshot the board every few turns.
+2. Compute every player's features at each snapshot.
+3. Label each (snapshot, player) row with whether that player eventually won.
+4. Fit logistic regression: P(win | features). A feature's weight is how much it predicts the outcome *beyond the other features*; an uninformative one goes to about zero.
+
+Caveats:
+- The data only covers positions our agents reach, so mix agents (greedy, MCTS, aggressive, random) for variety.
+- Correlation is enough here: the search needs a predictor of the outcome, not a cause.
+- Snapshots from the same game aren't independent, so hold out whole games when checking accuracy.
+- The labels are noisy because the dice matter a lot; use plenty of games.
+
+**Then TD learning** (as in Wolf's Risk thesis, from memory): train each position's value towards the value a few moves later instead of the final result. It uses the same features and logs, with less dice noise. After that comes CMA-ES/SPSA tuning by tournament play, and later a GNN value function (see below).
+
+**Success criteria.**
+- `rollout_turns=0` with the new evaluation beats greedy (the old evaluation only ties).
+- More iterations now help.
+- P with the new evaluation beats P head-to-head (2 vs 2).
+- Bonus: shorter rollouts (about 90% of search cost) at equal strength.
+
+## Opponent dynamics and diplomacy
+
+Behaviour between players breaks into three parts. Each lives in a different component.
+
+1. **Position features (evaluation).** Things visible on the board right now:
+   - The leader gap: being a strong second while the top two fight is good.
+   - Whether an opponent is engaged elsewhere: their armies face a third player, not me.
+   - Pairwise threat: who borders whom, and with how many armies.
+   - A threat or leader-bashing term: the scalarised `my_value - max(others)` or rank-based rewards above.
+
+   These need no memory, so they go in the evaluation and can be learned from logs like any other feature.
+2. **History (opponent model).** Who attacked whom recently, broken implicit truces, and grudges. This is state the engine doesn't keep: a per-agent record of pairwise aggression, decayed over time and built from observed events. It feeds a feature like "how hostile is P2 to me", and it shapes **how the search predicts opponents**. Rollouts currently assume every opponent plays greedy. An opponent model would bias that player's rollout policy (or PUCT prior) towards attacking whoever has been attacking them.
+3. **Strategy (personality / diplomacy layer).** Deliberate choices such as not antagonising a strong neighbour, tit-for-tat retaliation, or an implicit truce with one neighbour while both fight a third. These set the objective rather than the search: the risk parameter, how hard to target the leader, and per-player hostility weights. Implemented as weights the search optimises, not hard-coded moves.
+
+**Caveat:** reciprocity only pays if the opponents respond to it. All current agents are memoryless (greedy and MCTS ignore history), so tit-for-tat or "don't provoke" can't win anything against them: provoking a memoryless agent costs nothing. To test this layer we need at least one history-aware opponent, such as a "retaliator" heuristic agent that targets whoever last attacked it, and human players. Against those, an agent with an opponent model should beat one without. Explicit diplomacy (proposed truces, card deals) is a separate negotiation problem, out of scope until the rules support communication.
+
 ## Neural nets on variable maps (deferred)
 
 **Graph neural networks** answer the input/output question: territories are nodes with features (owner, armies, production…), adjacency is edges, and the same network runs on any map, emitting per-node / per-edge action scores. Still deferred on cost; a cheaper first step would be a GNN used only as a value function inside search.
