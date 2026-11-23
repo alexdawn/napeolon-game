@@ -132,7 +132,28 @@ const MCTS_VARIANTS: &[&str] = &[
     "mcts:iterations=40,selection=puct,rollout_policy=greedy,backup=paranoid",
     "mcts:iterations=40,expansion=prior,eval=regions,w_regions=2",
     "mcts:iterations=40,coarse_actions=false,rollout_turns=0,selection=puct",
+    "mcts:iterations=40,selection=puct,rollout_policy=greedy,trade_sets=distinct,trade_prior=0,rollout_trade=forced,w_cards=0.5",
+    "mcts:iterations=40,expansion=prior,trade_prior=-1.5,rollout_trade=full_value,rollout_policy=random",
 ];
+
+/// The card options under both bonus schemes, where forced trades and eliminations happen.
+#[test]
+fn card_options_play_legally_under_both_bonus_schemes() {
+    let variants = [
+        "mcts:iterations=30,selection=puct,rollout_policy=greedy,trade_sets=distinct,trade_prior=0,rollout_trade=forced,w_cards=0.5",
+        "mcts:iterations=30,selection=puct,rollout_policy=greedy,trade_sets=distinct,trade_prior=1,rollout_trade=full_value",
+        "mcts:iterations=30,expansion=prior,trade_prior=0,rollout_trade=forced,rollout_epsilon=0.3",
+    ];
+    for (i, bonus) in ["escalating", "fixed"].iter().enumerate() {
+        let rules: RulesConfig = serde_json::from_str(&format!(r#"{{"card_bonus":"{bonus}"}}"#)).unwrap();
+        for seed in 0..3u64 {
+            let specs = [variants[(seed as usize + i) % 3], "greedy", variants[(seed as usize + i + 1) % 3], "aggressive"];
+            let (mut a, labels) = agents(&specs);
+            let ms = MatchSpec { map: twin_seas(), map_file: None, rules: Arc::new(rules.clone()), seed };
+            play_match(&ms, &mut a, &labels, None, false).unwrap();
+        }
+    }
+}
 
 #[test]
 fn every_agent_plays_legally_on_many_maps() {
@@ -164,6 +185,7 @@ fn tournament_is_thread_count_independent() {
         rules: Arc::new(RulesConfig::default()),
         log_dir: None,
         trace: false,
+        resume: false,
     };
     let jobs = schedule(&spec);
     assert_eq!(jobs.len(), 4 * 3);
@@ -192,3 +214,84 @@ fn greedy_log_matches_golden() {
     assert_eq!(fnv1a(&log), GREEDY_GOLDEN, "greedy log changed: got {:#018x}", fnv1a(&log));
 }
 const GREEDY_GOLDEN: u64 = 0x968d93186aa264db;
+
+/// An interrupted tournament resumed with `resume` gives the same results as an uninterrupted
+/// one: finished games are read back (from `.done` records, or from the log alone for logs
+/// written before records existed), and unfinished or missing games are replayed.
+#[test]
+fn resumed_tournament_matches_uninterrupted() {
+    let dir = std::env::temp_dir().join(format!("arena-resume-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let spec = TournamentSpec {
+        maps: vec![NamedMap { file: "maps/twin-seas.json".into(), map: twin_seas() }],
+        agents: ["greedy", "mcts:iterations=20", "aggressive"].iter().map(|s| AgentSpec::parse(s).unwrap()).collect(),
+        players: 3,
+        deals: 2,
+        seed: 4,
+        rules: Arc::new(RulesConfig::default()),
+        log_dir: Some(dir.clone()),
+        trace: true,
+        resume: false,
+    };
+    let jobs = schedule(&spec);
+    let full = run_tournament(&spec, &jobs).unwrap();
+    // Simulate an interruption: job 0 untouched, job 1 an old-style log (no record), job 2 cut
+    // off mid-game, job 3 never started, job 4 a log from a different lineup.
+    let paths = |j: usize| job_paths(&spec, &dir, &jobs[j]);
+    std::fs::remove_file(paths(1).1).unwrap();
+    let log2 = std::fs::read_to_string(paths(2).0).unwrap();
+    std::fs::write(paths(2).0, &log2[..log2.len() / 2]).unwrap();
+    std::fs::remove_file(paths(2).1).unwrap();
+    std::fs::remove_file(paths(3).0).unwrap();
+    std::fs::remove_file(paths(3).1).unwrap();
+    std::fs::copy(paths(5).0, paths(4).0).unwrap();
+    std::fs::remove_file(paths(4).1).unwrap();
+
+    let resumed_spec = TournamentSpec { resume: true, ..spec };
+    assert!(recover_job(&resumed_spec, &jobs[0]).is_some());
+    assert!(recover_job(&resumed_spec, &jobs[1]).is_some());
+    for job in &jobs[2..5] {
+        assert!(recover_job(&resumed_spec, job).is_none(), "job {} must be replayed", job.id);
+    }
+    // The old-style recovery rebuilds everything but the timing.
+    let old = recover_job(&resumed_spec, &jobs[1]).unwrap();
+    let orig = &full.iter().find(|r| r.job.id == 1).unwrap().outcome;
+    assert_eq!((&old.result, old.decisions, &old.final_territories, &old.final_armies),
+        (&orig.result, orig.decisions, &orig.final_territories, &orig.final_armies));
+
+    let resumed = run_tournament(&resumed_spec, &jobs).unwrap();
+    let key = |rows: &[SeatResult]| {
+        rows.iter()
+            .map(|r| (r.job.id, r.seat, r.agent, r.placement, r.outcome.result.clone(), r.outcome.decisions,
+                r.outcome.final_territories.clone(), r.outcome.final_armies.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(key(&full), key(&resumed));
+    // Every game now has its record again.
+    assert!(jobs.iter().all(|j| job_paths(&resumed_spec, &dir, j).1.exists()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Two agents in four seats: rotations 0/2 and 1/3 seat everyone identically, so only two
+/// games per deal are played, with ids that count every rotation.
+#[test]
+fn schedule_skips_identical_rotations() {
+    let spec = TournamentSpec {
+        maps: vec![NamedMap { file: "maps/twin-seas.json".into(), map: twin_seas() }],
+        agents: ["greedy", "aggressive"].iter().map(|s| AgentSpec::parse(s).unwrap()).collect(),
+        players: 4,
+        deals: 3,
+        seed: 1,
+        rules: Arc::new(RulesConfig::default()),
+        log_dir: None,
+        trace: false,
+        resume: false,
+    };
+    let jobs = schedule(&spec);
+    assert_eq!(jobs.len(), 3 * 2);
+    assert_eq!(jobs.iter().map(|j| (j.id, j.rotation)).collect::<Vec<_>>(), vec![(0, 0), (1, 1), (4, 0), (5, 1), (8, 0), (9, 1)]);
+    // Every agent still sits in every seat once per deal.
+    for seat in 0..4 {
+        assert_eq!(jobs[..2].iter().filter(|j| j.seats[seat] == 0).count(), 1);
+    }
+}

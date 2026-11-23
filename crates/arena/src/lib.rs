@@ -4,7 +4,8 @@ use ai::{ActContext, Agent, AgentSpec};
 use engine::rng::{mix, streams};
 use engine::{GameResult, GameState, Map, PlayerId, RngDice, RulesConfig};
 use rayon::prelude::*;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,7 +20,7 @@ pub struct MatchSpec {
     pub seed: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MatchOutcome {
     pub result: GameResult,
     pub decisions: u64,
@@ -162,6 +163,8 @@ pub struct TournamentSpec {
     /// Write one JSONL log per game here, if set.
     pub log_dir: Option<PathBuf>,
     pub trace: bool,
+    /// Reuse games already finished in `log_dir` (by an interrupted run) instead of replaying them.
+    pub resume: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -185,8 +188,8 @@ pub struct SeatResult {
 }
 
 /// Build the schedule. Each deal picks a lineup (all agents if they fit, otherwise a random
-/// subset) and plays it in every seat rotation with the same seed (duplicate format), so the
-/// deal and seat-order advantage cancel out.
+/// subset) and plays it in every distinct seat rotation with the same seed (duplicate format),
+/// so the deal and seat-order advantage cancel out.
 pub fn schedule(spec: &TournamentSpec) -> Vec<Job> {
     let mut jobs = Vec::new();
     let k = spec.agents.len();
@@ -202,29 +205,119 @@ pub fn schedule(spec: &TournamentSpec) -> Vec<Job> {
                 // Fewer distinct agents than seats: repeat them.
                 lineup = (0..spec.players).map(|i| i % k).collect();
             }
+            let mut seen: Vec<Vec<usize>> = Vec::new();
             for rotation in 0..spec.players {
-                let seats = (0..spec.players).map(|s| lineup[(s + rotation) % spec.players]).collect();
-                jobs.push(Job { id: jobs.len(), map_index: mi, deal, rotation, seed, seats });
+                // Ids count every rotation, played or not, so they stay stable.
+                let id = (mi * spec.deals + deal) * spec.players + rotation;
+                let seats: Vec<usize> = (0..spec.players).map(|s| lineup[(s + rotation) % spec.players]).collect();
+                // A repeated lineup (e.g. A B A B) gives the same seating in two rotations, and
+                // with the same seed an identical game, so play it only once.
+                if seen.contains(&seats) {
+                    continue;
+                }
+                seen.push(seats.clone());
+                jobs.push(Job { id, map_index: mi, deal, rotation, seed, seats });
             }
         }
     }
     jobs
 }
 
-pub fn run_job(spec: &TournamentSpec, job: &Job) -> Result<Vec<SeatResult>, String> {
-    let m = &spec.maps[job.map_index];
-    let ms = MatchSpec { map: m.map.clone(), map_file: Some(m.file.clone()), rules: spec.rules.clone(), seed: job.seed };
-    let mut agents: Vec<Box<dyn Agent>> =
-        job.seats.iter().map(|&a| ai::build_agent(&spec.agents[a])).collect::<Result<_, _>>()?;
-    let labels: Vec<String> = job.seats.iter().map(|&a| spec.agents[a].label.clone()).collect();
-    let outcome = if let Some(dir) = &spec.log_dir {
-        let path = dir.join(format!("game-{:05}-{}-d{}-r{}.jsonl", job.id, m.map.def.id, job.deal, job.rotation));
-        let mut w = io::BufWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
-        play_match(&ms, &mut agents, &labels, Some(&mut w), spec.trace)
-    } else {
-        play_match(&ms, &mut agents, &labels, None, false)
+/// Log file of a tournament game, and its `.done` record (the exact `MatchOutcome`, written
+/// once the log is complete).
+pub fn job_paths(spec: &TournamentSpec, dir: &Path, job: &Job) -> (PathBuf, PathBuf) {
+    let id = &spec.maps[job.map_index].map.def.id;
+    let log = dir.join(format!("game-{:05}-{}-d{}-r{}.jsonl", job.id, id, job.deal, job.rotation));
+    let done = log.with_extension("done");
+    (log, done)
+}
+
+/// The outcome of a game an earlier run already finished, if its log matches this job.
+/// Prefers the `.done` record. Logs from before `.done` records existed are read directly;
+/// their `agent_time_us` is then the sum of the traced search times (0 for untraced agents).
+pub fn recover_job(spec: &TournamentSpec, job: &Job) -> Option<MatchOutcome> {
+    let (log, done) = job_paths(spec, spec.log_dir.as_deref()?, job);
+    let text = std::fs::read_to_string(&log).ok()?;
+    // The log must be for this job (same seed, map and lineup) and complete. Only the header
+    // and the last lines are parsed in full; logs with traces run to gigabytes.
+    let header: Value = serde_json::from_str(text.lines().next()?).ok()?;
+    let labels: Vec<String> = job.seats.iter().enumerate().map(|(i, &a)| format!("{}#{i}", spec.agents[a].label)).collect();
+    let names: Vec<&str> = header["players"].as_array()?.iter().filter_map(|p| p["name"].as_str()).collect();
+    if header["seed"].as_u64()? != job.seed
+        || header["map_id"].as_str()? != spec.maps[job.map_index].map.def.id
+        || names != labels
+    {
+        return None;
     }
-    .map_err(|e| format!("job {}: {e}", job.id))?;
+    let mut tail = text.lines().rev();
+    let last: Value = serde_json::from_str(tail.next()?).ok()?;
+    if last["type"] != "result" {
+        return None;
+    }
+    let result: GameResult = serde_json::from_value(last).ok()?;
+    if let Some(o) = std::fs::read_to_string(&done).ok().and_then(|t| serde_json::from_str::<MatchOutcome>(&t).ok()) {
+        return (o.result == result).then_some(o);
+    }
+    let end: Value = serde_json::from_str(tail.find(|l| l.contains(r#""type":"turn_end""#))?).ok()?;
+    let per_seat = |k: &str| -> Option<Vec<u32>> { serde_json::from_value(end[k].clone()).ok() };
+    // Typed, borrow-only parse of action lines: just the seat and the traced search time.
+    #[derive(Deserialize)]
+    struct Line<'a> {
+        #[serde(rename = "type", borrow)]
+        kind: &'a str,
+        player: Option<usize>,
+        decision: Option<Dec>,
+    }
+    #[derive(Deserialize)]
+    struct Dec {
+        stats: Option<Stats>,
+    }
+    #[derive(Deserialize)]
+    struct Stats {
+        time_us: Option<u64>,
+    }
+    let mut agent_time_us = vec![0u64; job.seats.len()];
+    let mut decisions = 0;
+    for l in text.lines() {
+        let l: Line = serde_json::from_str(l).ok()?;
+        if l.kind == "action" {
+            decisions += 1;
+            if let (Some(p), Some(t)) = (l.player, l.decision.and_then(|d| d.stats).and_then(|s| s.time_us)) {
+                *agent_time_us.get_mut(p)? += t;
+            }
+        }
+    }
+    Some(MatchOutcome { result, decisions, agent_time_us, final_territories: per_seat("territories")?, final_armies: per_seat("armies")? })
+}
+
+/// Cheap check that a job's log looks finished (has a `.done` record, or ends with a result
+/// line), for progress reporting. `recover_job` does the real validation.
+pub fn job_looks_finished(spec: &TournamentSpec, job: &Job) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Some(dir) = spec.log_dir.as_deref() else { return false };
+    let (log, done) = job_paths(spec, dir, job);
+    if done.exists() {
+        return true;
+    }
+    let Ok(mut f) = std::fs::File::open(&log) else { return false };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut buf = Vec::new();
+    f.seek(SeekFrom::Start(len.saturating_sub(512))).is_ok()
+        && f.read_to_end(&mut buf).is_ok()
+        && String::from_utf8_lossy(&buf).trim_end().rsplit('\n').next().is_some_and(|l| l.contains(r#""type":"result""#))
+}
+
+pub fn run_job(spec: &TournamentSpec, job: &Job) -> Result<Vec<SeatResult>, String> {
+    let outcome = match spec.resume.then(|| recover_job(spec, job)).flatten() {
+        Some(o) => {
+            let (_, done) = job_paths(spec, spec.log_dir.as_deref().expect("resume needs logs"), job);
+            if !done.exists() {
+                write_record(&done, &o)?;
+            }
+            o
+        }
+        None => play_job(spec, job)?,
+    };
     let outcome = Arc::new(outcome);
     Ok(job
         .seats
@@ -238,6 +331,32 @@ pub fn run_job(spec: &TournamentSpec, job: &Job) -> Result<Vec<SeatResult>, Stri
             outcome: outcome.clone(),
         })
         .collect())
+}
+
+fn play_job(spec: &TournamentSpec, job: &Job) -> Result<MatchOutcome, String> {
+    let m = &spec.maps[job.map_index];
+    let ms = MatchSpec { map: m.map.clone(), map_file: Some(m.file.clone()), rules: spec.rules.clone(), seed: job.seed };
+    let mut agents: Vec<Box<dyn Agent>> =
+        job.seats.iter().map(|&a| ai::build_agent(&spec.agents[a])).collect::<Result<_, _>>()?;
+    let labels: Vec<String> = job.seats.iter().map(|&a| spec.agents[a].label.clone()).collect();
+    let fail = |e: MatchError| format!("job {}: {e}", job.id);
+    let Some(dir) = &spec.log_dir else {
+        return play_match(&ms, &mut agents, &labels, None, false).map_err(fail);
+    };
+    let (log, done) = job_paths(spec, dir, job);
+    let _ = std::fs::remove_file(&done);
+    let mut w = io::BufWriter::new(std::fs::File::create(&log).map_err(|e| e.to_string())?);
+    let outcome = play_match(&ms, &mut agents, &labels, Some(&mut w), spec.trace).map_err(fail)?;
+    drop(w);
+    write_record(&done, &outcome)?;
+    Ok(outcome)
+}
+
+/// Write a `.done` record under a temporary name and rename it, so it is never seen half-written.
+fn write_record(done: &Path, outcome: &MatchOutcome) -> Result<(), String> {
+    let tmp = done.with_extension("done.tmp");
+    std::fs::write(&tmp, serde_json::to_string(outcome).unwrap()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, done).map_err(|e| e.to_string())
 }
 
 /// Run all jobs in parallel. Results come back in job order, so the output doesn't depend on

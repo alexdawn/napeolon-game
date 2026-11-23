@@ -53,6 +53,10 @@ enum Cmd {
         /// Also write a log per game (to <out>/logs).
         #[arg(long)]
         logs: bool,
+        /// Reuse games an interrupted run already finished in <out>/logs, and play only the
+        /// rest (implies --logs). Results are the same as an uninterrupted run.
+        #[arg(long)]
+        resume: bool,
         #[arg(long)]
         threads: Option<usize>,
         #[arg(long)]
@@ -139,7 +143,8 @@ fn main() {
             );
             println!("log: {}", out.display());
         }
-        Cmd::Tournament { maps, agents, players, deals, seed, out, logs, threads, rules } => {
+        Cmd::Tournament { maps, agents, players, deals, seed, out, logs, resume, threads, rules } => {
+            let logs = logs || resume;
             if let Some(t) = threads {
                 rayon::ThreadPoolBuilder::new().num_threads(t).build_global().unwrap();
             }
@@ -155,12 +160,17 @@ fn main() {
                 rules: parse_rules(&rules),
                 log_dir: logs.then(|| out.join("logs")),
                 trace: logs,
+                resume,
             };
             for a in &spec.agents {
                 build_agent(a).unwrap_or_else(|e| panic!("{e}"));
             }
             let jobs = schedule(&spec);
             std::fs::create_dir_all(&out).unwrap();
+            if resume {
+                let done = jobs.iter().filter(|j| job_looks_finished(&spec, j)).count();
+                println!("resuming: about {done} of {} games already finished", jobs.len());
+            }
             let t0 = Instant::now();
             let rows = run_tournament(&spec, &jobs).unwrap_or_else(|e| panic!("{e}"));
             let secs = t0.elapsed().as_secs_f64();

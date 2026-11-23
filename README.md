@@ -16,6 +16,8 @@ cargo run --release -p arena -- play --agent greedy --agent aggressive --agent r
 # Tournament: duplicate format, parallel, across maps:
 cargo run --release -p arena -- tournament --map maps/twin-seas.json --map maps/gen-1-42.json \
   --agent greedy --agent 'greedy:attack_threshold=0.8' --agent aggressive --agent random --players 4 --deals 100
+# Add --resume to continue an interrupted tournament (same arguments): games already finished
+# in <out>/logs are reused (each has a .done record next to its log), the rest are played.
 
 # Procedural map:
 cargo run --release -p arena -- mapgen --territories 42 --regions 6 --seed 3 --out maps/gen-3-42.json

@@ -18,7 +18,12 @@
 //!   comes from the sample in which it was first seen.
 //! - **Actions:** `coarse_actions` cuts the branching factor. It places the whole pool at once
 //!   on border territories, uses blitzes only (with P(win) at least `min_blitz_p`), keeps only
-//!   the best card trade, and only fortifies interior stacks to borders.
+//!   the best card trade (or with `trade_sets = "distinct"`, the best per distinct army value),
+//!   and only fortifies interior stacks to borders.
+//! - **Cards:** placing the pool instead of trading is how the tree holds cards. Greedy's prior
+//!   for trading is about 1, so `trade_prior` can soften it; `rollout_trade` lets rollout players
+//!   hold until forced (or until a full-value set); and `w_cards` credits cards in hand in the
+//!   evaluation, without which holding always looks worse at the horizon.
 //!
 //! No tree reuse, transposition table or parallelism yet. Those come later as separate,
 //! measurable steps.
@@ -28,6 +33,7 @@ use crate::greedy::{GreedyAgent, GreedyConfig};
 use crate::util::{best_trade, fmt_action, is_border};
 use crate::{ActContext, Agent, Candidate, Decision, PlanNode, Trace};
 use engine::battle::{BlitzMethod, BlitzSampler, SampledDice};
+use engine::cards::{self, CardBonus};
 use engine::{Action, GameState, Observation, Phase, PlayerId, Rng};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -85,6 +91,30 @@ pub enum Eval {
     Regions,
 }
 
+/// Which card trades the tree offers (under `coarse_actions`).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TradeSets {
+    /// Only the most valuable set (`util::best_trade`).
+    Best,
+    /// The best set for each distinct number of armies it would give (set value plus the
+    /// territory bonus), so under fixed values the tree can choose a small set or a big one.
+    Distinct,
+}
+
+/// When rollout players trade cards.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RolloutTrade {
+    /// Whenever a set is available (what every baseline policy does).
+    Always,
+    /// Only when forced (hand at the forced-trade size, or after an elimination).
+    Forced,
+    /// When forced, or when the best set is worth the most a set can be worth (10 under fixed
+    /// values; under escalating values every set is worth the same, so this is `always`).
+    FullValue,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MctsConfig {
@@ -105,6 +135,16 @@ pub struct MctsConfig {
     pub prior_temperature: f64,
     /// PUCT exploration constant.
     pub c_puct: f64,
+    /// Card trades offered in the tree.
+    pub trade_sets: TradeSets,
+    /// Prior for trades when they compete with placements. `None` keeps greedy's (the best
+    /// trade scores `TRADE_SCORE`, far above any placement, so its prior is about 1). With
+    /// `Some(m)`, a trade scores the best placement's score plus `m`, plus `ARMY_SCORE` per
+    /// army it gives beyond the best offered trade: 0 makes holding and trading equally likely
+    /// a priori.
+    pub trade_prior: Option<f64>,
+    /// When rollout players trade.
+    pub rollout_trade: RolloutTrade,
     pub backup: Backup,
     pub coarse_actions: bool,
     pub min_blitz_p: f64,
@@ -115,6 +155,9 @@ pub struct MctsConfig {
     pub eval: Eval,
     /// Weight on region-bonus share under `eval = "regions"`.
     pub w_regions: f64,
+    /// Cards in hand count as this fraction of the armies they are expected to give (added to
+    /// the army share). 0 (the default) ignores cards, which biases search towards trading.
+    pub w_cards: f64,
 }
 
 impl Default for MctsConfig {
@@ -130,6 +173,9 @@ impl Default for MctsConfig {
             expansion: Expansion::Random,
             prior_temperature: 1.0,
             c_puct: 1.5,
+            trade_sets: TradeSets::Best,
+            trade_prior: None,
+            rollout_trade: RolloutTrade::Always,
             backup: Backup::Maxn,
             coarse_actions: true,
             min_blitz_p: 0.3,
@@ -138,6 +184,7 @@ impl Default for MctsConfig {
             w_income: 1.0,
             eval: Eval::Shares,
             w_regions: 1.0,
+            w_cards: 0.0,
         }
     }
 }
@@ -161,6 +208,45 @@ impl Node {
     fn new(action: Action, player: PlayerId, turn: u32, avail: u32, prior: f32) -> Self {
         Node { action, player, turn, visits: 0, avail, reward: 0.0, prior, children: Vec::new() }
     }
+}
+
+/// Prior score per army of difference between trades under `trade_prior` (greedy's default
+/// cost of losing one army, so on the same scale as its territory values).
+pub const ARMY_SCORE: f64 = 0.15;
+
+fn is_trade(a: &Action) -> bool {
+    matches!(a, Action::TradeCards { .. })
+}
+
+/// Armies trading `idx` would give the current player: the set's value plus the territory bonus.
+fn trade_gain(s: &GameState, idx: [u8; 3]) -> u32 {
+    let p = s.current;
+    let hand = &s.hands[p as usize];
+    let set = [hand[idx[0] as usize], hand[idx[1] as usize], hand[idx[2] as usize]];
+    let value = match s.rules.card_bonus {
+        CardBonus::Escalating => cards::escalating_value(s.trades),
+        CardBonus::Fixed => cards::set_value_fixed(set).unwrap_or(0),
+    };
+    let owned = set.iter().filter_map(|c| c.territory).any(|t| s.owner[t as usize] == p);
+    value + if owned { s.rules.card_territory_bonus } else { 0 }
+}
+
+/// Armies `p`'s hand is expected to be worth: a third of a set's value per card. The set value
+/// is the next escalating value, or under fixed values the best set in hand (7 without one).
+fn hand_armies(s: &GameState, p: PlayerId) -> f64 {
+    let hand = &s.hands[p as usize];
+    if hand.is_empty() {
+        return 0.0;
+    }
+    let value = match s.rules.card_bonus {
+        CardBonus::Escalating => cards::escalating_value(s.trades),
+        CardBonus::Fixed => cards::valid_sets(hand)
+            .iter()
+            .filter_map(|i| cards::set_value_fixed([hand[i[0] as usize], hand[i[1] as usize], hand[i[2] as usize]]))
+            .max()
+            .unwrap_or(7),
+    };
+    hand.len() as f64 * value as f64 / 3.0
 }
 
 /// Softmax of `scores / temperature` into `out`.
@@ -225,7 +311,13 @@ impl MctsAgent {
         }
         out.clear();
         let odds = sampler().odds();
-        let trade = best_trade(s, scratch);
+        let trade = match self.cfg.trade_sets {
+            TradeSets::Best => best_trade(s, scratch),
+            TradeSets::Distinct => {
+                self.distinct_trades(s, scratch, out);
+                None
+            }
+        };
         for &a in scratch.iter() {
             let keep = match a {
                 Action::TradeCards { .. } => Some(a) == trade,
@@ -251,6 +343,84 @@ impl MctsAgent {
         }
     }
 
+    /// Push the best trade (by `best_trade`'s ranking) for each distinct `trade_gain`.
+    fn distinct_trades(&self, s: &GameState, legal: &[Action], out: &mut Vec<Action>) {
+        let p = s.current;
+        let hand = &s.hands[p as usize];
+        // (gain, rank, action); rank as in `best_trade`, last maximum wins on ties.
+        let mut best: Vec<(u32, u32, Action)> = Vec::new();
+        for &a in legal {
+            if let Action::TradeCards { cards: idx } = a {
+                let set = [hand[idx[0] as usize], hand[idx[1] as usize], hand[idx[2] as usize]];
+                let owned = set.iter().filter_map(|c| c.territory).any(|t| s.owner[t as usize] == p) as u32;
+                let rank = cards::set_value_fixed(set).unwrap_or(0) * 10 + owned;
+                let gain = trade_gain(s, idx);
+                match best.iter_mut().find(|b| b.0 == gain) {
+                    Some(b) if rank >= b.1 => *b = (gain, rank, a),
+                    Some(_) => {}
+                    None => best.push((gain, rank, a)),
+                }
+            }
+        }
+        best.sort_by_key(|b| std::cmp::Reverse(b.0));
+        out.extend(best.iter().map(|b| b.2));
+    }
+
+    /// Greedy priors for `acts` into `priors` (softmax), applying `trade_prior`.
+    fn priors(&self, s: &GameState, acts: &[Action], scored: &mut Vec<(Action, f64)>, priors: &mut Vec<f64>) {
+        match self.cfg.trade_prior {
+            Some(margin) if acts.iter().any(is_trade) => {
+                // Score placements as if no trade were available (greedy ignores them otherwise).
+                let others: Vec<Action> = acts.iter().copied().filter(|a| !is_trade(a)).collect();
+                let mut other_scores = Vec::new();
+                self.greedy.score_actions(s, &others, &mut other_scores);
+                let top = other_scores.iter().map(|x| x.1).fold(f64::MIN, f64::max);
+                let top = if other_scores.is_empty() { 0.0 } else { top };
+                let gain = |a: &Action| match a {
+                    Action::TradeCards { cards } => trade_gain(s, *cards) as f64,
+                    _ => 0.0,
+                };
+                let best_gain = acts.iter().filter(|a| is_trade(a)).map(gain).fold(f64::MIN, f64::max);
+                let mut rest = other_scores.into_iter();
+                scored.clear();
+                for a in acts {
+                    if is_trade(a) {
+                        scored.push((*a, top + margin + ARMY_SCORE * (gain(a) - best_gain)));
+                    } else {
+                        scored.push(rest.next().expect("one score per non-trade action"));
+                    }
+                }
+            }
+            _ => self.greedy.score_actions(s, acts, scored),
+        }
+        softmax(scored, self.cfg.prior_temperature, priors);
+    }
+
+    /// Should a rollout player skip the trades on offer (see `RolloutTrade`)?
+    fn rollout_holds(&self, s: &GameState) -> bool {
+        if self.cfg.rollout_trade == RolloutTrade::Always || s.phase != Phase::Reinforce {
+            return false;
+        }
+        let hand = &s.hands[s.current as usize];
+        if hand.len() >= s.rules.forced_trade_hand {
+            return false;
+        }
+        match self.cfg.rollout_trade {
+            RolloutTrade::Always => false,
+            RolloutTrade::Forced => true,
+            RolloutTrade::FullValue => {
+                s.rules.card_bonus == CardBonus::Fixed
+                    && cards::valid_sets(hand)
+                        .iter()
+                        .filter_map(|i| {
+                            cards::set_value_fixed([hand[i[0] as usize], hand[i[1] as usize], hand[i[2] as usize]])
+                        })
+                        .max()
+                        .is_some_and(|v| v < 10)
+            }
+        }
+    }
+
     /// Reward vector in [0, 1]: 1 for the winner of a finished game, otherwise a weighted share.
     fn evaluate(&self, s: &GameState) -> Vec<f64> {
         let np = s.num_players as usize;
@@ -261,7 +431,18 @@ impl MctsAgent {
         }
         let st = s.stats();
         let tot = |v: &[u32]| v.iter().sum::<u32>().max(1) as f64;
-        let (tt, ta, ti) = (tot(&st.territories), tot(&st.armies), tot(&st.income));
+        let (tt, mut ta, ti) = (tot(&st.territories), tot(&st.armies), tot(&st.income));
+        // Cards in hand as expected armies (only computed when weighted, so the default
+        // evaluation is bit-for-bit unchanged).
+        let card_armies: Vec<f64> = if self.cfg.w_cards > 0.0 {
+            let v: Vec<f64> = (0..np as PlayerId)
+                .map(|p| if st.alive[p as usize] { self.cfg.w_cards * hand_armies(s, p) } else { 0.0 })
+                .collect();
+            ta += v.iter().sum::<f64>();
+            v
+        } else {
+            Vec::new()
+        };
         // Region progress: sum over regions of bonus * share^2 (rewards concentration, and
         // equals the full bonus for a completed region), as a share of all players' totals.
         let (w_reg, reg) = match self.cfg.eval {
@@ -296,7 +477,7 @@ impl MctsAgent {
                 }
                 let r = if w_reg > 0.0 { w_reg * reg[p] } else { 0.0 };
                 (self.cfg.w_territory * st.territories[p] as f64 / tt
-                    + self.cfg.w_armies * st.armies[p] as f64 / ta
+                    + self.cfg.w_armies * (st.armies[p] as f64 + card_armies.get(p).copied().unwrap_or(0.0)) / ta
                     + self.cfg.w_income * st.income[p] as f64 / ti
                     + r)
                     / wsum
@@ -346,8 +527,7 @@ impl MctsAgent {
                         .iter()
                         .any(|a| !self.nodes[nid].children.iter().any(|&c| self.nodes[c as usize].action == *a));
                     if unseen {
-                        self.greedy.score_actions(&s, &acts, &mut scored);
-                        softmax(&scored, self.cfg.prior_temperature, &mut priors);
+                        self.priors(&s, &acts, &mut scored, &mut priors);
                         for (i, &a) in acts.iter().enumerate() {
                             if !self.nodes[nid].children.iter().any(|&c| self.nodes[c as usize].action == a) {
                                 let id = self.nodes.len() as u32;
@@ -396,8 +576,7 @@ impl MctsAgent {
                     let (pick, prior) = match self.cfg.expansion {
                         Expansion::Random => (untried[self.rng.below(untried.len() as u32) as usize], 0.0),
                         Expansion::Prior => {
-                            self.greedy.score_actions(&s, &acts, &mut scored);
-                            softmax(&scored, self.cfg.prior_temperature, &mut priors);
+                            self.priors(&s, &acts, &mut scored, &mut priors);
                             let mut best = untried[0];
                             for &i in &untried[1..] {
                                 if priors[i] > priors[best] {
@@ -457,11 +636,18 @@ impl MctsAgent {
             let stop_turn = s.turn + self.cfg.rollout_turns;
             while !s.is_over() && s.turn < stop_turn {
                 let eps = self.cfg.rollout_epsilon > 0.0 && rrng.f64() < self.cfg.rollout_epsilon;
+                let hold = self.rollout_holds(&s);
                 let a = if eps || self.cfg.rollout_policy == RolloutPolicy::Random {
                     self.actions(&s, &mut acts, &mut scratch);
+                    if hold {
+                        acts.retain(|a| !is_trade(a));
+                    }
                     acts[rrng.below(acts.len() as u32) as usize]
                 } else {
                     s.legal_actions_into(&mut scratch);
+                    if hold {
+                        scratch.retain(|a| !is_trade(a));
+                    }
                     match self.cfg.rollout_policy {
                         RolloutPolicy::Greedy => self.greedy.choose(&s, &scratch),
                         _ => AggressiveAgent.act(s.observe(s.current), &scratch, &quiet).action,
