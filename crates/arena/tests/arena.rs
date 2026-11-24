@@ -87,6 +87,10 @@ fn replay_and_check(log: &[u8], map: &Map) {
                             armies[u("from")] -= u("count") as i64;
                             armies[u("to")] += u("count") as i64;
                         }
+                        "attrition" => {
+                            assert_eq!(owner[u("territory")], u("player"));
+                            armies[u("territory")] -= u("count") as i64;
+                        }
                         "ship_built" => {
                             assert!(ships.insert(u("ship"), (u("player"), u("zone"), 0)).is_none());
                         }
@@ -417,4 +421,25 @@ fn naval_map_plays_and_replays() {
         replay_and_check(&log, &map);
     }
     assert_eq!(kinds, 3 * 6, "every game builds, sails and loads ships");
+}
+
+/// Forage ruleset: logs with attrition events replay to the engine's state, and the feature
+/// dump replays them too.
+#[test]
+fn forage_games_replay() {
+    let map_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/twin-seas.json");
+    let forage = engine::rules::ForageRules { enabled: true, winter_every: 4, ..Default::default() };
+    let mut attrition = 0;
+    for seed in 0..4 {
+        let (mut a, labels) = agents(&["greedy", "aggressive", "hahn", "wolf"]);
+        let rules = RulesConfig { forage: forage.clone(), ..Default::default() };
+        let ms = MatchSpec { map: twin_seas(), map_file: Some(map_path.into()), rules: Arc::new(rules), seed };
+        let mut buf = Vec::new();
+        play_match(&ms, &mut a, &labels, Some(&mut buf), true).unwrap();
+        let text = std::str::from_utf8(&buf).unwrap();
+        attrition += text.matches("\"attrition\"").count();
+        replay_and_check(&buf, &twin_seas());
+        arena::features::rows_from_log(text, "forage", 2).unwrap();
+    }
+    assert!(attrition > 0, "aggressive stacking should cause attrition");
 }

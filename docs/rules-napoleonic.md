@@ -73,6 +73,8 @@ Supply is a **count per territory**, not a supply-line search:
 - **Winter** (optional, every 4th round): limits are halved, so campaigning seasons end.
 - **Sieges:** see Fortresses.
 
+**Implemented (step 1, `RulesConfig.forage`, off by default):** our maps have no per-territory income, so the limit is `base + floor(bonus_scale × region bonus / region size)` with `base` 3 and `bonus_scale` 2: a territory in a rich region (big bonus for its size) feeds more. On the current maps the region term is almost always 1, so the limit is 4 nearly everywhere; a per-territory `forage` value in the map format is the obvious refinement once real maps get one. Attrition is `ceil(excess / divisor)` (`divisor` 4) at the end of the owner's turn, before the card draw, never below 1 army, logged as an `attrition` event. Winter: `winter_every` rounds (0 = off) multiply limits by `winter_factor` (0.5). Marshal trains, cities and depots wait for steps 2 and 5. Results: `docs/notes.md`, "Napoleonic step 1: forage".
+
 Garrisons are capped at 6 anyway, so forage mainly bites armies and stacks of armies. The effect: a big army must keep moving into fresh territory or sit near its depots, and two marshals can't share a territory for long. Deep offensives slow as they outrun their bases, as in Russia 1812.
 
 ## Marching to the guns
@@ -154,7 +156,7 @@ Builds on `docs/rules-naval.md`:
 ## Staging
 
 Each step is a flag, measured on its own before the next:
-1. **Forage limits and attrition**, with Risk units and combat. Tests supply alone; armies should spread out.
+1. ~~**Forage limits and attrition**, with Risk units and combat. Tests supply alone; armies should spread out.~~ Done (2026-11-24): stacks stay small and stalemates mostly end; see `docs/notes.md`.
 2. **Marshals:** armies, command limits, garrisons, movement by experience.
 3. **Battles:** marching to the guns, retreat with a free round of hits, pursuit.
 4. **Unit types and the army sheet** (rows, elites), A&A combat.

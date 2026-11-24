@@ -56,6 +56,8 @@ pub struct WolfConfig {
     pub w_target_owned: f64,
     pub w_target_enemy: f64,
     pub w_plan_elim: f64,
+    /// Forage ruleset: weight on armies lost to attrition next turn (share of all armies).
+    pub w_attrition: f64,
     pub w_plan_continent: f64,
     /// A blitz must beat ending the attack by this much (in evaluation units).
     pub attack_margin: f64,
@@ -77,6 +79,7 @@ impl Default for WolfConfig {
             w_target_owned: 1.5,
             w_target_enemy: -1.0,
             w_plan_elim: 0.3,
+            w_attrition: 2.0,
             w_plan_continent: 0.2,
             attack_margin: 0.0,
         }
@@ -228,6 +231,10 @@ impl WolfAgent {
             + c.w_border_balance * if borders > 0 { balance / borders as f64 } else { 0.0 }
             + c.w_armies * my_armies / total_armies
             + c.w_cards * hand_armies(s, me) / total_armies;
+        if s.rules.forage.enabled {
+            let lost: u32 = s.owned_by(me).map(|t| s.attrition_for(t, s.armies[t as usize])).sum();
+            v -= c.w_attrition * lost as f64 / total_armies;
+        }
         if let Some(r) = plans.target {
             let m = map.region_members(r);
             let owned = m.iter().filter(|&&t| s.owner[t as usize] == me).count() as f64 / m.len() as f64;

@@ -88,6 +88,7 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
             s.territory_count[*player as usize] += 1;
             s.territory_count[*previous_owner as usize] -= 1;
         }
+        Event::Attrition { territory, count, .. } => s.armies[*territory as usize] -= count,
         Event::Moved { from, to, count, .. } => {
             s.armies[*from as usize] -= count;
             s.armies[*to as usize] += count;

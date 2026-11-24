@@ -119,6 +119,7 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `eliminated` | `player`, `by`, `cards_taken` | player is out |
 | `turn_started` | `player`, `turn`, `round`, `reinforcements` | informational |
 | `game_over` | `reason` | informational |
+| `attrition` | `player`, `territory`, `count` | `armies[territory] -= count` (forage ruleset: end of the owner's turn, before the card draw) |
 
 A card object looks like `{"territory": 12, "kind": "infantry"}`. `kind` is one of `infantry`, `cavalry`, `artillery` or `wild`, and a wild card has `"territory": null`.
 

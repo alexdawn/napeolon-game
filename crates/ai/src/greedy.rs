@@ -23,6 +23,8 @@ pub(crate) fn odds() -> &'static BattleOdds {
 pub const IGNORED_SCORE: f64 = -1.0;
 /// Score given by `score_actions` to the best card trade (greedy always trades when it can).
 pub const TRADE_SCORE: f64 = 10.0;
+/// Turns of attrition a placement is charged for under the forage ruleset.
+pub const FORAGE_TURNS: f64 = 2.0;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -56,6 +58,10 @@ pub struct GreedyConfig {
     /// Armies a landing target is assumed to gain per turn waited.
     #[serde(skip_serializing_if = "is_one")]
     pub defender_growth: f64,
+    /// Forage ruleset: weight on the attrition a placement would cause (priced at `loss_cost`
+    /// per army over `FORAGE_TURNS` turns). Only matters when forage is on.
+    #[serde(skip_serializing_if = "is_one")]
+    pub forage_weight: f64,
     /// Bonus (fraction of the target's value) for a transport group's committed target.
     #[serde(skip_serializing_if = "is_default_commit_bonus")]
     pub commit_bonus: f64,
@@ -106,6 +112,7 @@ impl Default for GreedyConfig {
             naval_weight: 1.0,
             naval_discount: NAVAL_DISCOUNT,
             defender_growth: 1.0,
+            forage_weight: 1.0,
             commit_bonus: COMMIT_BONUS,
             commit_slack: COMMIT_SLACK,
             commit_turns: COMMIT_TURNS,
@@ -254,7 +261,12 @@ impl GreedyAgent {
         let thr = threat(s, t) as f64;
         let pressure = (thr / (s.armies[t as usize] as f64 + 1.0)).min(3.0);
         let staging = if v.is_some() { self.staging_bonus(s, v, t, count) } else { 0.0 };
-        (best_attack + self.cfg.defence_weight * pressure + staging, best_attack, pressure)
+        let mut score = best_attack + self.cfg.defence_weight * pressure + staging;
+        if s.rules.forage.enabled {
+            let extra = s.attrition_for(t, a) - s.attrition_for(t, s.armies[t as usize]);
+            score -= self.cfg.forage_weight * FORAGE_TURNS * self.cfg.loss_cost * extra as f64;
+        }
+        (score, best_attack, pressure)
     }
 
     /// Territories greedy places on: borders, or all of them if none borders an enemy.
@@ -347,6 +359,9 @@ impl GreedyAgent {
     }
 
     fn fortify_action(&self, s: &GameState) -> Option<Action> {
+        if s.rules.forage.enabled {
+            return self.forage_fortify(s);
+        }
         let me = s.current;
         // Biggest interior stack -> connected border with the highest threat ratio.
         let from = s
@@ -363,6 +378,40 @@ impl GreedyAgent {
                 ra.partial_cmp(&rb).unwrap()
             })?;
         let action = Action::Fortify { from, to, count: s.armies[from as usize] - 1 };
+        s.check(&action).ok()?;
+        Some(action)
+    }
+
+    /// Fortify under forage limits: relieve the territory furthest over its limit, moving the
+    /// excess to the connected territory with the most room (borders first, then by threat
+    /// ratio). With no excess anywhere, the usual interior-to-border move, but no more than the
+    /// destination can feed.
+    fn forage_fortify(&self, s: &GameState) -> Option<Action> {
+        let me = s.current;
+        let comp = s.owned_components(me);
+        let room = |t: TerritoryId| s.forage_limit(t).saturating_sub(s.armies[t as usize]);
+        let ratio = |t: TerritoryId| threat(s, t) as f64 / s.armies[t as usize] as f64;
+        let excess = |t: TerritoryId| s.armies[t as usize].saturating_sub(s.forage_limit(t));
+        let best_dest = |from: TerritoryId, border_only: bool| {
+            s.owned_by(me)
+                .filter(|&t| t != from && comp[t as usize] == comp[from as usize] && room(t) > 0)
+                .filter(|&t| !border_only || is_border(s, t))
+                .max_by(|&a, &b| {
+                    (is_border(s, a), room(a)).cmp(&(is_border(s, b), room(b))).then(ratio(a).total_cmp(&ratio(b)))
+                })
+        };
+        let action = if let Some(from) = s.owned_by(me).filter(|&t| excess(t) > 0).max_by_key(|&t| (excess(t), t)) {
+            let to = best_dest(from, false)?;
+            let count = excess(from).min(room(to)).min(s.armies[from as usize] - 1).max(1);
+            Action::Fortify { from, to, count }
+        } else {
+            let from = s
+                .owned_by(me)
+                .filter(|&t| !is_border(s, t) && s.armies[t as usize] > 1)
+                .max_by_key(|&t| s.armies[t as usize])?;
+            let to = best_dest(from, true)?;
+            Action::Fortify { from, to, count: (s.armies[from as usize] - 1).min(room(to)) }
+        };
         s.check(&action).ok()?;
         Some(action)
     }

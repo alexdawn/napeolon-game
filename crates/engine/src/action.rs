@@ -55,6 +55,8 @@ pub enum Event {
     /// Summary of a battle fought to the end; each lost ship also gets a `ShipSunk`.
     NavalBattle { zone: SeaId, attacker: PlayerId, defender: PlayerId, attacker_losses: u32, defender_losses: u32, rounds: u32 },
     ShipSunk { ship: ShipId, owner: PlayerId, zone: SeaId, cargo: u32 },
+    /// Forage ruleset: armies lost at the end of the owner's turn for exceeding the limit.
+    Attrition { player: PlayerId, territory: TerritoryId, count: u32 },
     /// Armies unloaded into a friendly territory.
     Unloaded { player: PlayerId, ship: ShipId, to: TerritoryId, count: u32 },
     /// Amphibious assault with `count` armies. If `conquered`, `to` changes owner and holds the

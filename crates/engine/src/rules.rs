@@ -48,6 +48,43 @@ pub struct RulesConfig {
     /// of log headers) when default.
     #[serde(skip_serializing_if = "NavalRules::is_default")]
     pub naval: NavalRules,
+    /// Forage limits and attrition (Napoleonic ruleset, step 1). Off by default, and left out
+    /// of serialised configs (and so of log headers) when default.
+    #[serde(skip_serializing_if = "ForageRules::is_default")]
+    pub forage: ForageRules,
+}
+
+/// Forage limits (`docs/rules-napoleonic.md`, "Supply: forage limits"). Each territory feeds
+/// `base + floor(bonus_scale * region bonus / region size)` armies; at the end of its owner's
+/// turn a territory over its limit loses `ceil(excess / divisor)` armies, never going below 1.
+/// The per-territory term stands in for a territory's income, which our maps don't have: a
+/// territory in a rich region (big bonus for its size) feeds more.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ForageRules {
+    pub enabled: bool,
+    /// Armies any territory feeds.
+    pub base: u32,
+    /// Weight on the territory's share of its region bonus.
+    pub bonus_scale: f64,
+    /// Excess armies per army lost to attrition (rounded up).
+    pub divisor: u32,
+    /// Winter every this many rounds (0 = never): limits are multiplied by `winter_factor`
+    /// (rounded down, at least 1) during that round.
+    pub winter_every: u32,
+    pub winter_factor: f64,
+}
+
+impl Default for ForageRules {
+    fn default() -> Self {
+        ForageRules { enabled: false, base: 3, bonus_scale: 2.0, divisor: 4, winter_every: 0, winter_factor: 0.5 }
+    }
+}
+
+impl ForageRules {
+    pub fn is_default(&self) -> bool {
+        *self == ForageRules::default()
+    }
 }
 
 /// Naval ruleset parameters (`docs/rules-naval.md`).
@@ -92,6 +129,7 @@ impl Default for RulesConfig {
             elimination_trade_hand: 6,
             max_rounds: 200,
             naval: NavalRules::default(),
+            forage: ForageRules::default(),
         }
     }
 }

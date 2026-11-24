@@ -222,3 +222,41 @@ The step from "Evaluation function" above: logistic regression of the outcome on
 - TD targets in place of final outcomes (less dice noise), and an L2 run with MCTS-only weights.
 - Confirm iteration scaling with 2,000 vs 500 head-to-head at the default rollout length.
 - Add escalating-card runs (all of the above used fixed cards).
+
+## Napoleonic step 1: forage (2026-11-24)
+
+Branch `napoleonic`. Rules in `docs/rules-napoleonic.md` ("Supply: forage limits", implemented paragraph).
+
+**Built.**
+- `RulesConfig.forage` (`enabled`, `base` 3, `bonus_scale` 2, `divisor` 4, `winter_every` 0, `winter_factor` 0.5). Left out of serialised configs when default, so existing logs are unchanged (golden and logs-identical tests pass).
+- `GameState::forage_limit(t)` and `attrition_for(t, armies)`. Attrition at the end of the owner's turn, emitted as an `attrition` event (log format, `arena features` replay, arena replay test and the viewer all handle it).
+- Agents: greedy charges a placement the attrition it would add over 2 turns, at `loss_cost` per army (`forage_weight`), and its fortify relieves the territory furthest over its limit first, never overfilling the destination. Wolf subtracts next turn's attrition in its evaluation (`w_attrition`). Hahn (a faithful port) and aggressive ignore forage.
+- `tools/forage_stats.py`: largest stack, armies over the limit, spread, and attrition against combat losses.
+
+**Experiment.** Greedy, aggressive, hahn and wolf in every game; twin-seas, gen-1-42 and japan-provinces; 30 deals (360 games) per row.
+
+| run | turns | turn limit | mean largest stack (median game) | armies over limit | attrition / combat losses per game |
+|---|---|---|---|---|---|
+| fixed cards, forage off | 89 | 2% | 434 (6.5) | 23% | 0 / 689 |
+| fixed, forage on | 84 | 0% | 12.6 (5.0) | 8% | 101 / 681 |
+| fixed, on + winter every 4 | 89 | 0% | 12.2 (5.0) | 9% | 121 / 703 |
+| fixed, tight (base 2, divisor 2) | 89 | 0% | 6.5 (4.2) | 5% | 126 / 698 |
+| escalating cards, forage off | 104 | 8% | 1,095 (11.8) | 50% | 0 / 3,121 |
+| escalating, forage on | 74 | 1% | 31.4 (9.8) | 19% | 518 / 1,165 |
+
+"Armies over limit" uses the default limits for the forage-off runs too, so the rows compare.
+
+Scores (fixed cards, off → on): aggressive 0.650 → 0.596, wolf 0.516 → 0.508, greedy 0.444 → 0.477, hahn 0.391 → 0.419. Aggressive, which ignores forage, takes nearly all the attrition (91 armies per game; greedy 4, hahn 2, wolf 4). With escalating cards, card trades drop big piles that greedy's penalty doesn't stop (attrition per game: aggressive 159, greedy 156, wolf 128, hahn 75).
+
+**Conclusions.**
+- It does what it was meant to: the runaway stacks of long games are gone (mean largest stack 434 → 13, and 1,095 → 31 with escalating cards), armies spread out, and stalemates mostly end (turn-limit games 8% → 1% with escalating cards, games 30% shorter). In short decisive games (fixed cards) the typical game barely changes: the median game's largest stack only falls from 6.5 to 5.
+- Ignoring forage costs: aggressive loses its lead and the forage-aware agents gain, so the rule rewards spreading out as intended.
+- Winter changes little at these settings; the tight variant halves stacks again without lengthening games.
+- Greedy's placement penalty is weak against big card trades. A placement that splits a large pool over several territories (not one Place of the whole pool) would fix most of it.
+
+**Open questions for step 2 (marshals).**
+- Forage with marshals: the train (+4) only where a marshal stands makes armies the one way to concentrate, but with no marshals yet, every concentration bleeds. Should step 2 come with the forage defaults loosened (base 3 assumes garrison-sized stacks)?
+- Placement granularity: agents place the whole pool at once; with forage (and later a 6-unit garrison cap) a "split the pool" placement action or macro is needed.
+- Per-territory forage values on real maps (Napoleonic Europe), instead of the region-bonus proxy.
+- Turn order for attrition: end of the owner's turn means a player can overstack, attack, and only pay for what is left. Intended ("concentrate for battle"), but worth confirming once marshals exist.
+

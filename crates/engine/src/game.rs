@@ -949,8 +949,49 @@ impl GameState {
         sink.emit(|| Event::TurnStarted { player: p, turn, round, reinforcements: pool });
     }
 
+    /// Armies territory `t` can feed this round (forage ruleset; `u32::MAX` when off).
+    pub fn forage_limit(&self, t: TerritoryId) -> u32 {
+        let f = &self.rules.forage;
+        if !f.enabled {
+            return u32::MAX;
+        }
+        let r = self.map.region_of(t);
+        let share = self.map.region_bonus(r) as f64 / self.map.region_members(r).len().max(1) as f64;
+        let limit = f.base + (f.bonus_scale * share).floor() as u32;
+        if f.winter_every > 0 && self.round > 0 && self.round % f.winter_every == 0 {
+            ((limit as f64 * f.winter_factor).floor() as u32).max(1)
+        } else {
+            limit
+        }
+    }
+
+    /// Armies `count` armies on `t` would lose to attrition at the end of a turn.
+    pub fn attrition_for(&self, t: TerritoryId, count: u32) -> u32 {
+        let limit = self.forage_limit(t);
+        if count <= limit {
+            return 0;
+        }
+        (count - limit).div_ceil(self.rules.forage.divisor.max(1)).min(count.saturating_sub(1))
+    }
+
+    fn apply_attrition<S: EventSink>(&mut self, p: PlayerId, sink: &mut S) {
+        for t in 0..self.map.num_territories() {
+            if self.owner[t] != p {
+                continue;
+            }
+            let loss = self.attrition_for(t as TerritoryId, self.armies[t]);
+            if loss > 0 {
+                self.armies[t] -= loss;
+                sink.emit(|| Event::Attrition { player: p, territory: t as TerritoryId, count: loss });
+            }
+        }
+    }
+
     fn end_turn<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
         let p = self.current;
+        if self.rules.forage.enabled {
+            self.apply_attrition(p, sink);
+        }
         if self.conquered_this_turn {
             if self.deck.is_empty() {
                 self.deck.append(&mut self.discard);
