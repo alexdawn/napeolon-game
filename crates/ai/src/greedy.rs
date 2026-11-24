@@ -249,6 +249,28 @@ impl GreedyAgent {
     /// Placement score for putting `count` armies on border territory `t` (plus, on maps
     /// with seas, the plan value they add to transports waiting to load there).
     fn placement_score(&self, s: &GameState, v: Option<&NavalView>, t: TerritoryId, count: u32) -> (f64, f64, f64) {
+        if s.rules.forage.enabled {
+            return self.forage_placement_score(s, v, t, count);
+        }
+        self.placement_score_abs(s, v, t, count)
+    }
+
+    /// Placement score under forage limits: the *gain* from placing (better attack from here,
+    /// defence only for armies within the territory's forage room), minus the attrition the
+    /// extra armies cause. Absolute stack scores would keep piling onto a saturated border; with
+    /// gains, a full border loses to an interior territory with room.
+    fn forage_placement_score(&self, s: &GameState, v: Option<&NavalView>, t: TerritoryId, count: u32) -> (f64, f64, f64) {
+        let (with, attack, pressure) = self.placement_score_abs(s, v, t, count);
+        let (without, attack0, _) = self.placement_score_abs(s, v, t, 0);
+        let room = s.forage_limit(t).saturating_sub(s.armies[t as usize]);
+        let defended = if count > 0 { room.min(count) as f64 / count as f64 } else { 0.0 };
+        // `with - without` holds the attack gain and the attrition penalty; pressure cancels out
+        // there, so add it back for the armies the territory can feed.
+        let score = with - without + self.cfg.defence_weight * pressure * defended;
+        (score, attack - attack0, pressure)
+    }
+
+    fn placement_score_abs(&self, s: &GameState, v: Option<&NavalView>, t: TerritoryId, count: u32) -> (f64, f64, f64) {
         let me = s.current;
         let a = s.armies[t as usize] + count;
         let best_attack = s
@@ -263,10 +285,33 @@ impl GreedyAgent {
         let staging = if v.is_some() { self.staging_bonus(s, v, t, count) } else { 0.0 };
         let mut score = best_attack + self.cfg.defence_weight * pressure + staging;
         if s.rules.forage.enabled {
-            let extra = s.attrition_for(t, a) - s.attrition_for(t, s.armies[t as usize]);
+            // Attrition is paid after our own attacks (at the end of this turn, or the start of
+            // the next): armies an attack from here will move out don't stay to starve. Charge
+            // only the stack expected to remain.
+            let stays = |stack: u32| self.standing_after_attack(s, t, stack);
+            let extra = s.attrition_for(t, stays(a)).saturating_sub(s.attrition_for(t, stays(s.armies[t as usize])));
             score -= self.cfg.forage_weight * FORAGE_TURNS * self.cfg.loss_cost * extra as f64;
         }
         (score, best_attack, pressure)
+    }
+
+    /// Armies expected to remain on `t` (holding `stack`) after greedy's attack from it: if
+    /// some enemy neighbour can be taken at `attack_threshold`, the armies that attack (all
+    /// but one, as a blitz does) leave with probability P(win); otherwise all stay.
+    fn standing_after_attack(&self, s: &GameState, t: TerritoryId, stack: u32) -> u32 {
+        let me = s.current;
+        let attackers = stack.saturating_sub(1);
+        let p = s
+            .map
+            .neighbours(t)
+            .iter()
+            .filter(|&&n| s.owner[n as usize] != me)
+            .map(|&n| odds().p_win(attackers, s.armies[n as usize]))
+            .fold(0.0, f64::max);
+        if attackers == 0 || p < self.cfg.attack_threshold {
+            return stack;
+        }
+        (stack as f64 - p * attackers as f64).round().max(1.0) as u32
     }
 
     /// Armies greedy places on `t` from a pool of `pool`: all of them, except under forage
@@ -300,7 +345,9 @@ impl GreedyAgent {
     /// Territories greedy places on: borders, or all of them if none borders an enemy.
     fn placement_targets<'a>(&self, s: &'a GameState) -> impl Iterator<Item = TerritoryId> + 'a {
         let me = s.current;
-        let any_border = s.owned_by(me).any(|t| is_border(s, t));
+        // Under forage limits a big pool may not fit on the borders: interior territories with
+        // room are candidates too (they score only by the attrition they avoid).
+        let any_border = !s.rules.forage.enabled && s.owned_by(me).any(|t| is_border(s, t));
         s.owned_by(me).filter(move |&t| !any_border || is_border(s, t))
     }
 
@@ -493,8 +540,10 @@ impl GreedyAgent {
             _ => None,
         };
         let fortify = if s.phase == Phase::Fortify { self.fortify_action(s) } else { None };
-        // As in `placement_candidates`: border territories, or all of them if none borders.
+        // As in `placement_targets`: border territories, or all of them if none borders (or
+        // under forage limits).
         let any_border = matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade)
+            && !s.rules.forage.enabled
             && s.owned_by(s.current).any(|t| is_border(s, t));
         let view = self.naval_view(s);
         let builds = match s.phase {

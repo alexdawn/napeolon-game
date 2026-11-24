@@ -294,3 +294,21 @@ Same fields, maps and seeds as above, escalating cards, attrition at end of turn
 
 Most attrition comes from the stand-off across the Pyrenees, the map's main chokepoint into Iberia. With hand values the dry south (Aragon 4, Languedoc 4) shares it with Aquitaine (5) instead of Aragon (formula 4, but the single gate) taking a third. Greedy still loses 633 armies a game to attrition on this map (its "attack need" against big stacks across a chokepoint keeps growing), which is the same timing-aware placement fix as above.
 
+### Follow-up: greedy placement under start-of-turn attrition (2026-11-24)
+
+Three changes to greedy's forage placement, all forage-only (land and forage-off logs unchanged):
+- The attrition charge counts only armies expected to remain after greedy's own attack from the territory (`standing_after_attack`): armies that attack leave with probability P(win).
+- Interior territories are placement candidates too (before, only borders), so a big pool can be spread where there is room.
+- Placements are compared by their **gain** (attack gain, defence only for armies within the forage room, minus attrition) rather than by the absolute stack score, which kept piling onto saturated borders.
+
+Escalating cards, start_of_turn attrition, same fields, maps and seeds as above (360 games):
+
+| version | greedy attrition / game | greedy wins | greedy score | all attrition / game | turns |
+|---|---|---|---|---|---|
+| before (pool splitting only) | 179 | 113 | 0.499 | 402 | 73 |
+| + attrition only on what stays | 150 | 115 | 0.514 | 355 | 72 |
+| + interior candidates (alone: no change) | 150 | 115 | 0.514 | 354 | 72 |
+| + gain-based placement scores | **55** | **136** (most) | 0.536 | 229 | 64 |
+
+`forage_weight` 3 or 6 instead of 1 changed little (158 and 126); the problem was the absolute scores, not the penalty size. With fixed cards greedy moves from 0.457 to 0.473 (aggressive 0.569 and wolf 0.576 lead that field).
+
