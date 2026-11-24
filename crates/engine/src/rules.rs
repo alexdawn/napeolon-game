@@ -54,11 +54,11 @@ pub struct RulesConfig {
     pub forage: ForageRules,
 }
 
-/// Forage limits (`docs/rules-napoleonic.md`, "Supply: forage limits"). Each territory feeds
-/// `base + floor(bonus_scale * region bonus / region size)` armies; at the end of its owner's
-/// turn a territory over its limit loses `ceil(excess / divisor)` armies, never going below 1.
-/// The per-territory term stands in for a territory's income, which our maps don't have: a
-/// territory in a rich region (big bonus for its size) feeds more.
+/// Forage limits (`docs/rules-napoleonic.md`, "Supply: forage limits"). Each territory feeds its
+/// map `forage` value, or by default `base + floor(bonus_scale * region bonus / region size)`
+/// armies (a territory in a rich region, big bonus for its size, feeds more). A territory over
+/// its limit loses `ceil(excess / divisor)` armies, never going below 1, when
+/// `attrition_timing` says.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ForageRules {
@@ -73,11 +73,36 @@ pub struct ForageRules {
     /// (rounded down, at least 1) during that round.
     pub winter_every: u32,
     pub winter_factor: f64,
+    /// When attrition is applied.
+    pub attrition_timing: AttritionTiming,
+}
+
+/// When forage attrition is paid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttritionTiming {
+    /// At the start of the owner's turn, before income: stacks held through the opponents'
+    /// turns pay, while placing and attacking in the same turn is free (concentrate to fight).
+    StartOfTurn,
+    /// At the end of the owner's turn, after attacking and fortifying.
+    EndOfTurn,
+    /// After the last seat's turn, for every player at once (a supply phase). Seat-unfair:
+    /// the last seat's fresh placements pay at once, the first seat's had a whole round to
+    /// be used.
+    EndOfRound,
 }
 
 impl Default for ForageRules {
     fn default() -> Self {
-        ForageRules { enabled: false, base: 3, bonus_scale: 2.0, divisor: 4, winter_every: 0, winter_factor: 0.5 }
+        ForageRules {
+            enabled: false,
+            base: 3,
+            bonus_scale: 2.0,
+            divisor: 4,
+            winter_every: 0,
+            winter_factor: 0.5,
+            attrition_timing: AttritionTiming::StartOfTurn,
+        }
     }
 }
 

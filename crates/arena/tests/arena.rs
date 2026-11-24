@@ -428,10 +428,13 @@ fn naval_map_plays_and_replays() {
 #[test]
 fn forage_games_replay() {
     let map_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/twin-seas.json");
-    let forage = engine::rules::ForageRules { enabled: true, winter_every: 4, ..Default::default() };
+    use engine::rules::AttritionTiming::*;
     let mut attrition = 0;
-    for seed in 0..4 {
-        let (mut a, labels) = agents(&["greedy", "aggressive", "hahn", "wolf"]);
+    for seed in 0..6 {
+        let timing = [StartOfTurn, EndOfTurn, EndOfRound][seed as usize % 3];
+        let forage = engine::rules::ForageRules { enabled: true, winter_every: 4, attrition_timing: timing, ..Default::default() };
+        let lineup = if seed < 3 { ["greedy", "aggressive", "hahn", "wolf"] } else { ["greedy", "mcts:iterations=20,selection=puct,rollout_policy=greedy", "aggressive", "greedy"] };
+        let (mut a, labels) = agents(&lineup);
         let rules = RulesConfig { forage: forage.clone(), ..Default::default() };
         let ms = MatchSpec { map: twin_seas(), map_file: Some(map_path.into()), rules: Arc::new(rules), seed };
         let mut buf = Vec::new();

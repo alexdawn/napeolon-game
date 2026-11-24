@@ -330,6 +330,12 @@ def build(cfg, src_path, out_dir):
 
     territories = [{"id": i, "name": names[i], "region": region_of[keys[i]],
                     "x": round(pts[i][0], 1), "y": round(pts[i][1], 1)} for i in range(n)]
+    if "forage" in cfg:
+        missing = [names[i] for i in range(n) if names[i] not in cfg["forage"]]
+        if missing:
+            raise SystemExit(f"forage values missing for: {missing}")
+        for t in territories:
+            t["forage"] = cfg["forage"][t["name"]]
 
     os.makedirs(out_dir, exist_ok=True)
     write_map(os.path.join(out_dir, cfg["id"] + ".json"), cfg, height, regions, territories, edges)

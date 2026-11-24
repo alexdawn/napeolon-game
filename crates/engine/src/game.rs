@@ -10,7 +10,7 @@ use crate::cards::{self, Card, CardBonus};
 use crate::map::{Map, SeaId, TerritoryId};
 use crate::naval::{Ship, ShipId, ShipKind};
 use crate::rng::{streams, Rng};
-use crate::rules::{FortifyMode, RulesConfig, SetupMode};
+use crate::rules::{AttritionTiming, FortifyMode, RulesConfig, SetupMode};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
@@ -935,6 +935,10 @@ impl GameState {
     }
 
     fn start_turn<S: EventSink>(&mut self, p: PlayerId, sink: &mut S) {
+        if self.rules.forage.enabled && self.rules.forage.attrition_timing == AttritionTiming::StartOfTurn {
+            // Before income: the round the new turn belongs to is already set.
+            self.apply_attrition(p, sink);
+        }
         self.current = p;
         self.turn += 1;
         self.conquered_this_turn = false;
@@ -955,9 +959,14 @@ impl GameState {
         if !f.enabled {
             return u32::MAX;
         }
-        let r = self.map.region_of(t);
-        let share = self.map.region_bonus(r) as f64 / self.map.region_members(r).len().max(1) as f64;
-        let limit = f.base + (f.bonus_scale * share).floor() as u32;
+        let limit = match self.map.def.territories[t as usize].forage {
+            Some(v) => v,
+            None => {
+                let r = self.map.region_of(t);
+                let share = self.map.region_bonus(r) as f64 / self.map.region_members(r).len().max(1) as f64;
+                f.base + (f.bonus_scale * share).floor() as u32
+            }
+        };
         if f.winter_every > 0 && self.round > 0 && self.round % f.winter_every == 0 {
             ((limit as f64 * f.winter_factor).floor() as u32).max(1)
         } else {
@@ -989,7 +998,8 @@ impl GameState {
 
     fn end_turn<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
         let p = self.current;
-        if self.rules.forage.enabled {
+        let timing = self.rules.forage.enabled.then_some(self.rules.forage.attrition_timing);
+        if timing == Some(AttritionTiming::EndOfTurn) {
             self.apply_attrition(p, sink);
         }
         if self.conquered_this_turn {
@@ -1006,6 +1016,14 @@ impl GameState {
         let np = self.num_players;
         let next = (1..=np).map(|i| (p + i) % np).find(|&q| self.alive[q as usize]).unwrap();
         if next <= p {
+            if timing == Some(AttritionTiming::EndOfRound) {
+                // Supply phase: every living player pays, in seat order.
+                for q in 0..np {
+                    if self.alive[q as usize] {
+                        self.apply_attrition(q, sink);
+                    }
+                }
+            }
             self.round += 1;
         }
         if self.round > self.rules.max_rounds {

@@ -73,7 +73,84 @@ Supply is a **count per territory**, not a supply-line search:
 - **Winter** (optional, every 4th round): limits are halved, so campaigning seasons end.
 - **Sieges:** see Fortresses.
 
-**Implemented (step 1, `RulesConfig.forage`, off by default):** our maps have no per-territory income, so the limit is `base + floor(bonus_scale × region bonus / region size)` with `base` 3 and `bonus_scale` 2: a territory in a rich region (big bonus for its size) feeds more. On the current maps the region term is almost always 1, so the limit is 4 nearly everywhere; a per-territory `forage` value in the map format is the obvious refinement once real maps get one. Attrition is `ceil(excess / divisor)` (`divisor` 4) at the end of the owner's turn, before the card draw, never below 1 army, logged as an `attrition` event. Winter: `winter_every` rounds (0 = off) multiply limits by `winter_factor` (0.5). Marshal trains, cities and depots wait for steps 2 and 5. Results: `docs/notes.md`, "Napoleonic step 1: forage".
+**Implemented (step 1, `RulesConfig.forage`, off by default):**
+- **Limit:** a territory's map `forage` value if it has one, otherwise `base + floor(bonus_scale × region bonus / region size)` with `base` 3 and `bonus_scale` 2 (a territory in a rich region, big bonus for its size, feeds more). On the generic maps the region term is almost always 1, so the limit is 4 nearly everywhere. The Napoleonic Europe map has hand-set values (below).
+- **Attrition:** `ceil(excess / divisor)` (`divisor` 4), never below 1 army, logged as an `attrition` event.
+- **Timing** (`attrition_timing`), default `start_of_turn`:
+  - `start_of_turn`: paid at the start of the owner's turn, before income. Stacks held through the opponents' turns pay; placing and attacking in the same turn is free, so a player can concentrate to fight but not sit on a concentration. Each player is charged at the same point of their own turn, so no seat is favoured.
+  - `end_of_turn`: paid after attacking and fortifying. Also seat-neutral, but leftover placements pay at once, before they could ever defend.
+  - `end_of_round`: a supply phase after the last seat, for everyone at once. Thematic, but seat-unfair with our fixed turn order: the last seat's fresh placements pay immediately, while the first seat's had a whole round to be used or moved. It stays as a low-priority option. It only becomes reasonable if turn order varies per round (for example, a future bid for turn order, as in Shogun), because then no seat is always last. (In the short check the seat differences stayed within noise; see `docs/notes.md`.)
+- **Decision (2026-11-24):** `start_of_turn` is the rule: attrition at the start of the owner's next turn, before reinforcements.
+- **Winter:** `winter_every` rounds (0 = off) multiply limits by `winter_factor` (0.5), map values included.
+- Marshal trains, cities and depots wait for steps 2 and 5. Results: `docs/notes.md`, "Napoleonic step 1: forage" and its follow-up.
+
+**Napoleonic Europe forage values.** Set by hand from three things, judged for c. 1800: climate and growing season, population density (an army foraged off peasants' stores, so people meant food), and arable land against mountain, forest, marsh and steppe. Sources are general historical geography rather than data: the well-known contrasts of the period (Flanders, Lombardy and the Paris basin as Europe's granaries and densest countryside; the Spanish meseta where "large armies starve, small ones are beaten"; the Polish and Lithuanian mud and forest of 1806-07 and 1812; Alpine, Balkan and Scandinavian uplands), checked against modern arable-land and 1800 population-density maps from memory. Treat them as a plausible first pass, not as measured data.
+
+The scale matches the default formula so the rules stay comparable: on this map the formula gives 3–4 (mean 3.8, total 233); the hand values run 2–7 (mean 4.1, total 253). 7 is the richest farmland of the period, 2 is land where large armies starve. They live in `tools/mapbuild/configs.py` (`EU_FORAGE`, with a reason each), and the builder writes them into the map.
+
+| territory | forage | reason |
+|---|---|---|
+| Ireland | 5 | densely peopled (about 5 million), potatoes and grain; wet |
+| Northern England | 5 | dense, industrialising towns; upland pasture in the Pennines |
+| Scotland | 3 | Lowlands farmed, Highlands thinly peopled on poor soils |
+| Southern England | 7 | the richest farmland and densest countryside of the isles, London market |
+| Wales | 3 | upland pasture, thin population |
+| Andalusia | 4 | fertile Guadalquivir valley, but dry hot summers |
+| Aragon and Catalonia | 4 | Catalonia rich and populous, Aragon arid |
+| León and Galicia | 3 | poor uplands; Galicia crowded but subsistence farming |
+| Morocco | 3 | semi-arid, little surplus within reach of an army |
+| New Castile | 2 | the meseta: dry, empty and poor, where large armies starve |
+| Portugal | 4 | coastal farming and the Lisbon region; poor interior |
+| Aquitaine | 5 | Garonne valley grain and wine |
+| Brittany and Normandy | 6 | Normandy's rich pasture and grain (Brittany poorer) |
+| Burgundy and Lyonnais | 6 | Saône valley grain and wine, dense |
+| Champagne and Lorraine | 6 | open grain plains, the invasion route into France |
+| Languedoc | 4 | dry Mediterranean, vines more than grain |
+| Provence and Corsica | 3 | dry and mountainous |
+| Île-de-France and Picardy | 7 | the Paris basin, France's richest grain land |
+| Baden and the Palatinate | 6 | upper Rhine valley, dense and fertile |
+| Bavaria | 5 | Danube farmland |
+| Brabant and Flanders | 7 | the most densely peopled and intensively farmed land in Europe |
+| Holland | 6 | very dense and rich, if food-importing |
+| Switzerland | 3 | the Alps: little grain, narrow valleys |
+| Westphalia and Hanover | 5 | mixed farming; heath and moor in the north |
+| Brandenburg | 4 | sandy soils, the 'sandbox of the Holy Roman Empire' |
+| East Prussia | 4 | grain exporter, but sparsely peopled |
+| Pomerania and Posen | 4 | grain plains, thin settlement |
+| Saxony | 6 | dense, fertile and industrious |
+| Silesia | 5 | dense, fertile Oder valley |
+| Warsaw | 3 | poor peasantry, bad roads, mud; the hungry winter campaign of 1806-07 |
+| Austria | 5 | Danube valley and Vienna |
+| Bohemia | 6 | fertile and dense |
+| Hungary | 5 | the great plain's grain, but sparse |
+| Illyria | 3 | karst uplands |
+| Transylvania | 3 | uplands and forest |
+| Lombardy-Venetia | 7 | the irrigated Po valley, Italy's richest land |
+| Naples | 5 | fertile Campania, poor interior |
+| Papal States | 4 | Apennines, with fertile Romagna |
+| Piedmont | 5 | upper Po valley, Alpine fringe |
+| Sardinia | 2 | poor and malarial |
+| Sicily | 4 | grain island, large estates |
+| Tuscany | 5 | intensively farmed hills |
+| Denmark | 5 | grain and cattle |
+| Finland | 2 | forest and lakes, thinly peopled, short summers |
+| Norway | 2 | mountains and fjords, imported grain |
+| Sweden | 3 | thin settlement outside the south |
+| Crimea and the Steppe | 3 | steppe, newly settled |
+| Ingria | 3 | St Petersburg on forest and marsh, poor soils |
+| Kyiv and Volhynia | 4 | black earth, but sparsely peopled |
+| Lithuania | 3 | forest and poor roads; the starving advance of 1812 |
+| Livonia | 3 | forest and marsh, grain exported through Riga |
+| Muscovy | 4 | the populous core, on poor soils with long winters |
+| White Russia | 3 | forest and marsh |
+| Albania and Epirus | 2 | mountains, subsistence farming |
+| Anatolia | 3 | dry plateau, coastal plains far apart |
+| Greece | 3 | rocky, little grain |
+| Macedonia | 3 | uplands and coastal plains |
+| Moldavia | 4 | grain lands |
+| Rumelia | 4 | Thracian plains, Istanbul |
+| Serbia | 3 | forested uplands |
+| Wallachia | 4 | Danube plain grain |
 
 Garrisons are capped at 6 anyway, so forage mainly bites armies and stacks of armies. The effect: a big army must keep moving into fresh territory or sit near its depots, and two marshals can't share a territory for long. Deep offensives slow as they outrun their bases, as in Russia 1812.
 
@@ -106,7 +183,13 @@ As in Shogun, marshals earn movement by winning battles (skirmishes don't count)
 | 6–8 | 3 |
 | 9+ | 4 (cap) |
 
-A veteran marshal is an asset worth protecting, and a reason to risk a battle. Optionally, every 3 wins also adds +1 to his army's forage train or one more unit of command.
+A veteran marshal is an asset worth protecting, and a reason to risk a battle.
+
+**Two skills.** A marshal has two skills that grow with victories: **movement** (1 to 4, as in the table) and **supply** (his forage train, the extra armies his territory feeds, say +4 rising by +2 a level to +10). Each battle won earns a level, and the player **chooses which skill** it goes to (the table above then counts levels in movement, not battles). This gives two kinds of veteran:
+- **Fast raiders** (movement): reach, strike deep, march to the guns from further away, but must keep moving or starve.
+- **Heavy armies** (supply): slow, but can sit on a front, hold a big concentration, or besiege a fortress without bleeding.
+
+It's a real decision for the AI, with long-term consequences: which theatre the marshal serves, what the opponents' marshals are, and whether the war ahead is one of manoeuvre or of sieges. It suits the plan's operation and theatre ideas (a heavy marshal anchors a theatre; a fast one is the reserve the coordinator sends where it's needed).
 
 ## Mercenaries
 

@@ -18,6 +18,10 @@ pub struct TerritoryDef {
     pub region: RegionId,
     pub x: f32,
     pub y: f32,
+    /// Forage limit (armies the territory feeds) under the forage ruleset. `None` uses the
+    /// region-based formula (`RulesConfig.forage`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forage: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -312,7 +316,7 @@ mod tests {
             height: 10.0,
             regions: vec![RegionDef { id: 0, name: "r".into(), bonus: 1 }],
             territories: (0..3)
-                .map(|i| TerritoryDef { id: i, name: format!("t{i}"), region: 0, x: 0.0, y: 0.0 })
+                .map(|i| TerritoryDef { id: i, name: format!("t{i}"), region: 0, x: 0.0, y: 0.0, forage: None })
                 .collect(),
             adjacency: edges,
             seas: Vec::new(),
@@ -343,7 +347,7 @@ mod tests {
     #[test]
     fn rejects_disconnected() {
         let mut d = tiny(vec![[0, 1]]);
-        d.territories.push(TerritoryDef { id: 3, name: "t3".into(), region: 0, x: 0., y: 0. });
+        d.territories.push(TerritoryDef { id: 3, name: "t3".into(), region: 0, x: 0., y: 0., forage: None });
         d.adjacency.push([2, 3]);
         assert_eq!(Map::new(d).unwrap_err(), MapError::Disconnected { reachable: 2, total: 4 });
     }
@@ -352,7 +356,7 @@ mod tests {
     #[test]
     fn seas_connect_islands() {
         let mut d = tiny(vec![[0, 1]]);
-        d.territories.push(TerritoryDef { id: 3, name: "t3".into(), region: 0, x: 0., y: 0. });
+        d.territories.push(TerritoryDef { id: 3, name: "t3".into(), region: 0, x: 0., y: 0., forage: None });
         d.adjacency.push([2, 3]);
         d.seas = vec![
             SeaDef { id: 0, name: "s0".into(), x: 0., y: 0. },
@@ -368,7 +372,7 @@ mod tests {
         assert!(m.is_coast(2, 1) && !m.is_coast(2, 0));
         // An island with only a coast is fine; a sea with no edges is not.
         let mut lone = d.clone();
-        lone.territories.push(TerritoryDef { id: 4, name: "t4".into(), region: 0, x: 0., y: 0. });
+        lone.territories.push(TerritoryDef { id: 4, name: "t4".into(), region: 0, x: 0., y: 0., forage: None });
         lone.coasts.push([4, 1]);
         assert!(Map::new(lone).is_ok());
         let mut bad = d.clone();

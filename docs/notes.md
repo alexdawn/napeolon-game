@@ -233,7 +233,7 @@ Branch `napoleonic`. Rules in `docs/rules-napoleonic.md` ("Supply: forage limits
 - Agents: greedy charges a placement the attrition it would add over 2 turns, at `loss_cost` per army (`forage_weight`), and its fortify relieves the territory furthest over its limit first, never overfilling the destination. Wolf subtracts next turn's attrition in its evaluation (`w_attrition`). Hahn (a faithful port) and aggressive ignore forage.
 - `tools/forage_stats.py`: largest stack, armies over the limit, spread, and attrition against combat losses.
 
-**Experiment.** Greedy, aggressive, hahn and wolf in every game; twin-seas, gen-1-42 and japan-provinces; 30 deals (360 games) per row.
+**Experiment.** Greedy, aggressive, hahn and wolf in every game; twin-seas, gen-1-42 and japan-provinces; 30 deals (360 games) per row. Attrition at the end of the owner's turn and greedy placing whole pools (the first version; see the follow-up below).
 
 | run | turns | turn limit | mean largest stack (median game) | armies over limit | attrition / combat losses per game |
 |---|---|---|---|---|---|
@@ -259,4 +259,38 @@ Scores (fixed cards, off → on): aggressive 0.650 → 0.596, wolf 0.516 → 0.5
 - Placement granularity: agents place the whole pool at once; with forage (and later a 6-unit garrison cap) a "split the pool" placement action or macro is needed.
 - Per-territory forage values on real maps (Napoleonic Europe), instead of the region-bonus proxy.
 - Turn order for attrition: end of the owner's turn means a player can overstack, attack, and only pay for what is left. Intended ("concentrate for battle"), but worth confirming once marshals exist.
+
+### Follow-up: pool splitting, attrition timing, Europe values (2026-11-24)
+
+**Pool splitting.** Under forage, greedy places part of its pool and decides again with the rest (`GreedyAgent::place_count`): on each territory, the larger of its forage headroom and the armies its easiest attack needs to reach `attack_threshold` (attacking armies leave on a conquest). With forage off it still places the whole pool (golden test). MCTS's coarse action set also offers greedy's split placement on each border territory when forage is on.
+
+Same fields, maps and seeds as above, escalating cards, attrition at end of turn (so only the splitting changed):
+
+| | greedy attrition / game | greedy score | all attrition / game | mean largest stack | turns |
+|---|---|---|---|---|---|
+| whole pool (before) | 156 | 0.481 | 518 | 31.4 | 74 |
+| split pool | **75** | **0.534** (now first) | 270 | 19.7 | 67 |
+
+**Attrition timing** (`attrition_timing`; escalating cards unless noted; seat scores are mean score by seat, 1 first to 0 last; 360 games each, so a seat's standard error is about 0.02):
+
+| timing | turns | turn limit | mean largest stack | attrition / combat per game | greedy attrition | seat scores (0, 1, 2, 3) |
+|---|---|---|---|---|---|---|
+| forage off | 104 | 8% | 1,095 | 0 / 3,121 | 0 | .475 .517 .514 .494 |
+| end_of_turn | 67 | 0% | 19.7 | 270 / 1,128 | 75 | .518 .491 .478 .514 |
+| **start_of_turn** (default) | 73 | 1% | 35.2 | 402 / 1,206 | 179 | .471 .528 .496 .505 |
+| end_of_round | 74 | 1% | 36.9 | 557 / 1,292 | 211 | .496 .489 .483 .531 |
+| start_of_turn, fixed cards | 88 | 0% | 11.1 | 76 / 704 | 5 | .494 .529 .499 .478 |
+
+- **Seat fairness:** no timing shows a seat effect beyond the forage-off baseline's own spread (all within about ±0.03, 1.5 SE). The end_of_round unfairness (last seat pays for fresh placements at once) doesn't show in these fields; the last seat even scored best. It still stays a low-priority option, reasonable only with a varying turn order.
+- **start_of_turn** lets a concentration placed and used in the same turn go free. Stacks are larger (35 vs 20) and attrition higher than end_of_turn, since what's left after attacking has the opponents' turns to be reduced or not, and pays only then.
+- Greedy pays more under start_of_turn (179 vs 75 per game), and its score drops back to mid-field. A likely reason: opponents now attack before paying, so greedy faces bigger enemy stacks, and its "armies the easiest attack needs" grows with them. Greedy's placement penalty charges attrition as if paid right after its own turn; a timing-aware penalty (charge only what will still stand at the start of its next turn, after its own attacks) is the next fix.
+
+**Europe forage values** (hand-set, `docs/rules-napoleonic.md`) against the formula on the same map; forage on, start_of_turn, escalating cards, 40 deals (160 games):
+
+| map values | turns | turn limit | mean largest stack | attrition / combat per game | where attrition falls (top 3) |
+|---|---|---|---|---|---|
+| formula | 123 | 8% | 64.6 | 1,429 / 2,094 | Aragon and Catalonia 36%, Aquitaine 11%, Languedoc 11% |
+| hand-set | 116 | 5% | 55.4 | 1,184 / 2,138 | Aquitaine 15%, Languedoc 14%, Aragon and Catalonia 13% |
+
+Most attrition comes from the stand-off across the Pyrenees, the map's main chokepoint into Iberia. With hand values the dry south (Aragon 4, Languedoc 4) shares it with Aquitaine (5) instead of Aragon (formula 4, but the single gate) taking a third. Greedy still loses 633 armies a game to attrition on this map (its "attack need" against big stacks across a chokepoint keeps growing), which is the same timing-aware placement fix as above.
 

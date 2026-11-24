@@ -348,6 +348,19 @@ impl MctsAgent {
                 out.push(a);
             }
         }
+        // Forage limits: also offer greedy's split placement (part of the pool, decided again
+        // with the rest) on each border territory.
+        if s.rules.forage.enabled && matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) && trade.is_none() {
+            for t in s.owned_by(s.current).filter(|&t| is_border(s, t)) {
+                let count = self.greedy.place_count(s, t, s.pool);
+                if count < s.pool && count > 0 {
+                    let a = Action::Place { territory: t, count };
+                    if !out.contains(&a) {
+                        out.push(a);
+                    }
+                }
+            }
+        }
         if out.is_empty() {
             out.extend_from_slice(scratch);
         }

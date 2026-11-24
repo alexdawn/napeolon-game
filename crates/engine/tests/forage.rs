@@ -1,7 +1,7 @@
 //! Forage ruleset tests (docs/rules-napoleonic.md, step 1): limits, attrition at the end of the
 //! owner's turn, the never-below-one rule, winter, and serialisation.
 
-use engine::rules::ForageRules;
+use engine::rules::{AttritionTiming, ForageRules};
 use engine::*;
 use std::sync::Arc;
 
@@ -48,34 +48,88 @@ fn attrition_rounds_up_and_never_empties_a_territory() {
     assert_eq!(s.attrition_for(0, lim + 5), 2); // ceil(5 / 4)
 }
 
-#[test]
-fn attrition_hits_the_owner_at_the_end_of_their_turn() {
-    let map = twin_seas();
-    let mut s = GameState::new(map, rules(on()), 4, 3);
-    let p = s.current;
-    let mine: Vec<TerritoryId> = s.owned_by(p).collect();
-    let t = mine[0];
-    // Overstack one of our territories and one of the next player's.
-    let other = s.owned_by((p + 1) % 4).next().unwrap();
+/// Place the pool on the player's first territory and end the turn; returns the events.
+fn pass_turn(s: &mut GameState, dice: &mut RngDice) -> Vec<Event> {
+    let mut ev = Vec::new();
+    let t = s.owned_by(s.current).next().unwrap();
     let pool = s.pool;
-    s.apply(Action::Place { territory: t, count: pool }, &mut RngDice::for_game(3), &mut ()).unwrap();
+    s.apply(Action::Place { territory: t, count: pool }, dice, &mut ev).unwrap();
+    s.apply(Action::EndAttack, dice, &mut ev).unwrap();
+    s.apply(Action::EndTurn, dice, &mut ev).unwrap();
+    ev
+}
+
+fn attrition_players(ev: &[Event]) -> Vec<PlayerId> {
+    ev.iter()
+        .filter_map(|e| match e {
+            Event::Attrition { player, .. } => Some(*player),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn attrition_end_of_turn_hits_the_owner_when_their_turn_ends() {
+    let map = twin_seas();
+    let mut s = GameState::new(map, rules(ForageRules { attrition_timing: AttritionTiming::EndOfTurn, ..on() }), 4, 3);
+    let p = s.current;
+    let t = s.owned_by(p).nth(1).unwrap();
+    let other = s.owned_by((p + 1) % 4).nth(1).unwrap();
     s.armies[t as usize] += 20;
     s.armies[other as usize] += 20;
     let (before_t, before_o) = (s.armies[t as usize], s.armies[other as usize]);
-    let mut ev = Vec::new();
-    let mut dice = RngDice::for_game(3);
-    s.apply(Action::EndAttack, &mut dice, &mut ev).unwrap();
-    s.apply(Action::EndTurn, &mut dice, &mut ev).unwrap();
+    let ev = pass_turn(&mut s, &mut RngDice::for_game(3));
     let expected = (before_t - s.forage_limit(t)).div_ceil(4);
     assert_eq!(s.armies[t as usize], before_t - expected);
     assert_eq!(s.armies[other as usize], before_o, "only the player whose turn ends");
-    let attr: Vec<&Event> = ev.iter().filter(|e| matches!(e, Event::Attrition { .. })).collect();
-    assert!(attr.contains(&&Event::Attrition { player: p, territory: t, count: expected }));
-    assert!(attr.iter().all(|e| matches!(e, Event::Attrition { player, .. } if *player == p)));
-    // Every territory of the player is within one attrition step of its limit or below it.
-    for x in mine {
-        assert!(s.armies[x as usize] >= 1);
+    assert!(ev.contains(&Event::Attrition { player: p, territory: t, count: expected }));
+    assert!(attrition_players(&ev).iter().all(|&q| q == p));
+}
+
+#[test]
+fn attrition_start_of_turn_hits_the_next_player_before_income() {
+    let map = twin_seas();
+    let mut s = GameState::new(map, rules(on()), 4, 3);
+    assert_eq!(s.rules.forage.attrition_timing, AttritionTiming::StartOfTurn, "the default");
+    let p = s.current;
+    let q = (p + 1) % 4;
+    let t = s.owned_by(p).nth(1).unwrap();
+    let other = s.owned_by(q).nth(1).unwrap();
+    s.armies[t as usize] += 20;
+    s.armies[other as usize] += 20;
+    let (before_t, before_o) = (s.armies[t as usize], s.armies[other as usize]);
+    let ev = pass_turn(&mut s, &mut RngDice::for_game(3));
+    // Our own overstack is free this turn; the next player pays as their turn starts, and the
+    // attrition comes before their turn_started event.
+    assert_eq!(s.armies[t as usize], before_t);
+    let expected = (before_o - s.forage_limit(other)).div_ceil(4);
+    assert_eq!(s.armies[other as usize], before_o - expected);
+    assert_eq!(attrition_players(&ev), vec![q]);
+    let ia = ev.iter().position(|e| matches!(e, Event::Attrition { .. })).unwrap();
+    let it = ev.iter().position(|e| matches!(e, Event::TurnStarted { .. })).unwrap();
+    assert!(ia < it);
+}
+
+#[test]
+fn attrition_end_of_round_hits_everyone_after_the_last_seat() {
+    let map = twin_seas();
+    let mut s = GameState::new(map, rules(ForageRules { attrition_timing: AttritionTiming::EndOfRound, ..on() }), 4, 3);
+    assert_eq!(s.current, 0);
+    let t0 = s.owned_by(0).nth(1).unwrap();
+    let t2 = s.owned_by(2).nth(1).unwrap();
+    s.armies[t0 as usize] += 20;
+    s.armies[t2 as usize] += 20;
+    let mut dice = RngDice::for_game(3);
+    for _ in 0..3 {
+        assert!(attrition_players(&pass_turn(&mut s, &mut dice)).is_empty());
     }
+    assert_eq!(s.current, 3);
+    let round = s.round;
+    let ev = pass_turn(&mut s, &mut dice);
+    let who = attrition_players(&ev);
+    assert!(who.contains(&0) && who.contains(&2));
+    assert!(who.windows(2).all(|w| w[0] <= w[1]), "seat order");
+    assert_eq!(s.round, round + 1);
 }
 
 #[test]
@@ -124,4 +178,18 @@ fn random_games_respect_forage_invariants() {
         total += attrition;
     }
     assert!(total > 0, "random play overstacks sometimes");
+}
+
+#[test]
+fn map_forage_values_override_the_formula() {
+    let mut def = twin_seas().def.clone();
+    def.territories[0].forage = Some(9);
+    let map = Arc::new(Map::new(def).unwrap());
+    let mut s = GameState::new(map.clone(), rules(ForageRules { winter_every: 2, ..on() }), 4, 1);
+    assert_eq!(s.forage_limit(0), 9);
+    assert_eq!(s.forage_limit(1), GameState::new(twin_seas(), rules(on()), 4, 1).forage_limit(1));
+    s.round = 2;
+    assert_eq!(s.forage_limit(0), 4, "winter halves map values too");
+    // Maps without the field serialise as before.
+    assert!(!serde_json::to_string(&twin_seas().def).unwrap().contains("forage"));
 }

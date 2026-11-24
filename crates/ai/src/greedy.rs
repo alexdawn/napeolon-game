@@ -269,6 +269,34 @@ impl GreedyAgent {
         (score, best_attack, pressure)
     }
 
+    /// Armies greedy places on `t` from a pool of `pool`: all of them, except under forage
+    /// limits, where it places what is useful there and decides again with the rest. Useful is
+    /// the larger of the territory's forage headroom and the armies its easiest attack needs to
+    /// reach `attack_threshold` (attacking armies leave on a conquest, so they don't stay to
+    /// starve), at least 1.
+    pub fn place_count(&self, s: &GameState, t: TerritoryId, pool: u32) -> u32 {
+        if !s.rules.forage.enabled || s.phase == Phase::SetupPlace {
+            return pool;
+        }
+        let me = s.current;
+        let here = s.armies[t as usize];
+        let headroom = s.forage_limit(t).saturating_sub(here);
+        let need = s
+            .map
+            .neighbours(t)
+            .iter()
+            .filter(|&&n| s.owner[n as usize] != me)
+            .filter_map(|&n| {
+                let d = s.armies[n as usize];
+                // Smallest stack (fighting armies + 1 left behind) reaching the threshold.
+                (1..=here + pool).find(|&a| odds().p_win(a, d) >= self.cfg.attack_threshold).map(|a| (a + 1).saturating_sub(here))
+            })
+            .filter(|&k| k <= pool)
+            .min()
+            .unwrap_or(0);
+        headroom.max(need).clamp(1, pool)
+    }
+
     /// Territories greedy places on: borders, or all of them if none borders an enemy.
     fn placement_targets<'a>(&self, s: &'a GameState) -> impl Iterator<Item = TerritoryId> + 'a {
         let me = s.current;
@@ -313,6 +341,7 @@ impl GreedyAgent {
         let mut out: Vec<Scored> = self
             .placement_targets(s)
             .map(|t| {
+                let count = self.place_count(s, t, count);
                 let (score, best_attack, pressure) = self.placement_score(s, view.as_ref(), t, count);
                 Scored::new(
                     Action::Place { territory: t, count },
@@ -486,7 +515,10 @@ impl GreedyAgent {
                 Action::Place { territory, count } => {
                     if s.phase == Phase::SetupPlace {
                         self.setup_score(s, territory).0
-                    } else if count == s.pool && (!any_border || is_border(s, territory)) && trade.is_none() {
+                    } else if count == self.place_count(s, territory, s.pool)
+                        && (!any_border || is_border(s, territory))
+                        && trade.is_none()
+                    {
                         self.placement_score(s, view.as_ref(), territory, count).0
                     } else {
                         IGNORED_SCORE
@@ -627,5 +659,47 @@ mod tests {
             }
         }
         assert!(checked_scores > 500);
+    }
+
+    /// Under forage limits greedy splits its pool (part on one territory, then decides again),
+    /// every placement is legal, and it scores its own choice highest; with forage off it
+    /// always places the whole pool.
+    #[test]
+    fn greedy_splits_the_pool_under_forage() {
+        let map = Arc::new(generate(&MapGenConfig::default(), 2).unwrap());
+        let g = GreedyAgent::new(GreedyConfig::default());
+        let mut scores = Vec::new();
+        for forage in [false, true] {
+            let rules = RulesConfig {
+                card_bonus: engine::cards::CardBonus::Escalating,
+                forage: engine::rules::ForageRules { enabled: forage, ..Default::default() },
+                ..Default::default()
+            };
+            let (mut split, mut places) = (0, 0);
+            for seed in 0..4 {
+                let mut s = GameState::new(map.clone(), Arc::new(rules.clone()), 4, seed);
+                let mut dice = RngDice::for_game(seed);
+                while !s.is_over() && s.turn < 120 {
+                    let legal = s.legal_actions();
+                    let a = g.choose(&s, &legal);
+                    if let Action::Place { territory, count } = a {
+                        if matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) {
+                            places += 1;
+                            split += (count < s.pool) as u32;
+                            g.score_actions(&s, &[a], &mut scores);
+                            assert!(scores[0].1 > IGNORED_SCORE, "greedy scores its own placement");
+                            let _ = territory;
+                        }
+                    }
+                    s.check(&a).unwrap();
+                    s.apply(a, &mut dice, &mut ()).unwrap();
+                }
+            }
+            if forage {
+                assert!(split > 0 && split < places, "split {split} of {places}");
+            } else {
+                assert_eq!(split, 0);
+            }
+        }
     }
 }

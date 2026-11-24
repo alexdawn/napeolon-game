@@ -27,6 +27,7 @@ Identifiers:
 
 - `width` and `height` set the coordinate space. `x` and `y` are in that space, with the origin at the top left and y increasing downwards (as in SVG).
 - `adjacency` lists undirected edges, each pair only once.
+- A territory may have an optional integer `forage`: the armies it feeds under the forage ruleset (`docs/rules-napoleonic.md`). Without it the engine uses the region-based formula.
 - No polygons yet. Draw territories as nodes and adjacency as edges. Edges between territories in different regions are worth highlighting (e.g. dashed).
 
 ### Optional shapes file (`maps/<id>.shapes.json`)
@@ -119,7 +120,7 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `eliminated` | `player`, `by`, `cards_taken` | player is out |
 | `turn_started` | `player`, `turn`, `round`, `reinforcements` | informational |
 | `game_over` | `reason` | informational |
-| `attrition` | `player`, `territory`, `count` | `armies[territory] -= count` (forage ruleset: end of the owner's turn, before the card draw) |
+| `attrition` | `player`, `territory`, `count` | `armies[territory] -= count` (forage ruleset). Where it appears depends on `rules.forage.attrition_timing`: `start_of_turn` (default) in the action that ended the previous turn, just before that player's `turn_started`; `end_of_turn` in the player's own `fortify`/`end_turn` action, before the card draw; `end_of_round` in the last seat's ending action, for every living player in seat order, before the next round's `turn_started` |
 
 A card object looks like `{"territory": 12, "kind": "infantry"}`. `kind` is one of `infantry`, `cavalry`, `artillery` or `wild`, and a wild card has `"territory": null`.
 
