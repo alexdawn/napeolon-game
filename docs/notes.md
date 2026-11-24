@@ -256,3 +256,49 @@ In a 6-agent field (400 games): aggressive 0.649, wolf 0.570, wolf without plans
 - Both published designs beat our hand-written greedy. The Wolf reconstruction is our strongest heuristic agent; its plans help, though far less than the jump on Wolf's slides (1.2 → 78 rating points).
 - MCTS with the learned evaluation and rollouts beats both baselines clearly, by almost 5 to 1 in wins. That's the external reference point the earlier results lacked.
 - **Without rollouts, MCTS loses to Wolf.** A one-ply player with a hand-weighted evaluation and plans outplays 500 iterations of search on our learned evaluation alone. Wolf's features (largest cluster, friendly pairs, border balance, target continent) probably carry information ours doesn't. Next: add them to `ai::features`, refit (with Hahn and Wolf games in the data for diversity), and repeat the `rollout_turns=0` test against Wolf.
+
+## Turn-limit scoring, more eval tests, learned evaluation v2 (2026-11-24)
+
+**Adjudication.** A game reaching the round limit (200) ranks the survivors by territories, then armies, then seat. The result records no winner, but tournament scores used those placements, and the eval fit labelled the territory leader as the winner. That rewards holding territory at round 200, not winning. Changes:
+- `arena tournament` prints two more scores: **draw** (a turn-limit game is a draw among its survivors, each getting the mean of the places they span) and **decisive** (conquest games only, with the seat-game count). The `score` column is unchanged for comparability.
+- `tools/rescore.py` recomputes all three from any `results.csv`.
+- `arena features` writes a `target` column: 1 for the conquest winner; in a turn-limit game, 1/k for each of the k survivors. `tools/fit_eval.py` fits these soft targets by default (`--target won` gives the old labels).
+
+Rescored runs:
+
+| run | adjudicated | draw | decisive (seat-games) |
+|---|---|---|---|
+| E1 (escalating): learned vs P | 0.674 ± .020 | **0.558 ± .012** | 0.651 (86) |
+| L2 (fixed): learned vs P | 0.546 | 0.542 | 0.547 (592) |
+| cards-all-esc: card-holding "ALL" variant vs P | 0.510 | **0.492** | 0.466 (176) |
+
+Fixed-card results barely move, since about 2% of games hit the turn limit. Under escalating cards (40–70% hit the limit) adjudication inflated the learned eval's gain and created the card-holding variant's apparent edge.
+
+**More tests of the v1 evaluation** (P = `mcts:selection=puct,rollout_policy=greedy`, against P):
+
+| run | adjudicated | draw | wins |
+|---|---|---|---|
+| E1: escalating cards, 160 games (117 hit the turn limit) | 0.674 ± .020 | 0.558 ± .012 | 34 v 9 |
+| E2: weights fitted on MCTS games only, fixed cards, 320 games | 0.532 ± .017 | | 233 v 63 |
+| E3: US, GB and Europe maps (no MCTS training games there), fixed cards, 120 games | 0.539 ± .029 | 0.523 ± .028 | 81 v 19 |
+
+- The gain holds under escalating cards and on the new maps, though it's smaller under draw scoring.
+- MCTS-only weights are no better than the combined weights head-to-head (0.532 vs 0.546), so the hint from L4 didn't hold.
+
+**Learned evaluation v2.**
+- **Features:** six more, taken from the Wolf and Lütolf evaluation players: largest cluster (territories and armies), friendly pairs, border balance, and Wolf's target continent (share owned, enemy armies in it). 25 in all.
+- **Data:** the v1 data plus 2,240 mixed games with Hahn and Wolf variants (`runs/mixed2.sh`), the Hahn/Wolf head-to-heads and E1/E2: 8,440 games, 2.0M rows.
+- **Target:** soft (turn-limit games are draws).
+
+Held-out log loss (soft targets, so not comparable with v1's numbers): shares 1.083, v1's 19 features refitted 0.984, **v2 0.971**.
+- It improves on every left-out map.
+- Border balance is the third most useful feature after dropping it (income and card armies come first). Cluster and friendly pairs help a little; the target continent adds nothing.
+
+| no rollouts (`rollout_turns=0`), fixed cards, 2 vs 2 | v1 | **v2** |
+|---|---|---|
+| vs Wolf (160 games) | 0.443 ± .021 (69 v 91) | **0.520 ± .021** (91 v 68) |
+| vs greedy (v1: 320 games; v2: 640) | 0.556 ± .016 | **0.588 ± .015** (238 v 78) |
+
+The refit turns the loss to Wolf into a small win and widens the margin over greedy. v2 is now the built-in `eval=learned`.
+
+**Next:** P with v2 against P with v1 at the default rollout length (a long run); iteration scaling (2,000 vs 500); refitting on games where MCTS uses v2 (the population loop).

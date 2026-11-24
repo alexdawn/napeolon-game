@@ -197,11 +197,25 @@ fn main() {
                 jobs.len() as f64 / secs,
                 turn_limited
             );
-            println!("{:<40} {:>6} {:>6} {:>8} {:>7} {:>10}", "agent", "games", "wins", "score", "±se", "ms/game");
+            // score: turn-limit games ranked by adjudication; draw: turn-limit games as a draw
+            // among the survivors; decisive: conquest games only (count in brackets).
+            println!(
+                "{:<40} {:>6} {:>6} {:>8} {:>7} {:>10} {:>7} {:>7} {:>8} {:>6}",
+                "agent", "games", "wins", "score", "±se", "ms/game", "draw", "±se", "decisive", "(n)"
+            );
             for s in summarise(&spec, &rows) {
                 println!(
-                    "{:<40} {:>6} {:>6} {:>8.3} {:>7.3} {:>10.2}",
-                    s.label, s.games, s.wins, s.mean_score, s.stderr, s.mean_time_ms_per_game
+                    "{:<40} {:>6} {:>6} {:>8.3} {:>7.3} {:>10.2} {:>7.3} {:>7.3} {:>8.3} {:>6}",
+                    s.label,
+                    s.games,
+                    s.wins,
+                    s.mean_score,
+                    s.stderr,
+                    s.mean_time_ms_per_game,
+                    s.draw_score,
+                    s.draw_stderr,
+                    s.decisive_score,
+                    s.decisive_games
                 );
             }
             println!("results: {}", out.join("results.csv").display());

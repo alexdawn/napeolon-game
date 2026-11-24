@@ -35,11 +35,39 @@ pub const NAMES: [&str; NUM] = [
     "card_armies",
     "weak_neighbour_cards",
     "turn_order",
+    "largest_cluster",
+    "cluster_armies",
+    "friendly_pairs",
+    "border_balance",
+    "target_owned",
+    "target_enemy",
 ];
-pub const NUM: usize = 19;
+pub const NUM: usize = 25;
 
 /// P(win) at or above this counts as "can take it" for `vulnerable` and `attack_targets`.
 const TAKE_P: f64 = 0.5;
+
+/// Wolf's target continent for `p`: among regions `p` holds or borders, the best bonus over
+/// (1 + enemy armies + territories missing) times its number of entrances.
+pub fn target_continent(s: &GameState, p: PlayerId) -> Option<u16> {
+    let map = &*s.map;
+    (0..map.num_regions() as u16)
+        .filter(|&r| {
+            map.region_members(r)
+                .iter()
+                .any(|&t| s.owner[t as usize] == p || map.neighbours(t).iter().any(|&n| s.owner[n as usize] == p))
+        })
+        .map(|r| {
+            let m = map.region_members(r);
+            let enemy: u32 = m.iter().filter(|&&t| s.owner[t as usize] != p).map(|&t| s.armies[t as usize]).sum();
+            let missing = m.iter().filter(|&&t| s.owner[t as usize] != p).count() as f64;
+            let entrances =
+                m.iter().filter(|&&t| map.neighbours(t).iter().any(|&n| map.region_of(n) != r)).count().max(1) as f64;
+            (r, map.region_bonus(r) as f64 / ((1.0 + enemy as f64 + missing) * entrances))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
+        .map(|x| x.0)
+}
 
 fn odds() -> &'static BattleOdds {
     static O: OnceLock<BattleOdds> = OnceLock::new();
@@ -75,6 +103,17 @@ fn odds() -> &'static BattleOdds {
 ///   armies, over the forced-trade hand size (elimination opportunity).
 /// - `turn_order`: how many living players move before this one, over (living - 1); 0 for the
 ///   player whose turn it is.
+///
+/// From the Wolf (2005) / Lütolf (2013) evaluation players (see `wolf.rs`):
+/// - `largest_cluster`: territories in the largest connected group of own territories, over
+///   the map's territory count.
+/// - `cluster_armies`: armies in that group (by armies), over all armies on the board.
+/// - `friendly_pairs`: edges with both ends owned, over all edges.
+/// - `border_balance`: mean over own frontier territories of `sign(d) * sqrt(|d|) / 10`, where
+///   `d` is the territory's armies minus the adjacent enemy armies.
+/// - `target_owned`, `target_enemy`: Wolf's target continent for this player (the held or
+///   bordered region with the best bonus per effort and entrance, see `wolf.rs`): the share of
+///   it owned, and the enemy armies in it over all armies.
 pub fn features(s: &GameState, out: &mut Vec<[f64; NUM]>) {
     let np = s.num_players as usize;
     let map = &*s.map;
@@ -196,9 +235,41 @@ pub fn features(s: &GameState, out: &mut Vec<[f64; NUM]>) {
         let terr = s.territory_count[pi].max(1) as f64;
         let mine = armies[pi].max(1) as f64;
         let army_share = armies[pi] as f64 / total_armies as f64;
-        let comps = {
-            let c = s.owned_components(p);
-            c.iter().filter(|&&x| x != u16::MAX).max().map_or(0, |&m| m as u32 + 1)
+        let comp = s.owned_components(p);
+        let comps = comp.iter().filter(|&&x| x != u16::MAX).max().map_or(0, |&m| m as u32 + 1);
+        let (mut csize, mut carmies) = (vec![0u32; comps as usize], vec![0u32; comps as usize]);
+        for t in 0..n {
+            if comp[t] != u16::MAX {
+                csize[comp[t] as usize] += 1;
+                carmies[comp[t] as usize] += s.armies[t];
+            }
+        }
+        let (mut pairs, mut edges, mut balance, mut fronts) = (0u32, 0u32, 0.0, 0u32);
+        for t in 0..n {
+            let mut enemy = 0u32;
+            for &m in map.neighbours(t as u16) {
+                if (m as usize) > t {
+                    edges += 1;
+                    pairs += (s.owner[t] == p && s.owner[m as usize] == p) as u32;
+                }
+                if s.owner[t] == p && s.owner[m as usize] != p {
+                    enemy += s.armies[m as usize];
+                }
+            }
+            if s.owner[t] == p && enemy > 0 {
+                let d = s.armies[t] as f64 - enemy as f64;
+                balance += d.signum() * d.abs().sqrt() / 10.0;
+                fronts += 1;
+            }
+        }
+        let (target_owned, target_enemy) = match target_continent(s, p) {
+            Some(r) => {
+                let m = map.region_members(r);
+                let owned = m.iter().filter(|&&t| s.owner[t as usize] == p).count() as f64 / m.len() as f64;
+                let enemy: u32 = m.iter().filter(|&&t| s.owner[t as usize] != p).map(|&t| s.armies[t as usize]).sum();
+                (owned, enemy as f64 / total_armies as f64)
+            }
+            None => (0.0, 0.0),
         };
         let weak_cards: usize = alive
             .iter()
@@ -237,32 +308,45 @@ pub fn features(s: &GameState, out: &mut Vec<[f64; NUM]>) {
         f[16] = hand_armies(s, p) / total_armies as f64;
         f[17] = weak_cards as f64 / forced;
         f[18] = order;
+        f[19] = csize.iter().copied().max().unwrap_or(0) as f64 / n as f64;
+        f[20] = carmies.iter().copied().max().unwrap_or(0) as f64 / total_armies as f64;
+        f[21] = pairs as f64 / edges.max(1) as f64;
+        f[22] = if fronts > 0 { balance / fronts as f64 } else { 0.0 };
+        f[23] = target_owned;
+        f[24] = target_enemy;
     }
 }
 
-/// Built-in weights for `LearnedEval`, in `NAMES` order: `tools/fit_eval.py` on 5,400 logged
-/// games (MCTS card runs plus mixed-agent runs on 7 maps, both card rules, 2026-11-24). See
-/// docs/notes.md ("Learned evaluation").
+/// Built-in weights for `LearnedEval`, in `NAMES` order: `tools/fit_eval.py` (soft targets:
+/// turn-limit games are draws among survivors) on 8,440 logged games: MCTS card runs, mixed-agent
+/// runs with and without the Hahn and Wolf baselines on 7 maps, both card rules (2026-11-24).
+/// See docs/notes.md ("Learned evaluation v2").
 const BUILTIN: [f64; NUM] = [
-    0.74566, // territory_share
-    0.39244, // army_share
-    2.39824, // income_share
-    0.92515, // log_army_share
-    0.74104, // region_score
-    -1.03096, // bonus_owned
-    -0.40346, // bonus_near
-    -0.32407, // bonus_at_risk
-    0.8316, // frontier_ratio
-    -0.69149, // interior_armies
-    -0.90224, // frontier_territories
-    -0.59383, // vulnerable
-    -0.18876, // attack_targets
-    0.37617, // max_stack
-    -0.50562, // fragmentation
-    0.84708, // cards
-    2.29525, // card_armies
-    0.12111, // weak_neighbour_cards
-    -0.31793, // turn_order
+    -0.45977, // territory_share
+    0.52043, // army_share
+    1.92817, // income_share
+    0.42203, // log_army_share
+    1.4045, // region_score
+    -1.25187, // bonus_owned
+    -0.54484, // bonus_near
+    -0.45351, // bonus_at_risk
+    0.70912, // frontier_ratio
+    1.23998, // interior_armies
+    -0.27744, // frontier_territories
+    -0.13561, // vulnerable
+    0.14897, // attack_targets
+    0.17012, // max_stack
+    -0.40309, // fragmentation
+    0.60164, // cards
+    2.21718, // card_armies
+    0.4596, // weak_neighbour_cards
+    -0.31778, // turn_order
+    -0.80077, // largest_cluster
+    -0.04244, // cluster_armies
+    -0.94555, // friendly_pairs
+    -0.23942, // border_balance
+    0.27355, // target_owned
+    -0.04957, // target_enemy
 ];
 
 /// `P(p wins) = softmax over living players of w · features(p)`.
@@ -340,7 +424,7 @@ mod tests {
                 for (p, fp) in f.iter().enumerate() {
                     for (i, &x) in fp.iter().enumerate() {
                         assert!(x.is_finite(), "{} = {x}", NAMES[i]);
-                        if s.alive[p] && ![3, 15, 16, 17].contains(&i) {
+                        if s.alive[p] && ![3, 15, 16, 17, 22].contains(&i) {
                             assert!((0.0..=1.0 + 1e-9).contains(&x), "{} = {x}", NAMES[i]);
                         }
                     }

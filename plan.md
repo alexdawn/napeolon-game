@@ -329,7 +329,7 @@ Detailed results are in `docs/notes.md`.
 2. **TD targets** in place of final outcomes (less dice noise), from the same logs.
 3. **Confirm iteration scaling** at the default rollout length (2,000 vs 500 head-to-head), and check escalating cards and the real-geography maps (E1, E3).
 4. **Reach the next round:** macro-actions (a whole placement or attack plan as one tree move), tree reuse within a turn, and a transposition table (Zobrist hash).
-5. **Wolf's features in our evaluation:** add largest cluster, friendly pairs, border balance and target-continent features to `ai::features`, refit with Hahn and Wolf games in the data, and rerun `rollout_turns=0` against Wolf, which currently wins. More external opponents later: Lux SDK bots, Yura Domination's AIs (GPL, so port the ideas only).
+5. **Evaluation v2 follow-ups:** done so far: Wolf's features, soft targets for turn-limit games, Hahn and Wolf games in the data; no-rollout MCTS now beats Wolf (0.520) and greedy (0.588). Next: P+v2 vs P+v1 at the default rollout length. Score with the `draw` / `decisive` columns, not adjudication, whenever games hit the turn limit. More external opponents later: Lux SDK bots, Yura Domination's AIs (GPL, so port the ideas only).
 6. **Tuning and ratings:** SPRT for head-to-heads, TrueSkill / Plackett–Luce, CMA-ES or Optuna on greedy and evaluation weights across generated maps, with held-out maps. Python bindings if the analysis layer grows.
 7. **Opponent dynamics:** a history-aware "retaliator" agent, then leader-gap and pairwise-threat features in the evaluation.
 

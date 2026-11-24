@@ -406,15 +406,47 @@ pub fn write_results_csv(path: &Path, spec: &TournamentSpec, rows: &[SeatResult]
     w.flush()
 }
 
-/// Per-agent summary: games, wins, mean score (1 for first place down to 0 for last), with a
-/// standard error.
+/// Per-agent summary: games, wins (by conquest), mean score (1 for first place down to 0 for
+/// last) with a standard error, and two variants that don't trust turn-limit adjudication:
+/// `draw_score` scores a turn-limit game as a draw among its survivors (each gets the mean of
+/// the places they span), and `decisive_score` uses conquest games only.
 pub struct AgentSummary {
     pub label: String,
     pub games: usize,
     pub wins: usize,
     pub mean_score: f64,
     pub stderr: f64,
+    pub draw_score: f64,
+    pub draw_stderr: f64,
+    pub decisive_score: f64,
+    pub decisive_games: usize,
     pub mean_time_ms_per_game: f64,
+}
+
+/// Placement score, 1 for first down to 0 for last.
+fn place_score(placement: usize, n: f64) -> f64 {
+    (n - 1.0 - placement as f64) / (n - 1.0)
+}
+
+/// Score with turn-limit games as a draw among the survivors.
+fn draw_score(r: &SeatResult, n: f64) -> f64 {
+    let o = &r.outcome;
+    if o.result.reason == engine::EndReason::Conquest {
+        return place_score(r.placement, n);
+    }
+    let survivors = o.final_territories.iter().filter(|&&t| t > 0).count();
+    if r.placement < survivors {
+        (0..survivors).map(|p| place_score(p, n)).sum::<f64>() / survivors as f64
+    } else {
+        place_score(r.placement, n)
+    }
+}
+
+fn mean_se(xs: &[f64]) -> (f64, f64) {
+    let g = xs.len().max(1) as f64;
+    let mean = xs.iter().sum::<f64>() / g;
+    let var = xs.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / (g - 1.0).max(1.0);
+    (mean, (var / g).sqrt())
 }
 
 pub fn summarise(spec: &TournamentSpec, rows: &[SeatResult]) -> Vec<AgentSummary> {
@@ -425,16 +457,26 @@ pub fn summarise(spec: &TournamentSpec, rows: &[SeatResult]) -> Vec<AgentSummary
         .enumerate()
         .map(|(i, a)| {
             let mine: Vec<&SeatResult> = rows.iter().filter(|r| r.agent == i).collect();
-            let scores: Vec<f64> = mine.iter().map(|r| (n - 1.0 - r.placement as f64) / (n - 1.0)).collect();
+            let scores: Vec<f64> = mine.iter().map(|r| place_score(r.placement, n)).collect();
             let g = scores.len().max(1) as f64;
-            let mean = scores.iter().sum::<f64>() / g;
-            let var = scores.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / (g - 1.0).max(1.0);
+            let (mean, se) = mean_se(&scores);
+            let draws: Vec<f64> = mine.iter().map(|r| draw_score(r, n)).collect();
+            let (draw_mean, draw_se) = mean_se(&draws);
+            let decisive: Vec<f64> = mine
+                .iter()
+                .filter(|r| r.outcome.result.reason == engine::EndReason::Conquest)
+                .map(|r| place_score(r.placement, n))
+                .collect();
             AgentSummary {
                 label: a.label.clone(),
                 games: mine.len(),
                 wins: mine.iter().filter(|r| r.placement == 0 && r.outcome.result.winner.is_some()).count(),
                 mean_score: mean,
-                stderr: (var / g).sqrt(),
+                stderr: se,
+                draw_score: draw_mean,
+                draw_stderr: draw_se,
+                decisive_score: mean_se(&decisive).0,
+                decisive_games: decisive.len(),
                 mean_time_ms_per_game: mine.iter().map(|r| r.outcome.agent_time_us[r.seat] as f64).sum::<f64>()
                     / g
                     / 1000.0,

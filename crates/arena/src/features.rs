@@ -62,7 +62,7 @@ pub fn rows_header() -> String {
     for n in NAMES {
         let _ = write!(h, ",{n}");
     }
-    h.push_str(",placement,won");
+    h.push_str(",placement,won,target");
     h
 }
 
@@ -214,6 +214,20 @@ pub fn rows_from_log(text: &str, label: &str, every: u32) -> Result<GameRows, St
     }
     let (placements, reason, turns) = result.ok_or("log has no result (unfinished game?)")?;
     let place_of = |p: usize| placements.iter().position(|&q| q as usize == p).unwrap_or(np);
+    // Training target: 1 for the winner of a conquest; a turn-limit game is a draw shared by
+    // the players still alive at the end (adjudication by territory count is not a win).
+    let survivors = s.alive.iter().filter(|&&a| a).count().max(1);
+    let target = |p: usize| -> f64 {
+        if reason == "turn_limit" {
+            if s.alive[p] {
+                1.0 / survivors as f64
+            } else {
+                0.0
+            }
+        } else {
+            (place_of(p) == 0) as u8 as f64
+        }
+    };
     let mut rows = Vec::with_capacity(snaps.len() * np);
     for (turn, round, alive, f) in &snaps {
         for (p, fp) in f.iter().enumerate() {
@@ -226,7 +240,7 @@ pub fn rows_from_log(text: &str, label: &str, every: u32) -> Result<GameRows, St
                 let _ = write!(r, ",{x:.5}");
             }
             let pl = place_of(p);
-            let _ = write!(r, ",{pl},{}", (pl == 0) as u8);
+            let _ = write!(r, ",{pl},{},{:.5}", (pl == 0) as u8, target(p));
             rows.push(r);
         }
     }

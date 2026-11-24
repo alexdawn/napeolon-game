@@ -352,13 +352,17 @@ fn features_replay_matches_log() {
         for r in &g.rows {
             assert_eq!(r.split(',').count(), ncols);
         }
-        // Exactly one winner per snapshot among living players.
+        // At most one winner per snapshot (none after a turn limit), and the soft targets of
+        // each snapshot sum to 1.
         let mut wins = std::collections::HashMap::new();
+        let mut targets = std::collections::HashMap::new();
         for r in &g.rows {
             let c: Vec<&str> = r.split(',').collect();
-            *wins.entry(c[1].to_string()).or_insert(0) += c[ncols - 1].parse::<u32>().unwrap();
+            *wins.entry(c[1].to_string()).or_insert(0) += c[ncols - 2].parse::<u32>().unwrap();
+            *targets.entry(c[1].to_string()).or_insert(0.0) += c[ncols - 1].parse::<f64>().unwrap();
         }
-        assert!(wins.values().all(|&w| w == 1), "{wins:?}");
+        assert!(wins.values().all(|&w| w <= 1), "{wins:?}");
+        assert!(targets.values().all(|&t| (t - 1.0f64).abs() < 1e-3), "{targets:?}");
     }
 }
 

@@ -9,9 +9,12 @@ player in a snapshot cancel out, so only differences between players matter.
 Each game gets total weight 1, spread over its snapshots, so long games don't dominate.
 Accuracy is always measured on held-out games: a random 20% of games, and leave-one-map-out.
 
+Turn-limit games are draws among the survivors by default (`target` column; `--target won`
+uses the adjudicated winner instead).
+
 Usage:
     tools/.venv/bin/python tools/fit_eval.py runs/features [--out weights.json]
-        [--features a,b,c] [--drop-turn-limit] [--l2 1e-3] [--ablate]
+        [--features a,b,c] [--drop-turn-limit] [--target soft|won] [--l2 1e-3] [--ablate]
 """
 import argparse
 import csv
@@ -46,11 +49,9 @@ class Data:
         self.ng = len(starts)
         # Snapshot weight: from its first row.
         self.wg = weight[starts]
-        self.winner_row = np.full(self.ng, -1)
-        wr = np.flatnonzero(won > 0.5)
-        self.winner_row[self.group[wr]] = wr
-        ok = self.winner_row >= 0
-        self.has_winner = ok
+        # `won` is the training target per row: 0/1, or a soft share (a turn-limit draw).
+        self.y = won
+        self.has_winner = np.add.reduceat(won, starts) > 0.5
 
     def subset(self, mask_rows):
         idx = np.flatnonzero(mask_rows)
@@ -66,14 +67,16 @@ def group_softmax(d, u):
 
 
 def nll(d, p):
-    """Mean weighted negative log-likelihood of the winners, and accuracy."""
+    """Mean weighted cross-entropy of the targets (the winner's -log p for 0/1 targets), and the
+    target mass on the top pick (accuracy for 0/1 targets)."""
     ok = d.has_winner
-    pw = p[d.winner_row[ok]]
     w = d.wg[ok]
-    loss = -(w * np.log(np.maximum(pw, 1e-12))).sum() / w.sum()
-    # Accuracy: winner has the highest probability in its snapshot.
+    ce = -np.add.reduceat(d.y * np.log(np.maximum(p, 1e-12)), d.starts)[ok]
+    loss = (w * ce).sum() / w.sum()
     mx = np.maximum.reduceat(p, d.starts)
-    acc = (w * (pw >= mx[ok] - 1e-12)).sum() / w.sum()
+    top = (p >= mx[d.group] - 1e-12).astype(float)
+    credit = np.add.reduceat(d.y * top, d.starts) / np.add.reduceat(top, d.starts)
+    acc = (w * credit[ok]).sum() / w.sum()
     return loss, acc
 
 
@@ -85,7 +88,7 @@ def fit(d, l2=1e-3, iters=50):
     gw = np.where(ok, d.wg, 0.0)
     W = gw.sum()
     rw = gw[d.group]
-    xwin = (gw[ok, None] * d.X[d.winner_row[ok]]).sum(0)
+    xwin = ((gw[d.group] * d.y)[:, None] * d.X).sum(0)
     for _ in range(iters):
         p = group_softmax(d, d.X @ w)
         xbar = np.add.reduceat(d.X * p[:, None], d.starts)  # (ng, k)
@@ -116,6 +119,8 @@ def main():
     ap.add_argument("--features", help="comma-separated subset (default: all)")
     ap.add_argument("--l2", type=float, default=1e-3)
     ap.add_argument("--drop-turn-limit", action="store_true")
+    ap.add_argument("--target", default="soft", choices=["soft", "won"],
+                    help="soft: turn-limit games are draws among survivors (default); won: adjudicated winner")
     ap.add_argument("--ablate", action="store_true", help="drop-one-feature and single-feature fits")
     ap.add_argument("--card-bonus", help="only games with this card rule (fixed | escalating)")
     ap.add_argument("--maps", help="only games on these maps (comma-separated ids)")
@@ -123,7 +128,7 @@ def main():
     a = ap.parse_args()
 
     header, cols, data, games = load(a.dir)
-    all_feats = header[5:-2]
+    all_feats = header[header.index("seat") + 1 : header.index("placement")]
     feats = a.features.split(",") if a.features else all_feats
     gid = data[:, cols["game"]].astype(np.int64)
     keep = np.ones(len(data), bool)
@@ -149,7 +154,9 @@ def main():
     extra = {n: data[:, cols[n]] for n in ["territory_share", "army_share", "income_share", "region_score"]}
     extra["map"] = maps
     extra["progress"] = turn / np.maximum(turns_total[gid], 1)
-    D = Data(X, data[:, cols["won"]], gid, turn, weight, extra)
+    label = "won" if a.target == "won" or "target" not in cols else "target"
+    D = Data(X, data[:, cols[label]], gid, turn, weight, extra)
+    print(f"training target: {label}")
     n_games = len(np.unique(gid))
     print(f"{n_games} games, {D.ng} snapshots, {len(X)} rows, {len(feats)} features")
 
