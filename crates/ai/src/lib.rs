@@ -6,6 +6,7 @@
 
 pub mod baseline;
 pub mod greedy;
+pub mod greedy_naval;
 pub mod mcts;
 pub mod util;
 

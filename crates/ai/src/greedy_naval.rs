@@ -1,0 +1,641 @@
+//! Naval heuristics for `greedy`: whether to build ships or armies, and how to use ships.
+//!
+//! Everything is priced in greedy's own currency, the score of a territory (1 plus region,
+//! card and elimination terms; an army lost costs `loss_cost`), so ships compete directly with
+//! armies:
+//!
+//! - **Plan value.** For transports in a sea with `cargo` armies, the best enemy coastal target
+//!   that has no land neighbour of ours: `discount^L * survival * (P(win) * value - losses)`.
+//!   `L` is the number of turns until the landing (a freshly built transport loads now and
+//!   lands next turn up to `ship_moves` seas away), the defenders grow by `defender_growth`
+//!   per turn waited, and `survival` is the chance that enemy fleets within one turn's reach
+//!   don't sink the transports, given our fleets there (exact fleet odds).
+//! - **Build or place.** A build scores the best placement of the *remaining* pool plus the
+//!   marginal plan value of the extra ship; a placement scores as before with the full pool.
+//!   So a ship is bought only when the invasion it adds is worth more than what its cost would
+//!   add on land. A placement on a coast where our transports wait for cargo also gains the
+//!   plan value the extra armies add (mustering for the invasion).
+//! - **Ships in the attack phase,** scored alongside blitzes: unload onto an enemy coast is a
+//!   blitz with the cargo; load and move score the plan value they add over stopping now; a
+//!   fleet attacks when the fleet odds and the ships at stake favour it, and escorts loaded
+//!   transports that enemy fleets could reach.
+//!
+//! Nothing is remembered between decisions. A transport's target is re-derived every time,
+//! but since it is the best target *from where the transport is*, progress towards it makes it
+//! more attractive (discounting), which damps flip-flopping. Measuring that is a later step.
+//!
+//! All of this only runs on maps with seas, so land maps play exactly as before.
+
+use crate::greedy::{odds, GreedyAgent, IGNORED_SCORE};
+use engine::{Action, GameState, NavalOdds, SeaId, ShipId, ShipKind, TerritoryId};
+use std::sync::OnceLock;
+
+const FAR: u8 = u8::MAX;
+
+fn fleet_odds_half() -> &'static NavalOdds {
+    static O: OnceLock<NavalOdds> = OnceLock::new();
+    O.get_or_init(|| NavalOdds::new(40, 0.5))
+}
+
+/// `(P(attacker wins), P(both wiped out))` for `a` attacking fleets against `d`.
+fn fleet_battle(s: &GameState, a: u32, d: u32) -> (f64, f64) {
+    let hit = s.rules.naval.fleet_hit.clamp(1, 7);
+    let p = (7 - hit) as f64 / 6.0;
+    if (p - 0.5).abs() < 1e-12 {
+        let o = fleet_odds_half();
+        let (a, d) = (a.min(40), d.min(40));
+        (o.p_win(a, d), o.p_draw(a, d))
+    } else {
+        let o = NavalOdds::new(a.max(d) as usize, p);
+        (o.p_win(a, d), o.p_draw(a, d))
+    }
+}
+
+/// A transport's committed landing target (the first "operation" object): kept by
+/// `GreedyAgent::act` from the turn it loads or sails until it lands, the target stops being
+/// a valid target, or `commit_turns` of its owner's turns pass.
+#[derive(Clone, Debug)]
+pub(crate) struct Commit {
+    pub ship: ShipId,
+    pub target: TerritoryId,
+    /// `GameState::turn` when the commitment was made.
+    pub since: u32,
+}
+
+struct Target {
+    t: TerritoryId,
+    value: f64,
+    defenders: u32,
+    /// We have a land neighbour: reachable without ships. Not worth buying or loading ships
+    /// for, but transports already loaded may still land there.
+    by_land: bool,
+}
+
+/// Per-decision naval picture for the current player.
+pub(crate) struct NavalView {
+    ns: usize,
+    /// All-pairs sea distances in moves (`FAR` if unreachable).
+    dist: Vec<u8>,
+    targets: Vec<Target>,
+    /// Distance from each sea to the nearest coast of each target (`targets` order).
+    target_dist: Vec<u8>,
+    my_fleets: Vec<u32>,
+    /// Enemy fleets able to reach each sea in their next turn (all enemies together).
+    threat: Vec<u32>,
+    /// Spare armies (all but one) on our best coast of each sea.
+    spare: Vec<u32>,
+    moves: u8,
+    /// Committed target of our loaded transports in each sea (if any is still valid).
+    commit: Vec<Option<TerritoryId>>,
+    /// Cargo of all transports committed to each target, wherever they are: the operation's
+    /// strength, which its ships converge to deliver.
+    commit_cargo: Vec<(TerritoryId, u32)>,
+}
+
+impl NavalView {
+    pub(crate) fn new(g: &GreedyAgent, s: &GameState) -> Option<NavalView> {
+        if !s.map.has_seas() {
+            return None;
+        }
+        let map = &*s.map;
+        let me = s.current;
+        let ns = map.num_seas();
+        let mut dist = vec![FAR; ns * ns];
+        let mut queue = Vec::with_capacity(ns);
+        for z in 0..ns {
+            dist[z * ns + z] = 0;
+            queue.clear();
+            queue.push(z as SeaId);
+            let mut i = 0;
+            while i < queue.len() {
+                let a = queue[i];
+                i += 1;
+                let da = dist[z * ns + a as usize];
+                for &b in map.sea_neighbours(a) {
+                    if dist[z * ns + b as usize] == FAR {
+                        dist[z * ns + b as usize] = da + 1;
+                        queue.push(b);
+                    }
+                }
+            }
+        }
+        let targets: Vec<Target> = map
+            .territory_ids()
+            .filter(|&t| s.owner[t as usize] != me && !map.coast_seas(t).is_empty())
+            .map(|t| Target {
+                t,
+                value: g.target_value(s, t, None),
+                defenders: s.armies[t as usize],
+                by_land: map.neighbours(t).iter().any(|&n| s.owner[n as usize] == me),
+            })
+            .collect();
+        let mut target_dist = vec![FAR; ns * targets.len()];
+        for z in 0..ns {
+            for (i, tg) in targets.iter().enumerate() {
+                target_dist[z * targets.len() + i] =
+                    map.coast_seas(tg.t).iter().map(|&zt| dist[z * ns + zt as usize]).min().unwrap_or(FAR);
+            }
+        }
+        let mut my_fleets = vec![0u32; ns];
+        let mut enemy_fleets = vec![0u32; ns];
+        for sh in s.ships.iter().filter(|sh| sh.kind == ShipKind::Fleet) {
+            if sh.owner == me {
+                my_fleets[sh.zone as usize] += 1;
+            } else {
+                enemy_fleets[sh.zone as usize] += 1;
+            }
+        }
+        let moves = s.rules.naval.ship_moves.max(1);
+        let threat: Vec<u32> = (0..ns)
+            .map(|z| (0..ns).filter(|&y| dist[y * ns + z] <= moves).map(|y| enemy_fleets[y]).sum())
+            .collect();
+        let spare: Vec<u32> = (0..ns as SeaId)
+            .map(|z| {
+                map.sea_coasts(z)
+                    .iter()
+                    .filter(|&&t| s.owner[t as usize] == me)
+                    .map(|&t| s.armies[t as usize] - 1)
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        let mut commit = vec![None; ns];
+        let mut commit_cargo: Vec<(TerritoryId, u32)> = Vec::new();
+        for c in &g.commits {
+            if let Some(sh) = s.ship(c.ship).filter(|sh| sh.owner == me && sh.cargo > 0) {
+                if targets.iter().any(|tg| tg.t == c.target) {
+                    if commit[sh.zone as usize].is_none() {
+                        commit[sh.zone as usize] = Some(c.target);
+                    }
+                    match commit_cargo.iter_mut().find(|x| x.0 == c.target) {
+                        Some(x) => x.1 += sh.cargo,
+                        None => commit_cargo.push((c.target, sh.cargo)),
+                    }
+                }
+            }
+        }
+        Some(NavalView { ns, dist, targets, target_dist, my_fleets, threat, spare, moves, commit, commit_cargo })
+    }
+
+    fn turns(&self, d: u8, moves_now: u8, can_unload_now: bool) -> Option<u32> {
+        if d == FAR {
+            return None;
+        }
+        let rem = d.saturating_sub(moves_now) as u32;
+        Some(if rem == 0 {
+            if can_unload_now {
+                0
+            } else {
+                1
+            }
+        } else {
+            rem.div_ceil(self.moves as u32)
+        })
+    }
+
+    /// Chance transports waiting in `z` aren't sunk next enemy turn, with `extra` more (or
+    /// fewer) of our fleets there.
+    fn survival(&self, s: &GameState, z: SeaId, extra: i32) -> f64 {
+        let e = self.threat[z as usize];
+        if e == 0 {
+            return 1.0;
+        }
+        let mine = (self.my_fleets[z as usize] as i32 + extra).max(0) as u32;
+        1.0 - fleet_battle(s, e, mine).0
+    }
+}
+
+impl GreedyAgent {
+    /// Best plan value (and its target) for `cargo` armies on transports in `z`, honouring the
+    /// commitment of the transports already there.
+    #[allow(clippy::too_many_arguments)]
+    fn plan_value(
+        &self,
+        s: &GameState,
+        v: &NavalView,
+        z: SeaId,
+        cargo: u32,
+        moves_now: u8,
+        can_unload_now: bool,
+        extra_fleets: i32,
+    ) -> (f64, Option<TerritoryId>) {
+        self.plan_value_c(s, v, z, cargo, moves_now, can_unload_now, extra_fleets, v.commit[z as usize], true)
+    }
+
+    /// `plan_value` for transports already loaded: any enemy coast counts, including ones we
+    /// could also reach by land.
+    #[allow(clippy::too_many_arguments)]
+    fn plan_value_loaded(
+        &self,
+        s: &GameState,
+        v: &NavalView,
+        z: SeaId,
+        cargo: u32,
+        moves_now: u8,
+        can_unload_now: bool,
+        extra_fleets: i32,
+    ) -> (f64, Option<TerritoryId>) {
+        self.plan_value_c(s, v, z, cargo, moves_now, can_unload_now, extra_fleets, v.commit[z as usize], false)
+    }
+
+    /// `plan_value` with an explicit commitment: that target scores `commit_bonus` more and
+    /// stays eligible down to `attack_threshold - commit_slack` (hysteresis).
+    #[allow(clippy::too_many_arguments)]
+    fn plan_value_c(
+        &self,
+        s: &GameState,
+        v: &NavalView,
+        z: SeaId,
+        cargo: u32,
+        moves_now: u8,
+        can_unload_now: bool,
+        extra_fleets: i32,
+        commit: Option<TerritoryId>,
+        sea_only: bool,
+    ) -> (f64, Option<TerritoryId>) {
+        if cargo == 0 {
+            return (0.0, None);
+        }
+        let nt = v.targets.len();
+        let mut best = (0.0, None);
+        for (i, tg) in v.targets.iter().enumerate() {
+            let Some(l) = v.turns(v.target_dist[z as usize * nt + i], moves_now, can_unload_now) else { continue };
+            let def = tg.defenders + (self.cfg.defender_growth * l as f64).round() as u32;
+            let committed = commit == Some(tg.t);
+            if sea_only && tg.by_land && !committed {
+                continue;
+            }
+            // A committed target is planned with the whole operation's cargo.
+            let cargo = if committed {
+                cargo.max(v.commit_cargo.iter().find(|x| x.0 == tg.t).map_or(0, |x| x.1))
+            } else {
+                cargo
+            };
+            let p = odds().p_win(cargo, def);
+            // Greedy only lands at its attack threshold, so a plan below it is worth nothing
+            // (a committed target keeps some slack).
+            if p < self.landing_threshold(committed) {
+                continue;
+            }
+            let (ea, _) = odds().expected_survivors(cargo, def);
+            let value = if committed { tg.value * (1.0 + self.cfg.commit_bonus) } else { tg.value };
+            let mut ev = p * value - self.cfg.loss_cost * (cargo as f64 - ea);
+            if l > 0 {
+                ev *= self.cfg.naval_discount.powi(l as i32) * v.survival(s, z, extra_fleets);
+            }
+            if ev > best.0 {
+                best = (ev, Some(tg.t));
+            }
+        }
+        best
+    }
+
+    fn landing_threshold(&self, committed: bool) -> f64 {
+        if committed {
+            self.cfg.attack_threshold - self.cfg.commit_slack
+        } else {
+            self.cfg.attack_threshold
+        }
+    }
+
+    /// Update commitments after choosing `a` in `s` (before it is applied): drop commitments
+    /// that are fulfilled, invalid or too old, and commit a transport group to its current
+    /// target when it loads or sails.
+    pub(crate) fn update_commits(&mut self, s: &GameState, a: &Action) {
+        let me = s.current;
+        let max_age = self.cfg.commit_turns * s.num_players as u32;
+        let commits = std::mem::take(&mut self.commits);
+        self.commits = commits
+            .into_iter()
+            .filter(|c| {
+                s.ship(c.ship).is_some_and(|sh| sh.owner == me && sh.cargo > 0)
+                    && s.owner[c.target as usize] != me
+                    && s.turn.saturating_sub(c.since) <= max_age
+            })
+            .collect();
+        let ship = match *a {
+            Action::Load { ship, .. } | Action::MoveShip { ship, .. } => ship,
+            Action::Unload { ship, .. } => {
+                self.commits.retain(|c| c.ship != ship);
+                return;
+            }
+            _ => return,
+        };
+        let Some(sh) = s.ship(ship).filter(|sh| sh.kind == ShipKind::Transport) else { return };
+        let Some(v) = NavalView::new(self, s) else { return };
+        let extra = if let Action::Load { count, .. } = *a { count } else { 0 };
+        let group = self.group_cargo(s, sh.zone, false) + extra;
+        let (_, target) = if extra > 0 {
+            self.plan_value(s, &v, sh.zone, group, sh.moves_left, false, 0)
+        } else {
+            self.plan_value_loaded(s, &v, sh.zone, group, sh.moves_left, false, 0)
+        };
+        let Some(target) = target else { return };
+        // Commit every loaded transport of the group (and this one), keeping existing
+        // commitments to the same target as they are.
+        let zone = sh.zone;
+        let ids: Vec<ShipId> = s
+            .ships
+            .iter()
+            .filter(|x| x.owner == me && x.zone == zone && x.kind == ShipKind::Transport && (x.cargo > 0 || x.id == ship))
+            .map(|x| x.id)
+            .collect();
+        for id in ids {
+            match self.commits.iter_mut().find(|c| c.ship == id) {
+                Some(c) if c.target == target => {}
+                Some(c) => *c = Commit { ship: id, target, since: s.turn },
+                None => self.commits.push(Commit { ship: id, target, since: s.turn }),
+            }
+        }
+    }
+
+    /// Cargo of all our transports in `z` (`unloadable`: only those that can land this turn).
+    /// Landings from several transports on one coast wear the defenders down one after
+    /// another, so a sea's transports are planned as one group.
+    fn group_cargo(&self, s: &GameState, z: SeaId, unloadable: bool) -> u32 {
+        s.ships
+            .iter()
+            .filter(|sh| sh.owner == s.current && sh.zone == z && sh.kind == ShipKind::Transport)
+            .filter(|sh| !unloadable || sh.loaded_turn != s.turn)
+            .map(|sh| sh.cargo)
+            .sum()
+    }
+
+    /// Unfilled capacity and cargo of our transports in `z` that can still load this turn.
+    fn loadable(&self, s: &GameState, z: SeaId) -> (u32, u32) {
+        let cap = s.rules.naval.transport_capacity;
+        s.ships
+            .iter()
+            .filter(|sh| sh.owner == s.current && sh.zone == z && sh.kind == ShipKind::Transport && !sh.moved)
+            .fold((0, 0), |(c, g), sh| (c + cap - sh.cargo, g + sh.cargo))
+    }
+
+    /// Extra score for placing `count` armies on `t`: the plan value they add to transports
+    /// waiting to load on one of `t`'s seas.
+    pub(crate) fn staging_bonus(&self, s: &GameState, v: Option<&NavalView>, t: TerritoryId, count: u32) -> f64 {
+        let Some(v) = v else { return 0.0 };
+        let mut best = 0.0;
+        for &z in s.map.coast_seas(t) {
+            let (room, cargo) = self.loadable(s, z);
+            if room == 0 {
+                continue;
+            }
+            let spare = s.armies[t as usize] - 1;
+            let before = cargo + room.min(spare);
+            let after = cargo + room.min(spare + count);
+            if after > before {
+                let gain = self.plan_value(s, v, z, after, 0, false, 0).0 - self.plan_value(s, v, z, before, 0, false, 0).0;
+                best = f64::max(best, gain);
+            }
+        }
+        self.cfg.naval_weight * best
+    }
+
+    /// Empty transports elsewhere that could reach `z` by next turn: capacity a new transport
+    /// would duplicate.
+    fn idle_room_near(&self, s: &GameState, v: &NavalView, z: SeaId) -> u32 {
+        let cap = s.rules.naval.transport_capacity;
+        s.ships
+            .iter()
+            .filter(|sh| {
+                sh.owner == s.current
+                    && sh.kind == ShipKind::Transport
+                    && sh.cargo == 0
+                    && sh.zone != z
+                    && v.dist[sh.zone as usize * v.ns + z as usize] <= v.moves
+            })
+            .count() as u32
+            * cap
+    }
+
+    /// Marginal value of building `kind` in `z` this turn, assuming the remaining pool can be
+    /// mustered on the sea's best coast. Empty transports nearby count as capacity already
+    /// there, and the ship's cost is charged as armies not placed (`loss_cost` each).
+    fn build_gain(&self, s: &GameState, v: &NavalView, z: SeaId, kind: ShipKind) -> f64 {
+        let n = &s.rules.naval;
+        let cost = s.ship_cost(kind);
+        let upkeep = self.cfg.loss_cost * cost as f64;
+        let (room_here, cargo) = self.loadable(s, z);
+        let room = room_here + if kind == ShipKind::Transport { self.idle_room_near(s, v, z) } else { 0 };
+        let spare = v.spare[z as usize] + s.pool.saturating_sub(cost);
+        match kind {
+            ShipKind::Transport => {
+                // Landings are lumpy: one transport may be too small to reach the attack
+                // threshold where two or three would. Score the best average gain per transport
+                // over buying k of them (as many as the pool affords).
+                let before = self.plan_value(s, v, z, cargo + room.min(spare), 0, false, 0).0;
+                let mut best = f64::MIN;
+                for k in 1..=(s.pool / cost).max(1) {
+                    let spare_k = v.spare[z as usize] + s.pool.saturating_sub(k * cost);
+                    let after = cargo + (room + k * n.transport_capacity).min(spare_k);
+                    let gain = (self.plan_value(s, v, z, after, 0, false, 0).0 - before) / k as f64;
+                    best = best.max(gain);
+                }
+                best - upkeep
+            }
+            ShipKind::Fleet => {
+                // Escort: better survival for what our transports here can carry.
+                let load = cargo + room.min(spare);
+                let escort = self.plan_value(s, v, z, load, 0, false, 1).0 - self.plan_value(s, v, z, load, 0, false, 0).0;
+                // A new fleet sinks unescorted enemy transports in its sea at once.
+                let prey: f64 = if s.enemy_fleets_in(z, s.current) {
+                    0.0
+                } else {
+                    s.ships
+                        .iter()
+                        .filter(|sh| sh.zone == z && sh.owner != s.current)
+                        .map(|sh| self.ship_value(s, sh.kind, sh.cargo))
+                        .sum()
+                };
+                escort + prey - upkeep
+            }
+        }
+    }
+
+    /// What losing (or sinking) a ship is worth, in greedy's units: its cost and cargo as armies.
+    fn ship_value(&self, s: &GameState, kind: ShipKind, cargo: u32) -> f64 {
+        2.0 * self.cfg.loss_cost * (s.ship_cost(kind) + cargo) as f64
+    }
+
+    /// Score of a `Build`, given the best placement scores of the full and reduced pools.
+    pub(crate) fn build_score(&self, s: &GameState, v: &NavalView, zone: SeaId, kind: ShipKind, best_reduced: f64) -> f64 {
+        let gain = self.cfg.naval_weight * self.build_gain(s, v, zone, kind);
+        if gain > 1e-9 {
+            best_reduced + gain
+        } else {
+            IGNORED_SCORE
+        }
+    }
+
+    /// Value of an empty transport in `z`: the best plan from a sea with spare armies on its
+    /// coast, discounted by the turns to get there (loading here now if `can_load_here`).
+    fn empty_value(&self, s: &GameState, v: &NavalView, z: SeaId, can_load_here: bool) -> f64 {
+        let cap = s.rules.naval.transport_capacity;
+        let mut best = 0.0;
+        for y in 0..v.ns as SeaId {
+            let d = v.dist[z as usize * v.ns + y as usize];
+            if d == FAR || v.spare[y as usize] == 0 {
+                continue;
+            }
+            let wait = if d == 0 && can_load_here { 0 } else { (d as u32).max(1).div_ceil(v.moves as u32) };
+            let ev = self.plan_value(s, v, y, cap.min(v.spare[y as usize]), v.moves, false, 0).0
+                * self.cfg.naval_discount.powi(wait as i32);
+            best = f64::max(best, ev);
+        }
+        best
+    }
+
+    /// Score of a naval attack-phase action, or `None` if greedy wouldn't play it.
+    pub(crate) fn naval_score(&self, s: &GameState, v: &NavalView, a: &Action) -> Option<f64> {
+        let me = s.current;
+        let w = self.cfg.naval_weight;
+        let pos = |x: f64| (x > 1e-9).then_some(x);
+        match *a {
+            Action::Unload { ship, to } => {
+                let sh = s.ship(ship)?;
+                let group = self.group_cargo(s, sh.zone, true);
+                if s.owner[to as usize] != me {
+                    let (score, p) = self.blitz_score(s, group, to, None);
+                    let committed = v.commit[sh.zone as usize] == Some(to);
+                    (p >= self.landing_threshold(committed)).then_some(score)
+                } else {
+                    // Put stranded cargo ashore when it has nowhere better to go.
+                    let stay = self.plan_value_loaded(s, v, sh.zone, group, sh.moves_left, true, 0).0;
+                    (stay <= 1e-9).then_some(0.01)
+                }
+            }
+            Action::Load { ship, from, count } => {
+                let sh = s.ship(ship)?;
+                let full = (s.rules.naval.transport_capacity - sh.cargo).min(s.armies[from as usize] - 1);
+                if count != full {
+                    return None;
+                }
+                // Lumpy like builds: credit this load with its share of loading everything
+                // the sea's waiting transports can take from its coasts.
+                let group = self.group_cargo(s, sh.zone, false);
+                let (room, _) = self.loadable(s, sh.zone);
+                let coast_spare: u32 = s
+                    .map
+                    .sea_coasts(sh.zone)
+                    .iter()
+                    .filter(|&&t| s.owner[t as usize] == me)
+                    .map(|&t| s.armies[t as usize] - 1)
+                    .sum();
+                let total = room.min(coast_spare).max(count);
+                let before = self.plan_value(s, v, sh.zone, group, sh.moves_left, false, 0).0;
+                let full = self.plan_value(s, v, sh.zone, group + total, sh.moves_left, false, 0).0;
+                let after = before + (full - before) * count as f64 / total as f64;
+                // The armies leave a territory: count the defence pressure that adds there.
+                let thr = crate::util::threat(s, from) as f64;
+                let a0 = s.armies[from as usize] as f64;
+                let exposure = self.cfg.defence_weight * ((thr / (a0 - count as f64 + 1.0)).min(3.0) - (thr / (a0 + 1.0)).min(3.0));
+                pos(w * (after - before) - exposure)
+            }
+            Action::MoveShip { ship, to } => {
+                let sh = s.ship(ship)?;
+                match sh.kind {
+                    ShipKind::Transport if sh.cargo > 0 => {
+                        // Move only towards the target of the group this ship is in, so ships
+                        // leaving a group one at a time don't turn back to rejoin it.
+                        let can_unload = sh.loaded_turn != s.turn;
+                        let here = self.group_cargo(s, sh.zone, false);
+                        let (_, target) = self.plan_value_loaded(s, v, sh.zone, here, sh.moves_left, can_unload, 0);
+                        let i = v.targets.iter().position(|tg| Some(tg.t) == target)?;
+                        let nt = v.targets.len();
+                        if v.target_dist[to as usize * nt + i] >= v.target_dist[sh.zone as usize * nt + i] {
+                            return None;
+                        }
+                        let go = self.plan_value_c(s, v, to, here, sh.moves_left - 1, can_unload, 0, v.commit[sh.zone as usize], false).0;
+                        let stop = self.plan_value_loaded(s, v, sh.zone, here, 0, can_unload, 0).0;
+                        pos(w * (go - stop))
+                    }
+                    ShipKind::Transport => {
+                        let go = self.empty_value(s, v, to, false);
+                        let stop = self.empty_value(s, v, sh.zone, !sh.moved);
+                        pos(w * (go - stop))
+                    }
+                    ShipKind::Fleet => pos(self.fleet_move_score(s, v, sh.zone, to)),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Fleet entering `to` from `from`: battle value there, plus escort value gained there and
+    /// lost where it leaves.
+    fn fleet_move_score(&self, s: &GameState, v: &NavalView, from: SeaId, to: SeaId) -> f64 {
+        let me = s.current;
+        let enemy_fleets = s.ships.iter().filter(|sh| sh.zone == to && sh.owner != me && sh.kind == ShipKind::Fleet).count() as u32;
+        let prey: f64 = s.ships.iter().filter(|sh| sh.zone == to && sh.owner != me).map(|sh| self.ship_value(s, sh.kind, sh.cargo)).sum();
+        let mine = v.my_fleets[to as usize] + 1;
+        let battle = if prey == 0.0 {
+            0.0
+        } else if enemy_fleets == 0 {
+            prey
+        } else {
+            let (pw, pd) = fleet_battle(s, mine, enemy_fleets);
+            if pw < self.cfg.attack_threshold {
+                return 0.0;
+            }
+            let lose = 1.0 - pw - pd;
+            pw * prey - (lose + pd) * mine as f64 * self.ship_value(s, ShipKind::Fleet, 0)
+        };
+        // Escort: loaded transports waiting in a sea gain (or lose) one fleet of cover.
+        let escort_at = |z: SeaId, delta: i32| -> f64 {
+            let g = self.group_cargo(s, z, false);
+            self.plan_value_loaded(s, v, z, g, 0, false, delta).0 - self.plan_value_loaded(s, v, z, g, 0, false, 0).0
+        };
+        battle + self.cfg.naval_weight * (escort_at(to, 1) + escort_at(from, -1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::greedy::{GreedyAgent, GreedyConfig};
+    use crate::{ActContext, Agent};
+    use engine::{Action, Event, GameState, Map, RngDice, RulesConfig};
+    use std::sync::Arc;
+
+    /// On a map with seas, greedy's choice scores highest in `score_actions` (as on land
+    /// maps), `choose` plays what `act` plays with the same commitments (act decides before it
+    /// updates them), commitments get made, and it builds, loads and lands.
+    #[test]
+    fn naval_policy_is_consistent_and_used() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/twin-seas-naval.json");
+        let map = Arc::new(Map::load(std::path::Path::new(path)).unwrap());
+        let mut agents: Vec<GreedyAgent> = (0..4).map(|_| GreedyAgent::new(GreedyConfig::default())).collect();
+        let (mut builds, mut loads, mut landings, mut committed) = (0, 0, 0, 0);
+        let mut scores = Vec::new();
+        for seed in 0..4 {
+            let mut s = GameState::new(map.clone(), Arc::new(RulesConfig::default()), 4, seed);
+            for (i, a) in agents.iter_mut().enumerate() {
+                a.new_game(i as u8, &s, seed);
+            }
+            let mut dice = RngDice::for_game(seed);
+            while !s.is_over() && s.turn < 160 {
+                let legal = s.legal_actions();
+                let g = &agents[s.current as usize];
+                let a = g.choose(&s, &legal);
+                g.score_actions(&s, &legal, &mut scores);
+                if let Some(i) = legal.iter().position(|l| *l == a) {
+                    let top = scores.iter().map(|x| x.1).fold(f64::MIN, f64::max);
+                    assert_eq!(scores[i].1, top, "{a:?} in {:?}", s.phase);
+                }
+                committed += g.commits.len();
+                let acted = agents[s.current as usize].act(s.observe(s.current), &legal, &ActContext::default()).action;
+                assert_eq!(acted, a, "act and choose differ in {:?}", s.phase);
+                match a {
+                    Action::Build { .. } => builds += 1,
+                    Action::Load { .. } => loads += 1,
+                    _ => {}
+                }
+                let mut ev = Vec::new();
+                s.apply(a, &mut dice, &mut ev).unwrap();
+                landings += ev.iter().filter(|e| matches!(e, Event::Landed { .. })).count();
+            }
+        }
+        assert!(builds > 0 && loads > 0 && landings > 0, "builds {builds}, loads {loads}, landings {landings}");
+        assert!(committed > 0, "no commitments were made");
+    }
+}
+

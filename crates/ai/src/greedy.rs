@@ -5,6 +5,7 @@
 //! action greedy would play, and `score_actions` scores every action in a list (used as
 //! priors). Neither needs an `Observation` or `ActContext`, and neither allocates notes.
 
+use crate::greedy_naval::NavalView;
 use crate::util::{best_trade, fmt_action, is_border, region_share, threat};
 use crate::{ActContext, Agent, Candidate, Decision, PlanNode, Trace};
 use engine::{Action, BattleOdds, GameState, Observation, Phase, PlayerId, TerritoryId};
@@ -12,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 /// One shared odds table for every greedy instance and thread.
-fn odds() -> &'static BattleOdds {
+pub(crate) fn odds() -> &'static BattleOdds {
     static O: OnceLock<BattleOdds> = OnceLock::new();
     O.get_or_init(|| BattleOdds::new(80))
 }
@@ -42,6 +43,52 @@ pub struct GreedyConfig {
     pub loss_cost: f64,
     /// Weight on defending threatened borders when placing.
     pub defence_weight: f64,
+    /// Use the naval heuristics on maps with seas (`greedy_naval`). The naval fields are left
+    /// out of serialised configs when default, so land-map logs are unchanged.
+    #[serde(skip_serializing_if = "is_true")]
+    pub naval: bool,
+    /// Weight on naval plan values against land scores.
+    #[serde(skip_serializing_if = "is_one")]
+    pub naval_weight: f64,
+    /// Discount per turn until a landing.
+    #[serde(skip_serializing_if = "is_default_discount")]
+    pub naval_discount: f64,
+    /// Armies a landing target is assumed to gain per turn waited.
+    #[serde(skip_serializing_if = "is_one")]
+    pub defender_growth: f64,
+    /// Bonus (fraction of the target's value) for a transport group's committed target.
+    #[serde(skip_serializing_if = "is_default_commit_bonus")]
+    pub commit_bonus: f64,
+    /// A committed target stays worth pursuing down to `attack_threshold - commit_slack`.
+    #[serde(skip_serializing_if = "is_default_commit_slack")]
+    pub commit_slack: f64,
+    /// Own turns after which an unfulfilled commitment is dropped.
+    #[serde(skip_serializing_if = "is_default_commit_turns")]
+    pub commit_turns: u32,
+}
+
+const COMMIT_BONUS: f64 = 0.25;
+const COMMIT_SLACK: f64 = 0.1;
+const COMMIT_TURNS: u32 = 4;
+fn is_default_commit_bonus(x: &f64) -> bool {
+    *x == COMMIT_BONUS
+}
+fn is_default_commit_slack(x: &f64) -> bool {
+    *x == COMMIT_SLACK
+}
+fn is_default_commit_turns(x: &u32) -> bool {
+    *x == COMMIT_TURNS
+}
+
+fn is_true(x: &bool) -> bool {
+    *x
+}
+fn is_one(x: &f64) -> bool {
+    *x == 1.0
+}
+const NAVAL_DISCOUNT: f64 = 0.75;
+fn is_default_discount(x: &f64) -> bool {
+    *x == NAVAL_DISCOUNT
 }
 
 impl Default for GreedyConfig {
@@ -55,14 +102,24 @@ impl Default for GreedyConfig {
             elimination_value: 4.0,
             loss_cost: 0.15,
             defence_weight: 0.5,
+            naval: true,
+            naval_weight: 1.0,
+            naval_discount: NAVAL_DISCOUNT,
+            defender_growth: 1.0,
+            commit_bonus: COMMIT_BONUS,
+            commit_slack: COMMIT_SLACK,
+            commit_turns: COMMIT_TURNS,
         }
     }
 }
 
 #[derive(Clone)]
 pub struct GreedyAgent {
-    cfg: GreedyConfig,
+    pub(crate) cfg: GreedyConfig,
     me: PlayerId,
+    /// Naval commitments (target per loaded transport), kept by `act` only. A greedy used as
+    /// a search policy never acts, so it plans without memory.
+    pub(crate) commits: Vec<crate::greedy_naval::Commit>,
 }
 
 struct Scored {
@@ -97,12 +154,12 @@ fn argmax(cands: &[Scored]) -> usize {
 
 impl GreedyAgent {
     pub fn new(cfg: GreedyConfig) -> Self {
-        GreedyAgent { cfg, me: 0 }
+        GreedyAgent { cfg, me: 0, commits: Vec::new() }
     }
 
     /// Value of conquering `to`, ignoring the cost of the battle. Reasons are collected into
     /// `why` only when it is given.
-    fn target_value(&self, s: &GameState, to: TerritoryId, mut why: Option<&mut Vec<String>>) -> f64 {
+    pub(crate) fn target_value(&self, s: &GameState, to: TerritoryId, mut why: Option<&mut Vec<String>>) -> f64 {
         let me = s.current;
         let r = s.map.region_of(to);
         let bonus = s.map.region_bonus(r) as f64;
@@ -136,7 +193,7 @@ impl GreedyAgent {
     }
 
     /// `(score, P(win))` of blitzing `to` with `attackers` fighting armies.
-    fn blitz_score(&self, s: &GameState, attackers: u32, to: TerritoryId, why: Option<&mut Vec<String>>) -> (f64, f64) {
+    pub(crate) fn blitz_score(&self, s: &GameState, attackers: u32, to: TerritoryId, why: Option<&mut Vec<String>>) -> (f64, f64) {
         let d = s.armies[to as usize];
         let p = odds().p_win(attackers, d);
         let (ea, _) = odds().expected_survivors(attackers, d);
@@ -154,12 +211,17 @@ impl GreedyAgent {
     }
 
     fn attack_candidates(&self, s: &GameState, legal: &[Action], explain: bool) -> Vec<Scored> {
+        let view = self.naval_view(s);
         let mut out: Vec<Scored> = legal
             .iter()
             .filter_map(|a| match *a {
                 Action::Blitz { from, to } => {
                     let (score, p, note) = self.scored_blitz(s, from, to, explain);
                     (p >= self.cfg.attack_threshold).then(|| Scored::new(*a, score, note))
+                }
+                Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. } => {
+                    let score = self.naval_score(s, view.as_ref()?, a)?;
+                    Some(Scored::new(*a, score, explain.then(|| "naval".into())))
                 }
                 _ => None,
             })
@@ -168,8 +230,18 @@ impl GreedyAgent {
         out
     }
 
-    /// Placement score for putting `count` armies on border territory `t`.
-    fn placement_score(&self, s: &GameState, t: TerritoryId, count: u32) -> (f64, f64, f64) {
+    /// The naval picture, on maps with seas when the naval heuristics are on.
+    fn naval_view(&self, s: &GameState) -> Option<NavalView> {
+        if self.cfg.naval {
+            NavalView::new(self, s)
+        } else {
+            None
+        }
+    }
+
+    /// Placement score for putting `count` armies on border territory `t` (plus, on maps
+    /// with seas, the plan value they add to transports waiting to load there).
+    fn placement_score(&self, s: &GameState, v: Option<&NavalView>, t: TerritoryId, count: u32) -> (f64, f64, f64) {
         let me = s.current;
         let a = s.armies[t as usize] + count;
         let best_attack = s
@@ -181,25 +253,64 @@ impl GreedyAgent {
             .fold(0.0, f64::max);
         let thr = threat(s, t) as f64;
         let pressure = (thr / (s.armies[t as usize] as f64 + 1.0)).min(3.0);
-        (best_attack + self.cfg.defence_weight * pressure, best_attack, pressure)
+        let staging = if v.is_some() { self.staging_bonus(s, v, t, count) } else { 0.0 };
+        (best_attack + self.cfg.defence_weight * pressure + staging, best_attack, pressure)
     }
 
-    fn placement_candidates(&self, s: &GameState, count: u32, explain: bool) -> Vec<Scored> {
+    /// Territories greedy places on: borders, or all of them if none borders an enemy.
+    fn placement_targets<'a>(&self, s: &'a GameState) -> impl Iterator<Item = TerritoryId> + 'a {
         let me = s.current;
-        // Border territories; with none (possible on maps with seas, e.g. owning a whole
-        // island group), all of them.
         let any_border = s.owned_by(me).any(|t| is_border(s, t));
-        s.owned_by(me)
-            .filter(|&t| !any_border || is_border(s, t))
+        s.owned_by(me).filter(move |&t| !any_border || is_border(s, t))
+    }
+
+    /// Best placement score for `count` armies (`count` may be 0: the stacks as they are).
+    fn best_placement(&self, s: &GameState, v: Option<&NavalView>, count: u32) -> f64 {
+        self.placement_targets(s).map(|t| self.placement_score(s, v, t, count).0).fold(f64::MIN, f64::max)
+    }
+
+    /// Ship builds with their scores (empty on land maps).
+    fn build_candidates(&self, s: &GameState, v: Option<&NavalView>, legal: &[Action], explain: bool) -> Vec<Scored> {
+        let Some(view) = v else { return Vec::new() };
+        let mut reduced: Vec<(u32, f64)> = Vec::new();
+        legal
+            .iter()
+            .filter_map(|a| match *a {
+                Action::Build { zone, ship_kind } => {
+                    let left = s.pool - s.ship_cost(ship_kind);
+                    let base = match reduced.iter().find(|x| x.0 == left) {
+                        Some(x) => x.1,
+                        None => {
+                            let b = self.best_placement(s, v, left);
+                            reduced.push((left, b));
+                            b
+                        }
+                    };
+                    let score = self.build_score(s, view, zone, ship_kind, base);
+                    (score > IGNORED_SCORE).then(|| Scored::new(*a, score, explain.then(|| format!("plan value over placing {left} armies"))))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn placement_candidates(&self, s: &GameState, legal: &[Action], count: u32, explain: bool) -> Vec<Scored> {
+        // Border territories; with none (possible on maps with seas, e.g. owning a whole
+        // island group), all of them. On maps with seas, ship builds compete too.
+        let view = self.naval_view(s);
+        let mut out: Vec<Scored> = self
+            .placement_targets(s)
             .map(|t| {
-                let (score, best_attack, pressure) = self.placement_score(s, t, count);
+                let (score, best_attack, pressure) = self.placement_score(s, view.as_ref(), t, count);
                 Scored::new(
                     Action::Place { territory: t, count },
                     score,
                     explain.then(|| format!("attack {best_attack:.2}, pressure {pressure:.2}")),
                 )
             })
-            .collect()
+            .collect();
+        out.extend(self.build_candidates(s, view.as_ref(), legal, explain));
+        out
     }
 
     fn setup_score(&self, s: &GameState, t: TerritoryId) -> (f64, f64) {
@@ -272,9 +383,9 @@ impl GreedyAgent {
                 if let Some(t) = best_trade(s, legal) {
                     return Choice::Fixed(t);
                 }
-                Choice::Scored(self.placement_candidates(s, s.pool, explain))
+                Choice::Scored(self.placement_candidates(s, legal, s.pool, explain))
             }
-            Phase::PlaceAfterTrade => Choice::Scored(self.placement_candidates(s, s.pool, explain)),
+            Phase::PlaceAfterTrade => Choice::Scored(self.placement_candidates(s, legal, s.pool, explain)),
             Phase::SetupPlace => Choice::Scored(self.setup_candidates(s, explain)),
             Phase::Attack => Choice::Scored(self.attack_candidates(s, legal, explain)),
             Phase::Occupy { from, to, min } => {
@@ -307,6 +418,13 @@ impl GreedyAgent {
         // As in `placement_candidates`: border territories, or all of them if none borders.
         let any_border = matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade)
             && s.owned_by(s.current).any(|t| is_border(s, t));
+        let view = self.naval_view(s);
+        let builds = match s.phase {
+            Phase::Reinforce | Phase::PlaceAfterTrade if trade.is_none() => {
+                self.build_candidates(s, view.as_ref(), legal, false)
+            }
+            _ => Vec::new(),
+        };
         for &a in legal {
             let score = match a {
                 Action::TradeCards { .. } => {
@@ -320,7 +438,7 @@ impl GreedyAgent {
                     if s.phase == Phase::SetupPlace {
                         self.setup_score(s, territory).0
                     } else if count == s.pool && (!any_border || is_border(s, territory)) && trade.is_none() {
-                        self.placement_score(s, territory, count).0
+                        self.placement_score(s, view.as_ref(), territory, count).0
                     } else {
                         IGNORED_SCORE
                     }
@@ -333,12 +451,13 @@ impl GreedyAgent {
                         IGNORED_SCORE
                     }
                 }
-                // Single rolls, and naval actions (greedy has no naval heuristics yet).
-                Action::Attack { .. }
-                | Action::Build { .. }
-                | Action::Load { .. }
-                | Action::MoveShip { .. }
-                | Action::Unload { .. } => IGNORED_SCORE,
+                Action::Attack { .. } => IGNORED_SCORE,
+                Action::Build { .. } => builds.iter().find(|b| b.action == a).map_or(IGNORED_SCORE, |b| b.score),
+                Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. } => view
+                    .as_ref()
+                    .filter(|_| s.phase == Phase::Attack)
+                    .and_then(|v| self.naval_score(s, v, &a))
+                    .unwrap_or(IGNORED_SCORE),
                 Action::EndAttack | Action::EndTurn => 0.0,
                 Action::Occupy { count } => match s.phase {
                     Phase::Occupy { from, to, min } => {
@@ -391,6 +510,7 @@ impl Agent for GreedyAgent {
     }
     fn new_game(&mut self, seat: PlayerId, _state: &GameState, _seed: u64) {
         self.me = seat;
+        self.commits.clear();
     }
 
     fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
@@ -399,6 +519,11 @@ impl Agent for GreedyAgent {
             Choice::Fixed(a) => return Decision::new(a),
             Choice::Scored(c) => c,
         };
+        // Decide first, then remember: `choose` (no update) plays exactly what `act` plays.
+        if self.cfg.naval && s.map.has_seas() {
+            let chosen = cands[argmax(&cands)].action;
+            self.update_commits(s, &chosen);
+        }
         let plan = (ctx.trace && s.phase == Phase::Attack).then(|| {
             let mut sorted: Vec<&Scored> = cands.iter().filter(|c| c.score > 0.0).collect();
             sorted.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
