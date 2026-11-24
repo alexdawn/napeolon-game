@@ -71,7 +71,7 @@ This is the state right after territories are dealt and before any decision.
 {"type":"setup","owner":[0,1,2,0,...],"armies":[1,1,1,1,...],"current":0,"phase":"setup_place"}
 ```
 
-`owner[t]` and `armies[t]` are indexed by territory id. With the default `deal_and_random_place` setup, starting armies are already placed and `phase` is `reinforce` (turn 1 has begun). With `deal_and_place`, `phase` is `setup_place` and placement decisions follow.
+`owner[t]` and `armies[t]` are indexed by territory id. With the marshal ruleset the line also has `marshals`: a list of `{id, owner, territory (null while lost), units, moves_left, movement, supply, pending, wins, away}`; `turn_end` lines carry the same snapshot. Army units are part of `armies[territory]`. With the default `deal_and_random_place` setup, starting armies are already placed and `phase` is `reinforce` (turn 1 has begun). With `deal_and_place`, `phase` is `setup_place` and placement decisions follow.
 
 ### `action`
 
@@ -104,6 +104,8 @@ Each line is one decision by one player, together with all of its consequences.
 | `occupy` | `count` | armies to move into a conquered territory |
 | `fortify` | `from`, `to`, `count` | one fortify move, which ends the turn |
 | `end_turn` | | end the turn without fortifying |
+| `march_army` | `marshal`, `to` | marshal ruleset: move an army to an adjacent territory, or attack it with the whole army |
+| `level_up` | `marshal`, `skill` | marshal ruleset: spend a level on `movement` or `supply` |
 
 #### Event kinds (`events[].kind`)
 
@@ -120,6 +122,13 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `eliminated` | `player`, `by`, `cards_taken` | player is out |
 | `turn_started` | `player`, `turn`, `round`, `reinforcements` | informational |
 | `game_over` | `reason` | informational |
+| `army_moved` | `player`, `marshal`, `from`, `to`, `count` | `armies[from] -= count; armies[to] += count` (marshal ruleset: an army's march, or its survivors moving into a territory it conquered) |
+| `army_battle` | `attacker`, `defender` (marshal ids or null), `attacker_won` | none; follows the `battle` an army took part in |
+| `marshal_victory` | `player`, `marshal` | none (a level to spend) |
+| `marshal_level` | `player`, `marshal`, `skill` (`movement`/`supply`), `level` | none |
+| `marshal_lost` | `player`, `marshal`, `territory` | none (its units were already lost in the battle or with the territory) |
+| `marshal_placed` | `player`, `marshal`, `territory`, `units` | none (a returning marshal, with an empty army; or the initial placement after a placement setup) |
+| `reinforcements_lost` | `player`, `count` | none (units that could not be mustered anywhere) |
 | `attrition` | `player`, `territory`, `count` | `armies[territory] -= count` (forage ruleset). Where it appears depends on `rules.forage.attrition_timing`: `start_of_turn` (default) in the action that ended the previous turn, just before that player's `turn_started`; `end_of_turn` in the player's own `fortify`/`end_turn` action, before the card draw; `end_of_round` in the last seat's ending action, for every living player in seat order, before the next round's `turn_started` |
 
 A card object looks like `{"territory": 12, "kind": "infantry"}`. `kind` is one of `infantry`, `cavalry`, `artillery` or `wild`, and a wild card has `"territory": null`.

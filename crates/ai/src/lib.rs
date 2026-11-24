@@ -7,6 +7,7 @@
 pub mod baseline;
 pub mod features;
 pub mod greedy;
+pub mod greedy_marshal;
 pub mod greedy_naval;
 pub mod hahn;
 pub mod mcts;

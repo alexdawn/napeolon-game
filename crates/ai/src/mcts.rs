@@ -343,6 +343,8 @@ impl MctsAgent {
                 Action::EndAttack | Action::EndTurn | Action::Occupy { .. } => true,
                 // Naval actions are kept unfiltered for now.
                 Action::Build { .. } | Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. } => true,
+                // Marshal actions are kept unfiltered for now.
+                Action::MarchArmy { .. } | Action::LevelUp { .. } => true,
             };
             if keep {
                 out.push(a);

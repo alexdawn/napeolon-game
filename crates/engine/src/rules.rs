@@ -52,6 +52,54 @@ pub struct RulesConfig {
     /// of serialised configs (and so of log headers) when default.
     #[serde(skip_serializing_if = "ForageRules::is_default")]
     pub forage: ForageRules,
+    /// Marshals and armies (Napoleonic ruleset, step 2). Off by default, and left out of
+    /// serialised configs when default.
+    #[serde(skip_serializing_if = "MarshalRules::is_default")]
+    pub marshals: MarshalRules,
+}
+
+/// Marshal rules (`docs/rules-napoleonic.md`, "Forces" and "Experience").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MarshalRules {
+    pub enabled: bool,
+    /// Marshals per player.
+    pub per_player: u8,
+    /// Units an army may hold (3 rows of 6).
+    pub army_cap: u32,
+    /// Garrison units a territory may hold (units not in an army).
+    pub garrison_cap: u32,
+    /// Forage train of a marshal at supply level 0, and its growth per level.
+    pub train_base: u32,
+    pub train_step: u32,
+    /// Highest supply level (train_base + train_step * supply_max), and highest movement.
+    pub supply_max: u8,
+    pub movement_max: u8,
+    /// Owner's turns before a lost marshal returns (with an empty army) at the owner's
+    /// largest territory.
+    pub return_turns: u8,
+}
+
+impl Default for MarshalRules {
+    fn default() -> Self {
+        MarshalRules {
+            enabled: false,
+            per_player: 3,
+            army_cap: 18,
+            garrison_cap: 6,
+            train_base: 4,
+            train_step: 2,
+            supply_max: 3,
+            movement_max: 4,
+            return_turns: 3,
+        }
+    }
+}
+
+impl MarshalRules {
+    pub fn is_default(&self) -> bool {
+        *self == MarshalRules::default()
+    }
 }
 
 /// Forage limits (`docs/rules-napoleonic.md`, "Supply: forage limits"). Each territory feeds its
@@ -155,6 +203,7 @@ impl Default for RulesConfig {
             max_rounds: 200,
             naval: NavalRules::default(),
             forage: ForageRules::default(),
+            marshals: MarshalRules::default(),
         }
     }
 }

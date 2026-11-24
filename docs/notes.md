@@ -312,3 +312,34 @@ Escalating cards, start_of_turn attrition, same fields, maps and seeds as above 
 
 `forage_weight` 3 or 6 instead of 1 changed little (158 and 126); the problem was the absolute scores, not the penalty size. With fixed cards greedy moves from 0.457 to 0.473 (aggressive 0.569 and wolf 0.576 lead that field).
 
+## Napoleonic step 2: marshals, first version (2026-11-24)
+
+Rules as implemented: `docs/rules-napoleonic.md`, "Marshals: implemented (step 2)". Tools: `tools/marshal_stats.py` (battles by class, army sizes, marshals lost, levels).
+
+**Experiment.** Forage on (start_of_turn), twin-seas, gen-1-42 and europe-napoleonic, 30 deals per row.
+
+| run | turns | turn limit | army-army / army-garrison / skirmish battles per game | mean largest stack | mean fielded army | attrition / combat per game | scores |
+|---|---|---|---|---|---|---|---|
+| mixed field, escalating, marshals off | 72 | 3% | 0 / 0 / 413 | 37.6 | - | 481 / 900 | greedy .574, wolf .566, aggressive .441, hahn .419 |
+| mixed field, escalating, marshals on | 212 | 19% | 4.8 / 57.7 / 298 | 30.1 | 10.5 | 2,643 / 1,264 | **greedy .922**, wolf .398, aggressive .393, hahn .287 |
+| mixed field, fixed, marshals off | 75 | 0% | 0 / 0 / 333 | 14.0 | - | 98 / 592 | wolf .589, aggressive .567, greedy .478, hahn .367 |
+| mixed field, fixed, marshals on | 193 | 14% | 2.8 / 44.3 / 319 | 19.5 | 6.2 | 1,252 / 1,044 | greedy .672, wolf .618, aggressive .419, hahn .292 |
+| greedy only, escalating, marshals off | 78 | 1% | 0 / 0 / 487 | 20.3 | - | 365 / 1,351 | |
+| greedy only, escalating, marshals on | 137 | 1% | 21.3 / 204 / 302 | 15.1 | 7.7 | 733 / 1,861 | |
+
+(Mixed field: greedy, aggressive, hahn and wolf in every game, 360 games; greedy only: greedy against greedy with attack threshold 0.7, 180 games. Attacker win rates with marshals on: army-army 76–93%, army-garrison 69–95%, skirmishes 70–85%.)
+
+**What it shows.**
+- **Two scales of war appear when everyone uses armies.** In the greedy-only field: about 21 army-against-army battles and 204 army-against-garrison battles a game alongside 302 garrison skirmishes, games about 75% longer (137 vs 78 turns) but still decisive (1% turn limit). Marshals are lost often (55 a game), mostly by having their territory taken.
+- **Agents that ignore marshals are crippled.** Hahn, wolf and aggressive never march, so their main force sits in immobile armies (their initial armies hold all but one unit of their biggest stacks, and mustering fills armies after the 6-unit garrison) and they can only attack with 6-unit garrisons. Greedy scores 0.922 against them (escalating) and 0.672 (fixed), and games drag on (19% and 14% at the turn limit).
+- **Attrition is too high.** Greedy loses 1,893 armies a game to attrition in the mixed field (733 a game in the greedy-only field, against 365 with marshals off): mustering fills armies on its territories beyond what they can feed, and an army only moves when a target is in reach. (`tools/forage_stats.py` doesn't know marshals' trains, so its "armies over limit" share overstates the problem; the attrition counts are exact.)
+- Levels: supply slightly more often than movement (5,767 vs 4,958 in the greedy-only field), because armies are often over their limit.
+
+**What's left in step 2.**
+- Supply management in greedy: muster into an army only what its territory (with train) can feed; march idle starving armies towards space; split or merge armies.
+- A useful default for marshal-unaware agents (hahn, wolf, aggressive): an "auto-march" (e.g. the army follows the agent's own blitz choice), or let them start with garrisons only, so comparisons aren't one-sided.
+- MCTS: marshal actions are unfiltered in the coarse action set; no army-aware priors beyond greedy's.
+- Viewer: army markers (the snapshots are in the logs; events are handled for totals only).
+- Learned evaluation: features for armies (fielded units, marshal skills, armies in reach of capitals) and a refit on marshal games.
+- Return rule for lost marshals is the minimal one (3 turns, largest territory); capture/ransom and capitals wait for step 5.
+

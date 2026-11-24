@@ -191,6 +191,22 @@ A veteran marshal is an asset worth protecting, and a reason to risk a battle.
 
 It's a real decision for the AI, with long-term consequences: which theatre the marshal serves, what the opponents' marshals are, and whether the war ahead is one of manoeuvre or of sieges. It suits the plan's operation and theatre ideas (a heavy marshal anchors a theatre; a fast one is the reserve the coordinator sends where it's needed).
 
+## Marshals: implemented (step 2)
+
+`RulesConfig.marshals` (off by default; omitted from serialised configs when default). Choices made for the first version:
+
+- **Armies are an overlay on territory totals.** `armies[t]` still counts every unit on a territory (so battles, stats, features and replays keep working); each marshal leads `units` of them, and the rest are the territory's garrison.
+- **Start:** each player's 3 marshals stand on their 3 largest territories, leading all units there but one (up to 18). Movement 1, supply 0.
+- **Caps:** an army holds at most 18 units (rows and elites wait for step 4). A garrison may not be *raised* above 6 (placement, occupation, fortify); a garrison that starts above 6 isn't cut.
+- **Mustering:** a placement fills the territory's garrison up to 6, then its armies up to 18. What doesn't fit spills to the nearest own territories with room (breadth first over the map), and what fits nowhere is lost (`reinforcements_lost`). Card territory bonuses go only into the card's territory, as far as it has room. Spilling keeps agents that place whole pools legal.
+- **Garrisons** attack (`attack`/`blitz`) and fortify only with garrison units, keeping one back unless an army with units holds the territory. They move one step a turn: a territory a garrison took this turn can't attack or fortify again that turn, fortify is to an adjacent territory only, and occupying moves at most 6 (asking for more is clamped, so agents unaware of the caps stay legal).
+- **Armies** (`march_army`) march to an adjacent territory, up to their movement skill a turn. Into an own territory it is a move; into an enemy one an attack with every unit, fought to the end (retreat comes in step 3), which ends the army's turn. If the army is the only thing holding its territory, one unit stays behind. A win moves all survivors in.
+- **Experience:** a battle won by an army, attacking or defending (a defending army wins when the attack fails), gives its marshal one level to spend (`level_up`, any time in the owner's turn): movement 1 to 4, or supply 0 to 3 (train 4 + 2 per level, so +4 to +10). Levels beyond both maxima are not banked.
+- **Forage:** each marshal's train adds to the forage limit of the territory it stands on.
+- **Lost marshals (minimal version):** a marshal is lost when its attacking army is destroyed or its territory is taken. It returns after 3 of its owner's turns, with an empty army, on the owner's largest territory, keeping its skills. A player who is eliminated loses its marshals for good.
+- **Logs:** new actions `march_army`, `level_up`; events `army_moved` (changes totals), `army_battle` (after the `battle` an army took part in), `marshal_victory`, `marshal_level`, `marshal_lost`, `marshal_placed`, `reinforcements_lost`; the setup and `turn_end` lines carry a `marshals` snapshot (see `docs/log-format.md`).
+- **Agents:** greedy marches armies towards the best target they can take at its attack threshold, attacks with them, keeps garrisons on borders, and levels supply when its army's territory is over the forage limit, movement when the nearest target is out of reach. Hahn, wolf, aggressive, passive and random don't use marshals; their armies only defend (and still level if random picks it), but they play legal games.
+
 ## Mercenaries
 
 Like ronin: hired troops with **no army limit** that **last one turn** and then leave (or desert to the highest bidder).
@@ -240,7 +256,7 @@ Builds on `docs/rules-naval.md`:
 
 Each step is a flag, measured on its own before the next:
 1. ~~**Forage limits and attrition**, with Risk units and combat. Tests supply alone; armies should spread out.~~ Done (2026-11-24): stacks stay small and stalemates mostly end; see `docs/notes.md`.
-2. **Marshals:** armies, command limits, garrisons, movement by experience.
+2. **Marshals:** armies, command limits, garrisons, movement by experience. First version done (2026-11-24, `RulesConfig.marshals`); see "Marshals: implemented (step 2)" below and `docs/notes.md`.
 3. **Battles:** marching to the guns, retreat with a free round of hits, pursuit.
 4. **Unit types and the army sheet** (rows, elites), A&A combat.
 5. **Cities, capital, treasury.**

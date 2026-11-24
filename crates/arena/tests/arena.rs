@@ -87,6 +87,13 @@ fn replay_and_check(log: &[u8], map: &Map) {
                             armies[u("from")] -= u("count") as i64;
                             armies[u("to")] += u("count") as i64;
                         }
+                        "army_moved" => {
+                            assert_eq!(owner[u("to")], u("player"));
+                            armies[u("from")] -= u("count") as i64;
+                            armies[u("to")] += u("count") as i64;
+                        }
+                        "army_battle" | "marshal_victory" | "marshal_level" | "marshal_lost" | "marshal_placed"
+                        | "reinforcements_lost" => {}
                         "attrition" => {
                             assert_eq!(owner[u("territory")], u("player"));
                             armies[u("territory")] -= u("count") as i64;
@@ -445,4 +452,45 @@ fn forage_games_replay() {
         arena::features::rows_from_log(text, "forage", 2).unwrap();
     }
     assert!(attrition > 0, "aggressive stacking should cause attrition");
+}
+
+/// Marshal ruleset: every agent kind plays legal games (with and without forage, on a land map
+/// and the Europe map), logs replay to the engine's totals, the setup and turn_end lines carry
+/// marshal snapshots, and greedy marches and levels its armies.
+#[test]
+fn marshal_games_replay() {
+    let maps = [
+        (twin_seas(), concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/twin-seas.json")),
+        (
+            Arc::new(Map::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/europe-napoleonic.json"))).unwrap()),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/europe-napoleonic.json"),
+        ),
+    ];
+    let mut text_all = String::new();
+    for seed in 0..6u64 {
+        let (map, path) = &maps[seed as usize % 2];
+        let rules = RulesConfig {
+            forage: engine::rules::ForageRules { enabled: seed % 3 != 0, ..Default::default() },
+            marshals: engine::rules::MarshalRules { enabled: true, ..Default::default() },
+            ..Default::default()
+        };
+        let lineup = if seed < 4 {
+            ["greedy", "wolf", "hahn", "aggressive"]
+        } else {
+            ["random", "passive", "greedy", "mcts:iterations=20,selection=puct,rollout_policy=greedy"]
+        };
+        let (mut a, labels) = agents(&lineup);
+        let ms = MatchSpec { map: map.clone(), map_file: Some((*path).into()), rules: Arc::new(rules), seed };
+        let mut buf = Vec::new();
+        play_match(&ms, &mut a, &labels, Some(&mut buf), true).unwrap();
+        replay_and_check(&buf, map);
+        let text = String::from_utf8(buf).unwrap();
+        arena::features::rows_from_log(&text, "marshals", 2).unwrap();
+        let setup: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(setup["marshals"].as_array().unwrap().len(), 12);
+        text_all.push_str(&text);
+    }
+    for k in ["\"kind\":\"march_army\"", "\"kind\":\"level_up\"", "\"kind\":\"army_battle\"", "\"marshals\":["] {
+        assert!(text_all.contains(k), "{k} never appears");
+    }
 }

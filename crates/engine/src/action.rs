@@ -2,6 +2,7 @@
 
 use crate::cards::Card;
 use crate::map::{SeaId, TerritoryId};
+use crate::marshal::{MarshalId, Skill};
 use crate::naval::{ShipId, ShipKind};
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +28,12 @@ pub enum Action {
     MoveShip { ship: ShipId, to: SeaId },
     /// Land all of a transport's armies on a coast: a move if friendly, an assault if not.
     Unload { ship: ShipId, to: TerritoryId },
+    // Marshal ruleset.
+    /// March an army one territory: a move into an own territory, an attack (to the end, all
+    /// the army's units) into an enemy one.
+    MarchArmy { marshal: MarshalId, to: TerritoryId },
+    /// Spend a level won in battle on one of the marshal's skills.
+    LevelUp { marshal: MarshalId, skill: Skill },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +62,23 @@ pub enum Event {
     /// Summary of a battle fought to the end; each lost ship also gets a `ShipSunk`.
     NavalBattle { zone: SeaId, attacker: PlayerId, defender: PlayerId, attacker_losses: u32, defender_losses: u32, rounds: u32 },
     ShipSunk { ship: ShipId, owner: PlayerId, zone: SeaId, cargo: u32 },
+    /// Marshal ruleset: an army moved `count` units (`armies[from] -= count; armies[to] +=
+    /// count`), into an own territory or into one it just conquered.
+    ArmyMoved { player: PlayerId, marshal: MarshalId, from: TerritoryId, to: TerritoryId, count: u32 },
+    /// After a `battle` in which an army took part: the attacking and defending marshals (if
+    /// any) and whether the attacker took the territory. Informational.
+    ArmyBattle { attacker: Option<MarshalId>, defender: Option<MarshalId>, attacker_won: bool },
+    /// A marshal won a battle and gains a level to spend.
+    MarshalVictory { player: PlayerId, marshal: MarshalId },
+    /// A level spent on a skill (its new level).
+    MarshalLevel { player: PlayerId, marshal: MarshalId, skill: Skill, level: u8 },
+    /// A marshal was lost (army destroyed, or its territory taken); its units there are gone
+    /// with the territory or the battle.
+    MarshalLost { player: PlayerId, marshal: MarshalId, territory: TerritoryId },
+    /// A lost marshal returned, with an empty army (also used for the initial placement).
+    MarshalPlaced { player: PlayerId, marshal: MarshalId, territory: TerritoryId, units: u32 },
+    /// Reinforcements that could not be mustered anywhere (no garrison or army room).
+    ReinforcementsLost { player: PlayerId, count: u32 },
     /// Forage ruleset: armies lost at the end of the owner's turn for exceeding the limit.
     Attrition { player: PlayerId, territory: TerritoryId, count: u32 },
     /// Armies unloaded into a friendly territory.
