@@ -302,3 +302,13 @@ Held-out log loss (soft targets, so not comparable with v1's numbers): shares 1.
 The refit turns the loss to Wolf into a small win and widens the margin over greedy. v2 is now the built-in `eval=learned`.
 
 **Next:** P with v2 against P with v1 at the default rollout length (a long run); iteration scaling (2,000 vs 500); refitting on games where MCTS uses v2 (the population loop).
+
+**Long runs with v2** (fixed cards, 4 maps, 2 vs 2, P = `mcts:selection=puct,rollout_policy=greedy`):
+
+| run | score ± se | draw | wins |
+|---|---|---|---|
+| P+v2 vs P+v1 (320 games) | 0.496 ± .015 | 0.496 | 157 v 154 |
+| P+v2 at 2,000 iterations vs 500 (160 games) | **0.595 ± .020** | 0.601 | 100 v 53 |
+
+- **v2 only helps without rollouts.** At the default rollout length, v2 and v1 tie, so the 4-turn greedy rollouts wash out the difference between the two evaluations. The v2 gain shows only at `rollout_turns=0` (vs Wolf 0.443 → 0.520, vs greedy 0.556 → 0.588), which makes the evaluation the thing to improve if shorter rollouts are the goal.
+- **More iterations now help.** 2,000 iterations beat 500 by 0.595 (about 4.5 SE), where with the share-based evaluation more iterations made no difference or hurt (run C). This completes the success criteria from plan.md's evaluation section, except shorter rollouts at equal strength.
