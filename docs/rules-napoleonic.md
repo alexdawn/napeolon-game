@@ -1,0 +1,174 @@
+# Napoleonic ruleset (draft)
+
+A ruleset for the Napoleonic Europe map that turns Risk's continuous grind into two scales of war: frequent small **skirmishes** between garrisons, and rare, decisive **battles** between field armies led by marshals. It borrows the general mechanics of the Shogun board game (as remembered, see below) and adds supply through foraging, which is what made Napoleonic armies spread out to march and concentrate to fight.
+
+Design goals:
+- **March divided, fight united.** Forage limits spread armies out; marching to the guns brings them together for battle. The tension between the two is the strategic core.
+- **Home front versus distant fronts.** A small number of marshals, slow garrisons, mustering only at cities and a capital with a real cost when lost all force a visible choice of where force goes.
+- **Few, meaningful decisions for search.** Moves are per marshal (3 per player), not per unit. Garrisons are nearly static and can be left to heuristics.
+- **Every rule is a `RulesConfig` flag**, staged so each one can be measured on its own (see Staging).
+
+## Inspiration: Shogun's generals (from memory)
+
+Recalled from the board game; worth checking against a copy:
+- Each player has **3 generals** (daimyo).
+- A general's army is a sheet of **3 rows of 6–7 troops**. Only the **back row** may hold elite samurai; the front two rows hold only lesser-trained ashigaru.
+- Generals gain **movement through victories**: 1 move to start, 2 after 3 battles won, 3 after 6, capped at 4.
+- **Fleeing is risky:** a retreating army takes a round of hits first.
+- **Ronin** (mercenaries) have no army limit but last only one turn. They were hired by sealed bids, the simultaneous-decision case noted in plan.md ("Hidden information").
+- **Garrisons are capped at 6 units** a province. Skirmishes happened, but garrisons could rarely bring decisive numbers; only generals' armies could.
+- **Samurai were hard to reach:** with casualties taken from the front, elites sat behind 12–14 cheap ashigaru and almost never took hits. That made them very strong, and the screen of cheap units a dominant tactic.
+- Less certain: **castles** may have given the defender free extra troops (ronin) in a battle, and **naval invasions** may have given the defender a free round of attacks before the landing force could fire.
+
+## Forces
+
+| Force | Where | Moves | Notes |
+|---|---|---|---|
+| **Garrison** | a territory | 1 (adjacent, own or enemy) | Any units not in an army, **at most 6 per territory** (hard cap, as in Shogun). Defends its territory; may attack an adjacent territory (a skirmish) |
+| **Army** | a territory, led by a marshal | the marshal's moves (1–4) | The only way to move large forces far. One army per marshal |
+| **Marshal** | with his army | | 3 per player. Command, experience and the army sheet belong to him |
+
+### The army sheet
+
+An army holds up to **3 rows of 6 units** (18), as in Shogun:
+- **Rows 1–2 (line):** line infantry, cavalry and artillery.
+- **Row 3 (reserve):** the only row that may hold **elite** units (Guard infantry, heavy cavalry, horse artillery). Elites are strong but scarce, and only a marshal can field them.
+
+The limit is a hard cap, and the rows give the casualty order (row 1 first), so army composition is a real decision with a simple, exact battle model.
+
+**The reserve problem.** With a strict front-to-back casualty order, elites behind 12 line units are almost never hit. In Shogun that made samurai behind a screen of ashigaru close to untouchable. Napoleonic battles had the opposite tension: the Guard was the decisive reserve, but committing it exposed it (Waterloo). So:
+- **Row 3 is held in reserve** and neither fires nor takes hits until its owner **commits** it, a decision made after any round.
+- Once committed, the reserve fires at elite values and takes hits **alongside** the line: each round, hits are split between the line and the reserve in proportion to the units in each (rounding in the defender's favour), or the attacker assigns every 6 rolled to the reserve.
+- An uncommitted reserve still counts for retreat and pursuit, so holding it back is a real option: it keeps the elites safe but leaves the line to fight alone.
+
+That turns "when to commit the Guard" into a decision for the AI, rather than a free screen of cheap units.
+
+### Unit types
+
+A&A-style combat: each unit rolls one die per round and hits on its value or lower (attack / defence).
+
+| Unit | Cost | Attack | Defence | Special |
+|---|---|---|---|---|
+| Militia (garrison only) | 2 | 1 | 2 | Can't join armies; cheap home defence |
+| Line infantry | 3 | 1 | 2 | Attacks at 2 when paired 1:1 with artillery |
+| Cavalry | 4 | 3 | 2 | Pursuit hits (see Battles); moves 2 as a garrison when blitzing through empty territory |
+| Artillery | 4 | 2 | 2 | Supports one infantry; fires first in round 1 (the grand battery) |
+| Elite (Guard) | 6 | 4 | 4 | Army row 3 only; fights and takes hits only once the reserve is committed |
+
+Values are a first guess to be tuned by tournament. The ratio (cavalry for exploitation, infantry plus artillery for assault, elites as the decisive reserve) matters more than the numbers.
+
+## Turn structure
+
+1. **Income and muster:** collect income (territory values, region bonuses, any card rules), pay upkeep, then buy units. New units appear **only in owned cities**, up to each city's production value, or join an army standing in that city. Unspent income may be **saved in the treasury**.
+2. **Mercenaries:** optional, see below.
+3. **Movement and combat:** armies and garrisons move one at a time. Entering an enemy territory starts a battle at once (as naval combat does in the naval ruleset).
+4. **Forage:** apply attrition to every territory over its forage limit.
+5. **End of turn:** experience updates and capital checks.
+
+## Supply: forage limits
+
+Supply is a **count per territory**, not a supply-line search:
+- **Forage limit** = territory income + 2. A marshal adds his **train** (+4) to the territory he's in. Owned cities and depots add +4 in the territory and +2 next to it.
+- **Attrition:** at the end of the owner's turn, a territory over its limit loses ⌈excess / 4⌉ units, cheapest first. It's a soft limit, never an illegal move: a deliberate concentration for one turn of battle is allowed and costs a little.
+- **Winter** (optional, every 4th round): limits are halved, so campaigning seasons end.
+- **Sieges:** see Fortresses.
+
+Garrisons are capped at 6 anyway, so forage mainly bites armies and stacks of armies. The effect: a big army must keep moving into fresh territory or sit near its depots, and two marshals can't share a territory for long. Deep offensives slow as they outrun their bases, as in Russia 1812.
+
+## Marching to the guns
+
+When a battle starts, **friendly armies in adjacent territories may join it**, attacker's side and defender's side alike. They join in seat order, and joining doesn't use their movement. Garrisons can't join.
+
+This is what makes dispersal workable: corps one territory apart are each fed, yet fight together. It rewards keeping marshals within supporting distance, and punishes an enemy army that wanders out of support.
+
+## Battles
+
+- **Skirmish:** garrison against garrison, or anything without a marshal on either side. Fought to the end with no retreat, as in Risk. Small, frequent, and cheap to resolve.
+- **Battle:** at least one army on each side. Fought in rounds:
+  1. Artillery fires first in round 1.
+  2. Both sides roll. Hits are taken in row order (row 1 first, elites last).
+  3. After each round, the attacker and then the defender may **retreat** to an adjacent territory they own. A retreating army **first takes a free round of hits** (as in Shogun), and the winner's **cavalry adds a pursuit hit each**. Pursuit is where armies were destroyed, and it's cavalry's distinctive role.
+- **Amphibious landings:** the defender fires one **free round** before the landing force can fire (Shogun's naval invasion rule, as remembered). With the naval ruleset's landing as an all-in assault with no retreat, this makes landing on a defended coast costly, and makes an undefended or weakly held coast the real prize. It should also become a flag in the naval rules (proposed name `landing_first_round`; not implemented yet).
+- **The loser's marshal:** if his army is wiped out, the marshal is captured or killed on a roll (say 4+). A replacement costs a lot and starts back at 1 move with no experience.
+
+Exact odds remain possible. The state is the units left in each row, and the casualty order is fixed. Retreat follows a policy (retreat when P(win) drops below a threshold), which turns the battle into a DP with a stopping rule. The threshold is a personality knob, like `attack_threshold`.
+
+## Experience
+
+As in Shogun, marshals earn movement by winning battles (skirmishes don't count):
+
+| battles won | moves |
+|---|---|
+| 0–2 | 1 |
+| 3–5 | 2 |
+| 6–8 | 3 |
+| 9+ | 4 (cap) |
+
+A veteran marshal is an asset worth protecting, and a reason to risk a battle. Optionally, every 3 wins also adds +1 to his army's forage train or one more unit of command.
+
+## Mercenaries
+
+Like ronin: hired troops with **no army limit** that **last one turn** and then leave (or desert to the highest bidder).
+- Hired by **sealed bid** at the start of the round. Every player bids from their treasury at the same time; the highest bid gets the block, and ties go to no one.
+- They're placed with any army or in any owned city, and fight that turn only.
+- They give a short burst of strength for a decisive battle, and they're the testbed for simultaneous decisions (regret matching / CFR-style bidding, see plan.md).
+
+## Cities, capital and treasury
+
+- **Cities** are the only muster points, each with a production value. Losing one cuts production as well as income.
+- **Capital:** if it's captured, the captor **takes the treasury**, the owner **can't muster** until it's retaken, and income is **halved**. This makes a home guard rational, and gives a deep strike real value.
+- **Treasury:** saving is allowed, which is a new decision (save for mercenaries or a fleet, or spend now). Saving also makes the treasury a target.
+
+## Fortresses
+
+Shogun's castles seem to have given the defender extra troops, much like free ronin. A Napoleonic fortress does the same, plus a siege rule:
+- **Fortress garrison bonus:** a defended fortress territory adds **free defenders** for each battle fought there (say 3 militia, like one-battle mercenaries). They don't count against the garrison cap and vanish after the battle.
+- **Defence +1** for garrison units inside (not for a marshal's army sheltering there, which is fighting in the field).
+- **Siege:** instead of assaulting, an army may besiege by staying next to the fortress. After 2 of its owner's turns, the free defenders are gone (starved out), and after 4 the garrison surrenders if it's outnumbered. Besieging armies count against the forage limit where they stand, so long sieges cost attrition.
+- Fortresses can't be built in the first version (map feature only: Mainz, Antwerp, Danzig, Gibraltar, Kronstadt…).
+
+The effect: a few key points that can be masked and bypassed (like the "fortress belts" of the period), costly to storm, and a reason for marshals to carry artillery.
+
+## Naval hooks
+
+Builds on `docs/rules-naval.md`:
+- **Transports carry a whole army** (with its marshal) or garrison units. Seaborne armies can't join battles from the sea.
+- **Landing penalty:** the defender's free first round (see Battles) applies to every landing.
+- **Blockade:** a fleet in a sea next to an enemy port city cuts that city's production and part of its income (the Continental System, in reverse). This gives fleets steady value between invasions.
+
+## AI implications
+
+- **Search space:** with 3 marshals per player, a turn is about 3 army moves (each with ~1–4 steps and a few targets), plus muster and garrison choices that greedy heuristics can make. That's far smaller than per-unit A&A movement, so MCTS can spend its budget where decisions matter.
+- **Operations:** a marshal is the natural place for a persistent operation object (target, theatre, commitment), and assigning marshals to theatres is the coordinator auction from plan.md, with a short concrete list of things to bid for.
+- **Evaluation features** for the learned evaluation (`ai::features`): enemy armies within reach of my capital and cities, units over forage limits, marshals' experience and command used, armies within mutual support distance, and treasury.
+- **Battle oracle:** an army-battle DP over row contents with a retreat threshold, cached like `BattleOdds`.
+
+## Behaviour metrics
+
+- **Concentration:** distance between friendly marshals over time (dispersal while marching, concentration before battle).
+- **Attrition lost:** units lost to forage, against units lost in combat.
+- **Decisive battles:** battles that end an army; pursuit losses as a share of all losses.
+- **Home guard:** force within 2 moves of the capital, against the threats within reach.
+- **Mercenary bids:** amounts bid against the battle outcomes they bought.
+
+## Staging
+
+Each step is a flag, measured on its own before the next:
+1. **Forage limits and attrition**, with Risk units and combat. Tests supply alone; armies should spread out.
+2. **Marshals:** armies, command limits, garrisons, movement by experience.
+3. **Battles:** marching to the guns, retreat with a free round of hits, pursuit.
+4. **Unit types and the army sheet** (rows, elites), A&A combat.
+5. **Cities, capital, treasury.**
+6. **Mercenaries** (sealed bids) and **blockade**.
+
+## Open questions
+
+- Is the committed reserve rule (hits split by proportion) enough to stop cheap screens dominating, or should elites also be limited per marshal (say at most 6, the reserve row)?
+- Castles and naval invasions are remembered less clearly than the rest. If the originals worked differently, it doesn't change the fortress and landing rules above, which stand on their own.
+
+- Fixed 3 marshals, or more as the empire grows (with a cap)? Can marshals be bought back after capture?
+- Should garrisons be able to attack at all, or only defend and reinforce?
+- Should a marshal's experience carry a combat bonus too, or movement only (as in Shogun)?
+- Forage limit by income, or a separate per-territory value on the map?
+- How do cards fit: keep Risk cards, or replace them with something like objectives?
+- Is the land move limit for garrisons (1) enough to make fronts matter, or should garrisons also be limited in how many may attack per turn?

@@ -5,9 +5,12 @@
 //! algorithm can be compared and tuned.
 
 pub mod baseline;
+pub mod features;
 pub mod greedy;
+pub mod hahn;
 pub mod mcts;
 pub mod util;
+pub mod wolf;
 
 use engine::{Action, Event, GameResult, GameState, Observation, PlayerId};
 use serde::Serialize;
@@ -122,7 +125,7 @@ impl AgentSpec {
     }
 }
 
-pub const AGENT_KINDS: &[&str] = &["random", "passive", "aggressive", "greedy", "mcts"];
+pub const AGENT_KINDS: &[&str] = &["random", "passive", "aggressive", "greedy", "mcts", "hahn", "wolf"];
 
 pub fn build_agent(spec: &AgentSpec) -> Result<Box<dyn Agent>, String> {
     let params = Value::Object(spec.params.clone());
@@ -132,7 +135,9 @@ pub fn build_agent(spec: &AgentSpec) -> Result<Box<dyn Agent>, String> {
         "passive" => Box::new(baseline::PassiveAgent),
         "aggressive" => Box::new(baseline::AggressiveAgent),
         "greedy" => Box::new(greedy::GreedyAgent::new(serde_json::from_value(params).map_err(bad)?)),
-        "mcts" => Box::new(mcts::MctsAgent::new(serde_json::from_value(params).map_err(bad)?)),
+        "mcts" => Box::new(mcts::MctsAgent::try_new(serde_json::from_value(params).map_err(bad)?)?),
+        "hahn" => Box::new(hahn::HahnAgent::new(serde_json::from_value(params).map_err(bad)?)),
+        "wolf" => Box::new(wolf::WolfAgent::new(serde_json::from_value(params).map_err(bad)?)),
         other => return Err(format!("unknown agent kind '{other}', known: {AGENT_KINDS:?}")),
     })
 }

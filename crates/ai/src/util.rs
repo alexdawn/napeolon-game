@@ -1,6 +1,6 @@
 //! Small board-analysis helpers shared by the heuristic agents.
 
-use engine::cards;
+use engine::cards::{self, CardBonus};
 use engine::{Action, GameState, PlayerId, TerritoryId};
 
 /// Total armies of other players adjacent to `t`.
@@ -60,4 +60,22 @@ pub fn fmt_action(s: &GameState, a: &Action) -> String {
         Action::Fortify { from, to, count } => format!("fortify {count} {} -> {}", n(from), n(to)),
         Action::EndTurn => "end turn".into(),
     }
+}
+
+/// Armies `p`'s hand is expected to be worth: a third of a set's value per card. The set value
+/// is the next escalating value, or under fixed values the best set in hand (7 without one).
+pub fn hand_armies(s: &GameState, p: PlayerId) -> f64 {
+    let hand = &s.hands[p as usize];
+    if hand.is_empty() {
+        return 0.0;
+    }
+    let value = match s.rules.card_bonus {
+        CardBonus::Escalating => cards::escalating_value(s.trades),
+        CardBonus::Fixed => cards::valid_sets(hand)
+            .iter()
+            .filter_map(|i| cards::set_value_fixed([hand[i[0] as usize], hand[i[1] as usize], hand[i[2] as usize]]))
+            .max()
+            .unwrap_or(7),
+    };
+    hand.len() as f64 * value as f64 / 3.0
 }

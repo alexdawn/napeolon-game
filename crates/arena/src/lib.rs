@@ -1,5 +1,7 @@
 //! Running games: a single match (optionally writing a JSONL log) and parallel tournaments.
 
+pub mod features;
+
 use ai::{ActContext, Agent, AgentSpec};
 use engine::rng::{mix, streams};
 use engine::{GameResult, GameState, Map, PlayerId, RngDice, RulesConfig};

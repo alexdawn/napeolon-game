@@ -30,7 +30,8 @@
 
 use crate::baseline::AggressiveAgent;
 use crate::greedy::{GreedyAgent, GreedyConfig};
-use crate::util::{best_trade, fmt_action, is_border};
+use crate::features::LearnedEval;
+use crate::util::{best_trade, fmt_action, hand_armies, is_border};
 use crate::{ActContext, Agent, Candidate, Decision, PlanNode, Trace};
 use engine::battle::{BlitzMethod, BlitzSampler, SampledDice};
 use engine::cards::{self, CardBonus};
@@ -89,6 +90,10 @@ pub enum Eval {
     Shares,
     /// Shares plus region progress (greedy-style features), see `evaluate`.
     Regions,
+    /// Win probabilities from a conditional logit over position features
+    /// (`features::LearnedEval`), fitted to logged games by `tools/fit_eval.py`. Weights come
+    /// from `eval_file`, or the built-in fit.
+    Learned,
 }
 
 /// Which card trades the tree offers (under `coarse_actions`).
@@ -158,6 +163,12 @@ pub struct MctsConfig {
     /// Cards in hand count as this fraction of the armies they are expected to give (added to
     /// the army share). 0 (the default) ignores cards, which biases search towards trading.
     pub w_cards: f64,
+    /// Weights JSON for `eval = "learned"` (as written by `tools/fit_eval.py --out`). `None`
+    /// uses the built-in weights.
+    pub eval_file: Option<String>,
+    /// Multiplies the learned evaluation's utilities before the softmax (1 = as fitted;
+    /// lower flattens the win probabilities).
+    pub eval_scale: f64,
 }
 
 impl Default for MctsConfig {
@@ -185,6 +196,8 @@ impl Default for MctsConfig {
             eval: Eval::Shares,
             w_regions: 1.0,
             w_cards: 0.0,
+            eval_file: None,
+            eval_scale: 1.0,
         }
     }
 }
@@ -231,24 +244,6 @@ fn trade_gain(s: &GameState, idx: [u8; 3]) -> u32 {
     value + if owned { s.rules.card_territory_bonus } else { 0 }
 }
 
-/// Armies `p`'s hand is expected to be worth: a third of a set's value per card. The set value
-/// is the next escalating value, or under fixed values the best set in hand (7 without one).
-fn hand_armies(s: &GameState, p: PlayerId) -> f64 {
-    let hand = &s.hands[p as usize];
-    if hand.is_empty() {
-        return 0.0;
-    }
-    let value = match s.rules.card_bonus {
-        CardBonus::Escalating => cards::escalating_value(s.trades),
-        CardBonus::Fixed => cards::valid_sets(hand)
-            .iter()
-            .filter_map(|i| cards::set_value_fixed([hand[i[0] as usize], hand[i[1] as usize], hand[i[2] as usize]]))
-            .max()
-            .unwrap_or(7),
-    };
-    hand.len() as f64 * value as f64 / 3.0
-}
-
 /// Softmax of `scores / temperature` into `out`.
 fn softmax(scores: &[(Action, f64)], temperature: f64, out: &mut Vec<f64>) {
     let t = temperature.max(1e-6);
@@ -287,18 +282,31 @@ pub struct MctsAgent {
     greedy: GreedyAgent,
     /// Totals over the game, for analysis.
     pub game_stats: Vec<SearchStats>,
+    /// Evaluation for `eval = "learned"`.
+    learned: Option<LearnedEval>,
 }
 
 impl MctsAgent {
     pub fn new(cfg: MctsConfig) -> Self {
-        MctsAgent {
+        Self::try_new(cfg).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Like `new`, but reports a bad `eval_file` instead of panicking.
+    pub fn try_new(cfg: MctsConfig) -> Result<Self, String> {
+        let learned = match (cfg.eval, &cfg.eval_file) {
+            (Eval::Learned, Some(f)) => Some(LearnedEval::from_file(f)?.scaled(cfg.eval_scale)),
+            (Eval::Learned, None) => Some(LearnedEval::builtin().scaled(cfg.eval_scale)),
+            _ => None,
+        };
+        Ok(MctsAgent {
+            learned,
             cfg,
             rng: Rng::new(0),
             me: 0,
             nodes: Vec::new(),
             greedy: GreedyAgent::new(GreedyConfig::default()),
             game_stats: Vec::new(),
-        }
+        })
     }
 
     /// Reduced action set used inside the tree (and at the root).
@@ -429,6 +437,9 @@ impl MctsAgent {
                 return (0..np).map(|p| (p == w as usize) as u8 as f64).collect();
             }
         }
+        if let Some(l) = &self.learned {
+            return l.evaluate(s);
+        }
         let st = s.stats();
         let tot = |v: &[u32]| v.iter().sum::<u32>().max(1) as f64;
         let (tt, mut ta, ti) = (tot(&st.territories), tot(&st.armies), tot(&st.income));
@@ -446,7 +457,7 @@ impl MctsAgent {
         // Region progress: sum over regions of bonus * share^2 (rewards concentration, and
         // equals the full bonus for a completed region), as a share of all players' totals.
         let (w_reg, reg) = match self.cfg.eval {
-            Eval::Shares => (0.0, Vec::new()),
+            Eval::Shares | Eval::Learned => (0.0, Vec::new()),
             Eval::Regions => {
                 let mut reg = vec![0.0; np];
                 let mut cnt = vec![0u32; np];

@@ -7,3 +7,7 @@ __pycache__/
 # Map build pipeline: raw downloads and virtualenv
 /tools/mapbuild/cache/
 /tools/mapbuild/.venv/
+
+# Analysis virtualenv (tools/fit_eval.py)
+/tools/.venv/
+/target-dev

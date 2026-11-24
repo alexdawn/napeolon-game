@@ -1,6 +1,6 @@
 # Strategy game AI lab
 
-A Risk-like rules engine and an arena for comparing and tuning AIs. See `plan.md` for goals and direction, and `docs/log-format.md` for the format of maps and game logs.
+A Risk-like rules engine and an arena for comparing and tuning AIs. See `plan.md` for goals, direction and next steps, `docs/notes.md` for implementation notes and results, and `docs/log-format.md` for the format of maps and game logs.
 
 Needs Rust (`rustup`). The viewer needs only a browser plus `python3` to serve it.
 
@@ -18,6 +18,12 @@ cargo run --release -p arena -- tournament --map maps/twin-seas.json --map maps/
   --agent greedy --agent 'greedy:attack_threshold=0.8' --agent aggressive --agent random --players 4 --deals 100
 # Add --resume to continue an interrupted tournament (same arguments): games already finished
 # in <out>/logs are reused (each has a .done record next to its log), the rest are played.
+
+# Fit the learned evaluation (MCTS eval=learned) from logged games:
+cargo run --release -p arena -- features runs/*/logs --every 4 --out runs/features
+python3 -m venv tools/.venv && tools/.venv/bin/pip install numpy
+tools/.venv/bin/python tools/fit_eval.py runs/features --ablate --out runs/features/weights.json
+# then use it: --agent 'mcts:eval=learned' (built-in weights) or add eval_file=runs/features/weights.json
 
 # Procedural map:
 cargo run --release -p arena -- mapgen --territories 42 --regions 6 --seed 3 --out maps/gen-3-42.json

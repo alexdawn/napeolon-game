@@ -1,0 +1,224 @@
+# Implementation notes and results
+
+What has been built, measured and concluded, in date order. Goals, techniques and the roadmap stay in `plan.md`; its "Status and next steps" section is the current to-do list.
+
+## Phase 1: engine, agents, arena (2026-11-21)
+
+### Built
+
+- `crates/engine` contains:
+  - Risk rules: dealing, cards (escalating or fixed bonuses, wild cards, territory bonus, forced trades, taking a player's cards when they are eliminated), single-roll attacks and blitzes, occupying, fortifying (adjacent or along a connected path), and a turn limit with adjudication.
+  - The map format with a validator, and the procedural map generator.
+  - The battle oracle: exact roll tables, a DP over the Markov chain for P(win), expected survivors and the full outcome distribution, and `OracleDice`, which resolves a blitz in one draw.
+- `crates/ai` contains the `Agent` trait, decision traces, agent specs (`kind:key=value,...`), and the agents `random`, `passive`, `aggressive` and `greedy` (tunable, writes traces).
+- `crates/arena` is the CLI (`play`, `tournament`, `bench`, `mapgen`): JSONL logs, duplicate-format tournaments run in parallel, and `results.csv`.
+- `viewer/` is a static replay viewer: map, timeline, chart, action log, decision/plan panel.
+- `docs/log-format.md` is the contract between engine and viewer.
+
+### Design decisions
+
+- **The state has no RNG.** Randomness enters `apply` only through the `Dice` trait, so agents can't see future dice or the deck order. Search can pass its own dice (sampled, bucketed, oracle).
+- **Our own RNG** (xoshiro256**), pinned by a golden test, so logs replay identically across dependency upgrades. Dice, card draws, setup and each agent use separate streams.
+- **Actions are micro-actions.** `legal_actions` lists canonical counts (place 1 or all; occupy with the minimum, middle or maximum; fortify half or all). `apply` accepts any legal count.
+- Events go to a generic `EventSink`. `()` costs nothing in search loops and `Vec<Event>` collects them for logs.
+- **Tournaments:** each deal is played in every seat rotation with the same seed. Results come back in job order, so the output doesn't depend on the thread count (there's a test for this).
+
+### First numbers (16 threads, Twin Seas map, 4 players)
+
+| | |
+|---|---|
+| state clone | ~116 ns |
+| legal actions (mid-game) | ~32 ns |
+| P(win) lookup | ~2 ns |
+| full random game, 1 thread | ~0.4 ms (~1,260 games/s, 3.7M decisions/s) |
+| random games, 16 threads | ~12,800 games/s |
+| greedy games, 16 threads | ~5,200 games/s |
+
+**Blitz resolution experiment.** Times are per blitz in ns. All methods are verified against the exact distribution with a chi-square test.
+
+| battle | rolled dice | oracle, rebuilt each call | per-roll table | cached CDF | cached alias |
+|---|---|---|---|---|---|
+| 2v1 | 17 | 53 | 12 | 7.8 | 7.9 |
+| 3v2 | 33 | 104 | 16 | 9.2 | 7.6 |
+| 5v3 | 56 | 178 | 24 | 9.3 | 8.9 |
+| 10v8 | 139 | 538 | 68 | 11.6 | 9.3 |
+| 20v15 | 276 | 1,522 | 132 | 13.0 | 9.9 |
+| 40v30 | 550 | 4,958 | 263 | 15.8 | 8.5 |
+
+- The old oracle was slow only because it rebuilt the distribution on every call.
+- Cached, the cost is roughly constant: 2x faster than rolling for tiny battles, up to 65x for big ones.
+- The per-roll table halves the cost of rolling by using one random draw per roll instead of five dice plus sorting.
+- Warming every cell up to 60x60 takes 19 ms and is done once (cells otherwise fill lazily and thread-safely).
+- End to end, random playouts only get about 9% faster (407 µs down to 370 µs). Most battles are small, and random games are dominated by move generation and single-roll attacks.
+- The bigger gain for search is that the cached distributions are what chance-node enumeration and bucketing need.
+- Use `SampledDice` (alias) inside search, and keep `RngDice` for the real game.
+
+First tournament (1,200 games on 3 maps): `aggressive` 0.69 > `greedy` 0.66 > `greedy:attack_threshold=0.8` 0.63 >> `passive` 0.32 > `random` 0.19, where score is 1 for first place down to 0 for last. The one-step greedy heuristic doesn't yet beat simple aggression, which makes aggression a good baseline to beat. 18% of games hit the 200-round limit.
+
+### Parallelism and caching notes
+
+- Tournaments are embarrassingly parallel: one game per rayon task, and it scales close to linearly. Rust rules out data races at compile time (`Send`/`Sync`), so the shared `Arc<Map>` and rules need no locks.
+- For parallel MCTS, try **root parallelisation** first: independent trees whose statistics are merged at the end. Tree parallelisation with virtual loss is harder to get right. WASM builds would be single-threaded or need Web Workers.
+- What's worth caching:
+  - **Battle odds** (done), and whole outcome distributions (to do).
+  - A **transposition table within one search**. Turns made of many small actions create many transpositions: placing on A then B reaches the same state as B then A. Either key states by a Zobrist hash, or canonicalise action order to remove most transpositions at the source.
+  - **Reusing the subtree between decisions** in MCTS.
+  - Incremental feature updates (territory counts already are).
+- What isn't worth caching: whole states across games or turns. Army counts make exact repeats rare, so a global cache mostly costs memory. Grouping outcomes into buckets raises the hit rate within a search.
+
+### Next (as planned after phase 1)
+
+1. Python bindings (PyO3 + maturin), and TrueSkill / Plackett–Luce ratings plus SPRT in the analysis layer.
+2. Add a Zobrist hash to `GameState`. Bucketed chance nodes from `BlitzSampler`'s CDFs.
+3. An MCTS skeleton with pluggable backup policies (MaxN / Paranoid / BRS / scalarised), chance handling and rollouts. Its first job is to beat `aggressive`.
+4. More hand-made maps (UK counties and others), and Optuna tuning of `greedy` across generated maps, testing on held-out maps.
+
+## MCTS baseline (2026-11-21)
+
+`crates/ai/src/mcts.rs`: open-loop UCT with a MaxN-style reward vector (`backup=paranoid` is the alternative), coarse action filtering, `aggressive` rollouts for 4 player-turns, then a share-based evaluation.
+
+How deep the search reaches (4 players, Twin Seas map), in player-turns beyond the current one:
+
+| iterations | ms/decision | tree mean | tree deepest (typical) | rollout end |
+|---|---|---|---|---|
+| 100 | 1 | 0.36 | 1.2 | ~4 |
+| 500 | 5 | 0.44 | 1.5 | ~4 |
+| 2,000 | 23 | 0.55 | 1.9 | ~4 |
+| 10,000 | 105 | 0.74 | 2.3 | ~4 |
+
+Tournament (480 games, 3 maps): `greedy` 0.757 > `mcts:iterations=2000` 0.472 ≈ `mcts` 0.464 > `mcts:backup=paranoid` 0.433 > `aggressive` 0.377.
+
+- MCTS beats `aggressive` but not `greedy`.
+- 4x the iterations made no measurable difference, so the bottleneck is the rollout policy and evaluation, not the budget.
+- Next: greedy rollouts and a better evaluation (task brief: `docs/tasks/mcts-greedy-rollouts.md`); macro-actions so the tree reaches the next round; tree reuse within a turn.
+- Outcome bucketing (explicit chance nodes) reduces noise and makes decisions depend on how the battle went, but it adds branching, so it doesn't deepen the tree. It's low priority while the estimates are biased; revisit together with macro-actions.
+
+## MCTS with greedy rollouts / priors (2026-11-22)
+
+Task brief: `docs/tasks/mcts-greedy-rollouts.md`. New `MctsConfig` options (defaults reproduce the old agent exactly; checked against pre-change logs):
+`rollout_policy` (`aggressive` | `greedy` | `random`), `rollout_epsilon`, `selection` (`uct` | `puct`), `expansion` (`random` | `prior`, UCT only), `prior_temperature`, `c_puct`, and the stretch option `eval` (`shares` | `regions`, plus `w_regions`).
+`GreedyAgent` now has a policy API (`choose`, `score_actions`), a shared odds table, and builds notes only when tracing. Its logs are pinned by a golden hash test (`greedy_log_matches_golden`).
+Tools: `arena search-bench` (µs per iteration, depth, per-call costs), `tools/depth_stats.py`, `tools/turn_times.py`.
+
+**Cost** (idle machine, 1 thread, twin-seas, 200 positions):
+
+| config | µs/iter | ms/decision | tree depth | tree turns | horizon |
+|---|---|---|---|---|---|
+| `mcts` (aggressive rollouts) | 11.5 | 5.7 | 3.79 | 0.47 | 4.3 |
+| `rollout_policy=greedy` | 19.0 | 9.5 | 3.76 | 0.45 | 4.2 |
+| `rollout_policy=random` | 9.5 | 4.8 | 3.68 | 0.42 | 4.4 |
+| `selection=puct,rollout_policy=greedy` | 19.6 | 9.8 | 4.74 | 0.48 | 4.2 |
+| same, `rollout_turns=0` | 2.1 | 1.0 | 4.54 | 0.42 | 0.4 |
+| same, `rollout_turns=8` | 38.4 | 19.2 | 4.83 | 0.51 | 7.5 |
+
+Per call: state clone 141 ns, `legal_actions` 65 ns, aggressive act 93 ns, greedy `choose` 249 ns, `score_actions` 231 ns. Greedy rollouts cost about 1.7x aggressive. `perf` was unavailable (`perf_event_paranoid=4`).
+Wait per AI turn for a human (`puct`, greedy rollouts, `rollout_turns=8`, 500 iterations): mean 0.12 s, p90 0.2 s, max 0.7 s.
+
+**Tournaments** (4 maps: twin-seas, gen-1-42, gen-2-42, japan-provinces; 4 players; duplicate format; 40 deals unless noted). P = `mcts:selection=puct,rollout_policy=greedy`. Scores are comparable only within a run.
+
+| run | result (score ± se) |
+|---|---|
+| A | greedy 0.927±.008, `rollout_policy=greedy` 0.409±.013, `rollout_policy=greedy,rollout_epsilon=0.1` 0.350±.012, mcts 0.315±.011 |
+| B | greedy 0.777±.012, P 0.532±.015, mcts 0.430±.012, `selection=puct` 0.261±.012 |
+| C (iterations) | P@200 0.658±.016, greedy 0.632±.015, P@2000 0.438±.016, P@500 0.433±.016, mcts 0.334±.013 |
+| D (rollout_turns) | P,8 0.736±.017 > P,4 0.600±.018 > P,2 0.498±.018 > mcts 0.391±.015 ≈ greedy 0.390±.016 ≈ P,0 0.375±.017 |
+| E (rollout_turns=8; 20 deals) | P@500 0.607±.021, P@200 0.553±.020, P@1000 0.551±.021, greedy 0.289±.017 (0 wins) |
+| F (eval; 20 deals) | greedy 0.702±.018, P+`eval=regions` 0.514±.021, mcts 0.401±.018, P 0.383±.021 |
+| H1 (2 greedy vs 2 P) | **P 0.670±.010** (356 wins) vs greedy 0.330±.009 (10 wins); P wins on every map (0.61–0.73) |
+| H2 (2 greedy vs 2 mcts) | greedy 0.516±.011 vs mcts 0.484±.009 |
+| H1-fixed (`card_bonus=fixed`) | **P 0.707±.008** (542 wins) vs greedy 0.293±.009 (86 wins); 12 of 640 hit the turn limit |
+| H2-fixed (`card_bonus=fixed`) | mcts 0.595±.008 vs greedy 0.405±.012 |
+
+Search depth (traced games): tree mean 0.6–0.8 player-turns ahead (max ~1.5–2.0), mean depth 4–5 decisions, rollouts end ~4.3 turns ahead (7.5 with `rollout_turns=8`).
+
+**Conclusions.**
+- Search beats greedy head-to-head once rollouts and priors use greedy: 0.670 vs 0.330, up from about even for the old `mcts`. In 1-greedy-vs-3-MCTS fields, greedy still often comes first, because the MCTS players fight each other (a kingmaking effect). So head-to-head is the cleaner test.
+- Nearly all of the value comes from rollouts: the score rises at every step from 0 to 8 rollout turns, and with no rollout (evaluation only) it's no better than greedy. The share-based evaluation is the bottleneck. `eval=regions` already gains about 4 SE.
+- It doesn't scale with budget. At `rollout_turns=4`, more iterations hurt (200 > 500 ≈ 2000): PUCT follows the greedy priors at low budget, then trusts biased Q values. At `rollout_turns=8` the drop is gone, but 1000 iterations is no better than 500.
+- Priors only help together with greedy rollouts. PUCT with aggressive rollouts is the worst variant (the priors and the rollouts disagree). Epsilon-random rollouts hurt.
+- The search advantage holds under fixed card values (H1-fixed, H2-fixed): P scores 0.707 vs greedy, and even the old `mcts` beats greedy (0.595). Games are much more decisive (2% hit the turn limit, against about 40% with escalating cards). Greedy is relatively weaker here.
+- The rules matter. With escalating cards, a mid-game trade is worth 8–15 turns of income, and MCTS learns to turtle and cash in. MCTS never holds cards back (0 of 104 optional trades): the trade prior is about 1, the rollouts always trade, and only the best set is offered.
+- Next: a better evaluation (regions, cards in hand, the escalation counter); card-holding actions with rollouts that hold; macro-actions and tree reuse to reach the next round.
+
+## MCTS card holding (2026-11-23)
+
+**Options added** (`crates/ai/src/mcts.rs`). All default to the old behaviour, and default logs are byte-identical.
+- `trade_sets=distinct`: offer one trade per distinct set value, not only the best set.
+- `trade_prior=m`: a trade's prior is the best placement's score + m + 0.15 × (gain − best gain). Previously trades had a prior of about 1, so PUCT never explored placing instead.
+- `rollout_trade=forced|full_value`: rollouts hold cards until forced (or until a 10-set under fixed values) instead of always trading.
+- `w_cards=w`: cards in hand count as w × expected armies in the evaluation's army share.
+
+**Arena changes.** `--resume` reuses finished games (a `.done` record per game, or the game is rebuilt from its log). The scheduler now skips seat rotations that repeat an earlier seating. In 2-vs-2 fields with 4 seats, half the rotations were duplicates, so the earlier H1/H2 standard errors are too small by about √2. Their scores are unaffected.
+
+**Tournaments.** Head-to-head 2 vs 2 against P, on the same 4 maps, with fixed card values unless noted. 40 deals = 640 games, 20 deals = 320. ALL = `trade_sets=distinct,trade_prior=0,rollout_trade=forced,w_cards=0.5`. *Held* = the share of optional trade opportunities (a valid set, hand below 5) where the agent placed instead of trading. P holds 0% in every run.
+
+| variant vs P | deals | score ± se | held |
+|---|---|---|---|
+| ALL | 40 | 0.504±.014 | 42% |
+| ALL, escalating | 40 | 0.510±.015 | 38% |
+| `trade_prior=0,rollout_trade=forced` | 40 | 0.490±.015 | 35% |
+| `trade_prior=0,rollout_trade=forced`, escalating | 20 | 0.478±.021 | 18% |
+| `w_cards=0.5` | 40 | 0.503±.014 | 0% |
+| ALL with `rollout_trade=full_value` | 40 | 0.494±.015 | 47% |
+| `rollout_trade=forced` only | 20 | 0.482±.021 | 0% |
+| `trade_prior=0` only | 20 | 0.509±.021 | 45% |
+| ALL, `w_cards=0.25` | 20 | 0.477±.021 | 38% |
+| ALL, `w_cards=1` | 20 | 0.487±.021 | 52% |
+| ALL, `trade_prior=-1` | 20 | 0.472±.021 | 99% |
+| ALL, `trade_prior=1` | 20 | 0.507±.021 | 1% |
+| ALL vs greedy (not P) | 20 | **0.676±.018** | 16% |
+
+**Conclusions.**
+- When to trade doesn't matter in this engine. Behaviour ranges from never holding (`trade_prior=1`) to almost always holding (`trade_prior=-1`, which trades only when forced). Every score is within 1.4 SE of 0.5. Pooled over the fixed-value variants, the score is 0.493±0.006. Holding only delays trades: the total number of trades and the armies per trade barely change. Holding mostly turns optional trades into forced ones a turn or two later.
+- Only the prior changes root behaviour. `rollout_trade` and `w_cards` alone leave the hold rate at 0%. The value differences they create are too small for the search to overturn a strong prior within 500 iterations.
+- The options cost nothing. ALL against greedy scores 0.676, matching P's 0.707 in H1-fixed. That sits within noise, given H1's understated SE.
+- The search sees every hand and the deck order is drawn fresh in each rollout. A held set never loses value under fixed cards, and under escalating cards the timing effect is swamped by the rest of the game. A real gain would need a reason to hold, such as defending a set bonus, timing for an elimination, or hiding hand strength. Holding becomes worth revisiting only with hidden-hand determinization or rules that reward timing.
+- Keep the defaults. `trade_sets=distinct` and `trade_prior` stay available as behaviour knobs (for example, a "hoarder" personality), not as strength gains.
+
+## Learned evaluation (2026-11-24)
+
+The step from "Evaluation function" above: logistic regression of the outcome on position features, from the logged games.
+
+**Pipeline.**
+- `ai::features` computes 19 map-independent features per player: territory, army and income shares, log army share, region score, bonus owned / near / at risk, frontier ratio, interior armies, frontier territories, vulnerable territories, attack targets, max stack, fragmentation, cards, card armies, weak neighbours' cards, and turn order.
+- `arena features <logs>` rebuilds each game from its events, checks the board against every `turn_end` line, and writes one row per living player every 4 player-turns. 5,400 games replay in 3 s with no divergence.
+- `tools/fit_eval.py` fits a conditional logit, `P(p wins) = softmax over living players of w · f(p)`, with Newton's method. Each game has total weight 1. It reports held-out games (20%), leave-one-map-out, progress buckets, and drop-one and single-feature ablations.
+- MCTS `eval=learned` evaluates the same softmax, so the leaves get win probabilities, not shares. The built-in weights come from the full fit. `eval_file=weights.json` loads another fit, and `eval_scale` sharpens or flattens it. Cost: about 2.6 µs per evaluation.
+
+**Data.** The 3,160 logged MCTS games (cards runs), plus 2,240 new mixed-agent games (`runs/mixed.sh`: greedy, greedy 0.8, aggressive, passive, random and MCTS@100 on all 7 maps, both card rules): 1.66M rows.
+
+**Fit** (held-out mean log loss of the eventual winner; uniform is 1.29):
+
+| | all positions | first quarter | last quarter | top-pick accuracy |
+|---|---|---|---|---|
+| `eval=shares` (current) | 0.972 | 1.263 | 0.637 | 0.665 |
+| `eval=regions` | 0.949 | | | 0.653 |
+| learned | **0.805** | 1.216 | 0.372 | 0.676 |
+
+- It holds on every left-out map. Twin-seas gains least (1.102 → 1.039): with only the 4 MCTS maps in training it gained nothing there, so the extra maps in the mixed games mattered.
+- Largest weights (× sd): log army share 0.60, income share 0.42, cards 0.24, card armies 0.21, vulnerable −0.19, frontier territories −0.18, region score 0.17, frontier ratio 0.15, bonus owned −0.14 (it overlaps income), territory share 0.13, turn order −0.12.
+- Dropping income, turn order, card armies or cards hurts most. Region score adds nothing beyond the rest.
+- **The weights depend on who is playing.** Fitted on mixed games and tested on MCTS games, the gain over shares is only 1.110 → 1.084 (0.88 when trained on MCTS games), and the reverse is the same. The signs agree. MCTS games put more weight on army and frontier strength, mixed games more on territory and spread.
+
+**Tournaments** (2 vs 2, fixed cards, 4 maps, 40 deals = 320 games; P = `mcts:selection=puct,rollout_policy=greedy`):
+
+| run | result (score ± se, wins) |
+|---|---|
+| L0 P, `rollout_turns=0` vs greedy | 0.507±.015 (172 v 140): ties, as before |
+| L1 P, `rollout_turns=0,eval=learned` vs greedy | **0.556±.016** (218 v 88) |
+| L3 same at 2,000 iterations vs greedy | **0.581±.016** (240 v 64) |
+| L4 same with MCTS-only weights vs greedy | **0.588±.015** (212 v 81) |
+| L2 P+`eval=learned` vs P | **0.546±.017** (233 v 63) |
+| L5 P+`eval=learned,rollout_turns=2` vs P (4 turns) | 0.432±.017 (180 v 133) |
+
+**Against the success criteria.**
+- `rollout_turns=0` with the new evaluation beats greedy: yes (L1). The old evaluation only ties (L0).
+- More iterations help: probably. 500 → 2,000 gives +0.025 (about 1.1 SE) and 240 wins against 218. That's the right direction, where before it went the wrong way, but it needs a bigger run to confirm.
+- P with the new evaluation beats P: yes (L2), and it wins 3.7 times as many games.
+- Bonus, shorter rollouts at equal strength: no (L5). Two rollout turns lose to four even with the new evaluation, and save only about 22% of the time per game.
+
+**Next.**
+- Refit on MCTS-vs-MCTS games: L4 suggests the search wants its own population's weights. Then iterate: play with `eval=learned`, log, refit (fitted value iteration).
+- TD targets in place of final outcomes (less dice noise), and an L2 run with MCTS-only weights.
+- Confirm iteration scaling with 2,000 vs 500 head-to-head at the default rollout length.
+- Add escalating-card runs (all of the above used fixed cards).

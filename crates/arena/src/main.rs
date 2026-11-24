@@ -86,6 +86,18 @@ enum Cmd {
         #[arg(long, default_value_t = 4)]
         players: usize,
     },
+    /// Rebuild positions from game logs and write per-player position features (rows.csv) and
+    /// per-game metadata (games.csv), for fitting an evaluation (tools/fit_eval.py).
+    Features {
+        /// Log files, or directories searched for *.jsonl (recursively).
+        #[arg(required = true)]
+        logs: Vec<PathBuf>,
+        /// Snapshot every this many player-turns.
+        #[arg(long, default_value_t = 4)]
+        every: u32,
+        #[arg(long, default_value = "runs/features")]
+        out: PathBuf,
+    },
     /// Generate a procedural map.
     Mapgen {
         #[arg(long, default_value_t = 40)]
@@ -196,6 +208,7 @@ fn main() {
         }
         Cmd::Bench { map, agent, players, games } => bench(load_map(&map), &agent, players, games),
         Cmd::SearchBench { map, agents, positions, players } => search_bench(load_map(&map), &agents, positions, players),
+        Cmd::Features { logs, every, out } => dump_features(&logs, every, &out),
         Cmd::Mapgen { territories, regions, seed, out } => {
             let cfg = MapGenConfig { territories, regions, ..Default::default() };
             let m = mapgen::generate(&cfg, seed).expect("generator produced invalid map");
@@ -368,4 +381,64 @@ fn policy_costs(states: &[GameState]) {
         greedy.score_actions(&states[i], &legal[i], &mut scores);
         scores.len()
     });
+}
+
+fn find_logs(p: &Path, out: &mut Vec<PathBuf>) {
+    if p.is_dir() {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(p).unwrap().map(|e| e.unwrap().path()).collect();
+        entries.sort();
+        for e in entries {
+            find_logs(&e, out);
+        }
+    } else if p.extension().is_some_and(|x| x == "jsonl") {
+        out.push(p.to_path_buf());
+    }
+}
+
+fn dump_features(inputs: &[PathBuf], every: u32, out: &Path) {
+    use arena::features::{game_rows, games_header, rows_header};
+    use std::io::Write;
+    let mut files = Vec::new();
+    for p in inputs {
+        find_logs(p, &mut files);
+    }
+    let t0 = Instant::now();
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<_> = files
+        .par_iter()
+        .map(|f| {
+            let r = game_rows(f, every);
+            let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if k % 500 == 0 {
+                eprintln!("{k}/{} logs, {:.0}s", files.len(), t0.elapsed().as_secs_f64());
+            }
+            r
+        })
+        .collect();
+    std::fs::create_dir_all(out).unwrap();
+    let mut games = std::io::BufWriter::new(std::fs::File::create(out.join("games.csv")).unwrap());
+    let mut rows = std::io::BufWriter::new(std::fs::File::create(out.join("rows.csv")).unwrap());
+    writeln!(games, "{}", games_header(8)).unwrap();
+    writeln!(rows, "{}", rows_header()).unwrap();
+    let (mut ok, mut nrows) = (0usize, 0usize);
+    for (f, r) in files.iter().zip(results) {
+        match r {
+            Ok(g) => {
+                writeln!(games, "{ok},{}", g.meta).unwrap();
+                let id = ok.to_string();
+                for row in &g.rows {
+                    writeln!(rows, "{}", row.replacen("{game}", &id, 1)).unwrap();
+                }
+                nrows += g.rows.len();
+                ok += 1;
+            }
+            Err(e) => eprintln!("skipping {}: {e}", f.display()),
+        }
+    }
+    println!(
+        "{ok} of {} games, {nrows} rows in {:.1}s -> {}",
+        files.len(),
+        t0.elapsed().as_secs_f64(),
+        out.display()
+    );
 }

@@ -295,3 +295,56 @@ fn schedule_skips_identical_rotations() {
         assert_eq!(jobs[..2].iter().filter(|j| j.seats[seat] == 0).count(), 1);
     }
 }
+
+#[test]
+fn features_replay_matches_log() {
+    let map_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/twin-seas.json");
+    for (seed, rules) in [(3, RulesConfig::default()), (5, RulesConfig { card_bonus: engine::cards::CardBonus::Fixed, ..Default::default() })] {
+        let (mut a, labels) = agents(&["greedy", "aggressive", "mcts:iterations=30,eval=learned", "random"]);
+        let ms = MatchSpec { map: twin_seas(), map_file: Some(map_path.into()), rules: Arc::new(rules), seed };
+        let mut buf = Vec::new();
+        play_match(&ms, &mut a, &labels, Some(&mut buf), true).unwrap();
+        // rows_from_log checks the rebuilt board against every turn_end line.
+        let g = arena::features::rows_from_log(std::str::from_utf8(&buf).unwrap(), "test", 1).unwrap();
+        assert!(!g.rows.is_empty());
+        let ncols = arena::features::rows_header().split(',').count();
+        for r in &g.rows {
+            assert_eq!(r.split(',').count(), ncols);
+        }
+        // Exactly one winner per snapshot among living players.
+        let mut wins = std::collections::HashMap::new();
+        for r in &g.rows {
+            let c: Vec<&str> = r.split(',').collect();
+            *wins.entry(c[1].to_string()).or_insert(0) += c[ncols - 1].parse::<u32>().unwrap();
+        }
+        assert!(wins.values().all(|&w| w == 1), "{wins:?}");
+    }
+}
+
+/// Every Hahn configuration and both Wolf variants finish games legally, including the
+/// placement setup phase.
+#[test]
+fn hahn_and_wolf_variants_play_legal_games() {
+    let mut specs = Vec::new();
+    for su in ["random", "border", "bsr"] {
+        for at in ["random", "full", "high"] {
+            for re in ["random", "border"] {
+                specs.push(format!("hahn:supply={su},attack={at},reinforce={re}"));
+            }
+        }
+    }
+    specs.push("wolf".into());
+    specs.push("wolf:plans=false".into());
+    for (i, chunk) in specs.chunks(4).enumerate() {
+        let mut lineup: Vec<&str> = chunk.iter().map(|s| s.as_str()).collect();
+        while lineup.len() < 4 {
+            lineup.push("greedy");
+        }
+        for setup in [engine::rules::SetupMode::DealAndRandomPlace, engine::rules::SetupMode::DealAndPlace] {
+            let (mut a, labels) = agents(&lineup);
+            let rules = RulesConfig { setup, ..Default::default() };
+            let ms = MatchSpec { map: twin_seas(), map_file: None, rules: Arc::new(rules), seed: i as u64 };
+            play_match(&ms, &mut a, &labels, None, false).unwrap();
+        }
+    }
+}

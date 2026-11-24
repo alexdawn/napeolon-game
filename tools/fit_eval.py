@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Fit a win-probability evaluation to logged positions (output of `arena features`).
+
+Model: conditional logit over the living players of one snapshot,
+    P(p wins) = exp(w . f_p) / sum_q exp(w . f_q),
+which is exactly what MCTS's `eval=learned` computes. Features that are equal for every
+player in a snapshot cancel out, so only differences between players matter.
+
+Each game gets total weight 1, spread over its snapshots, so long games don't dominate.
+Accuracy is always measured on held-out games: a random 20% of games, and leave-one-map-out.
+
+Usage:
+    tools/.venv/bin/python tools/fit_eval.py runs/features [--out weights.json]
+        [--features a,b,c] [--drop-turn-limit] [--l2 1e-3] [--ablate]
+"""
+import argparse
+import csv
+import json
+import sys
+
+import numpy as np
+
+
+def load(d):
+    with open(f"{d}/rows.csv") as f:
+        header = f.readline().strip().split(",")
+    data = np.loadtxt(f"{d}/rows.csv", delimiter=",", skiprows=1, dtype=np.float64)
+    cols = {n: i for i, n in enumerate(header)}
+    games = {}
+    with open(f"{d}/games.csv") as f:
+        for r in csv.DictReader(f):
+            games[int(r["game"])] = r
+    return header, cols, data, games
+
+
+class Data:
+    """Rows sorted into contiguous snapshot groups."""
+
+    def __init__(self, X, won, gid, turn, weight, extra):
+        self.X, self.won, self.gid, self.turn, self.w_row = X, won, gid, turn, weight
+        self.extra = extra
+        key = gid * 100000 + turn
+        starts = np.flatnonzero(np.r_[True, key[1:] != key[:-1]])
+        self.starts = starts
+        self.group = np.repeat(np.arange(len(starts)), np.diff(np.r_[starts, len(key)]))
+        self.ng = len(starts)
+        # Snapshot weight: from its first row.
+        self.wg = weight[starts]
+        self.winner_row = np.full(self.ng, -1)
+        wr = np.flatnonzero(won > 0.5)
+        self.winner_row[self.group[wr]] = wr
+        ok = self.winner_row >= 0
+        self.has_winner = ok
+
+    def subset(self, mask_rows):
+        idx = np.flatnonzero(mask_rows)
+        return Data(self.X[idx], self.won[idx], self.gid[idx], self.turn[idx], self.w_row[idx],
+                    {k: v[idx] for k, v in self.extra.items()})
+
+
+def group_softmax(d, u):
+    m = np.maximum.reduceat(u, d.starts)
+    e = np.exp(u - m[d.group])
+    z = np.add.reduceat(e, d.starts)
+    return e / z[d.group]
+
+
+def nll(d, p):
+    """Mean weighted negative log-likelihood of the winners, and accuracy."""
+    ok = d.has_winner
+    pw = p[d.winner_row[ok]]
+    w = d.wg[ok]
+    loss = -(w * np.log(np.maximum(pw, 1e-12))).sum() / w.sum()
+    # Accuracy: winner has the highest probability in its snapshot.
+    mx = np.maximum.reduceat(p, d.starts)
+    acc = (w * (pw >= mx[ok] - 1e-12)).sum() / w.sum()
+    return loss, acc
+
+
+def fit(d, l2=1e-3, iters=50):
+    """Newton's method on the weighted conditional-logit likelihood with an L2 penalty."""
+    k = d.X.shape[1]
+    w = np.zeros(k)
+    ok = d.has_winner
+    gw = np.where(ok, d.wg, 0.0)
+    W = gw.sum()
+    rw = gw[d.group]
+    xwin = (gw[ok, None] * d.X[d.winner_row[ok]]).sum(0)
+    for _ in range(iters):
+        p = group_softmax(d, d.X @ w)
+        xbar = np.add.reduceat(d.X * p[:, None], d.starts)  # (ng, k)
+        grad = (xwin - (gw[:, None] * xbar).sum(0)) / W - l2 * w
+        H = ((d.X * (p * rw)[:, None]).T @ d.X - (xbar * gw[:, None]).T @ xbar) / W + l2 * np.eye(k)
+        step = np.linalg.solve(H, grad)
+        w += step
+        if np.abs(step).max() < 1e-8:
+            break
+    return w
+
+
+def baseline_probs(d, cols_in_X, kind):
+    """The current MCTS evaluations, normalised over living players: shares, or shares+regions."""
+    f = lambda n: d.extra[n]
+    v = (f("territory_share") + f("army_share") + f("income_share"))
+    if kind == "regions":
+        v = (v + f("region_score")) / 4
+    else:
+        v = v / 3
+    z = np.add.reduceat(v, d.starts)
+    return v / z[d.group]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("dir")
+    ap.add_argument("--features", help="comma-separated subset (default: all)")
+    ap.add_argument("--l2", type=float, default=1e-3)
+    ap.add_argument("--drop-turn-limit", action="store_true")
+    ap.add_argument("--ablate", action="store_true", help="drop-one-feature and single-feature fits")
+    ap.add_argument("--card-bonus", help="only games with this card rule (fixed | escalating)")
+    ap.add_argument("--maps", help="only games on these maps (comma-separated ids)")
+    ap.add_argument("--out", help="write weights as JSON")
+    a = ap.parse_args()
+
+    header, cols, data, games = load(a.dir)
+    all_feats = header[5:-2]
+    feats = a.features.split(",") if a.features else all_feats
+    gid = data[:, cols["game"]].astype(np.int64)
+    keep = np.ones(len(data), bool)
+    if a.drop_turn_limit:
+        tl = np.array([games[g]["reason"] == "turn_limit" for g in range(max(games) + 1)])
+        keep &= ~tl[gid]
+    if a.card_bonus:
+        cb = np.array([games[g]["card_bonus"] == a.card_bonus for g in range(max(games) + 1)])
+        keep &= cb[gid]
+    if a.maps:
+        mm = np.array([games[g]["map"] in a.maps.split(",") for g in range(max(games) + 1)])
+        keep &= mm[gid]
+    data, gid = data[keep], gid[keep]
+    turn = data[:, cols["turn"]].astype(np.int64)
+    # Game weight 1, spread over its snapshots.
+    key = gid * 100000 + turn
+    snap_start = np.r_[True, key[1:] != key[:-1]]
+    snaps_per_game = np.bincount(gid[snap_start], minlength=gid.max() + 1)
+    weight = 1.0 / snaps_per_game[gid]
+    X = data[:, [cols[n] for n in feats]]
+    maps = np.array([games[g]["map"] for g in gid])
+    turns_total = np.array([int(games[g]["turns"]) for g in range(max(games) + 1)])
+    extra = {n: data[:, cols[n]] for n in ["territory_share", "army_share", "income_share", "region_score"]}
+    extra["map"] = maps
+    extra["progress"] = turn / np.maximum(turns_total[gid], 1)
+    D = Data(X, data[:, cols["won"]], gid, turn, weight, extra)
+    n_games = len(np.unique(gid))
+    print(f"{n_games} games, {D.ng} snapshots, {len(X)} rows, {len(feats)} features")
+
+    rng = np.random.default_rng(0)
+    ug = np.unique(gid)
+    test_games = set(rng.choice(ug, size=len(ug) // 5, replace=False).tolist())
+    is_test = np.array([g in test_games for g in gid])
+    train, test = D.subset(~is_test), D.subset(is_test)
+
+    def report(name, d, p):
+        loss, acc = nll(d, p)
+        print(f"  {name:28s} loss {loss:.4f}  acc {acc:.3f}")
+        return loss
+
+    w = fit(train, a.l2)
+    print("\nHeld-out games (20%): mean log loss of the winner, accuracy of the top pick")
+    alive = np.add.reduceat(np.ones(test.X.shape[0]), test.starts)[test.group]
+    print(f"  {'uniform':28s} loss {nll(test, 1.0 / alive)[0]:.4f}")
+    report("eval=shares (current)", test, baseline_probs(test, None, "shares"))
+    report("eval=regions", test, baseline_probs(test, None, "regions"))
+    p_test = group_softmax(test, test.X @ w)
+    report("learned", test, p_test)
+
+    print("\nBy game progress (turn / game length), held-out games:")
+    for lo, hi in [(0, .25), (.25, .5), (.5, .75), (.75, 1.01)]:
+        m = (test.extra["progress"] >= lo) & (test.extra["progress"] < hi)
+        sub = test.subset(m)
+        if sub.ng == 0:
+            continue
+        ps = baseline_probs(sub, None, "shares")
+        pl = group_softmax(sub, sub.X @ w)
+        ls, as_ = nll(sub, ps)
+        ll, al = nll(sub, pl)
+        alive = np.add.reduceat(np.ones(sub.X.shape[0]), sub.starts)[sub.group]
+        lu, _ = nll(sub, 1.0 / alive)
+        print(f"  {lo:.2f}-{hi:.2f}: uniform {lu:.4f} | shares {ls:.4f} acc {as_:.3f} | learned {ll:.4f} acc {al:.3f}")
+
+    print("\nLeave-one-map-out (fit on the other maps):")
+    for m in sorted(set(maps.tolist())) if len(set(maps.tolist())) > 1 else []:
+        tr, te = D.subset(maps != m), D.subset(maps == m)
+        wm = fit(tr, a.l2)
+        ls, _ = nll(te, baseline_probs(te, None, "shares"))
+        ll, al = nll(te, group_softmax(te, te.X @ wm))
+        print(f"  {m:24s} games {len(np.unique(te.gid)):5d}  shares {ls:.4f}  learned {ll:.4f}  acc {al:.3f}")
+
+    # Final fit on everything.
+    w_all = fit(D, a.l2)
+    sd = np.sqrt(np.cov(X.T, aweights=weight).diagonal()) if X.shape[1] > 1 else X.std(0, keepdims=True)
+    print("\nWeights (all games). 'x sd' = weight times the feature's standard deviation:")
+    for n, wi, s in sorted(zip(feats, w_all, sd), key=lambda t: -abs(t[1] * t[2])):
+        print(f"  {n:22s} {wi:9.3f}   x sd {wi * s:7.3f}")
+
+    if a.ablate:
+        base, _ = nll(test, p_test)
+        print("\nDrop one feature (held-out loss increase; bigger = more useful beyond the rest):")
+        res = []
+        for i, n in enumerate(feats):
+            keep_i = [j for j in range(len(feats)) if j != i]
+            tr = Data(train.X[:, keep_i], train.won, train.gid, train.turn, train.w_row, train.extra)
+            te = Data(test.X[:, keep_i], test.won, test.gid, test.turn, test.w_row, test.extra)
+            wi = fit(tr, a.l2)
+            li, _ = nll(te, group_softmax(te, te.X @ wi))
+            res.append((li - base, n))
+        for dl, n in sorted(res, reverse=True):
+            print(f"  {n:22s} {dl:+.4f}")
+        print("\nSingle feature alone (held-out loss):")
+        res = []
+        for i, n in enumerate(feats):
+            tr = Data(train.X[:, [i]], train.won, train.gid, train.turn, train.w_row, train.extra)
+            te = Data(test.X[:, [i]], test.won, test.gid, test.turn, test.w_row, test.extra)
+            wi = fit(tr, a.l2)
+            li, _ = nll(te, group_softmax(te, te.X @ wi))
+            res.append((li, n, wi[0]))
+        for li, n, wi in sorted(res):
+            print(f"  {n:22s} {li:.4f}  (w {wi:+.2f})")
+
+    if a.out:
+        with open(a.out, "w") as f:
+            json.dump({"features": dict(zip(feats, [round(float(x), 5) for x in w_all])),
+                       "games": int(n_games), "source": a.dir}, f, indent=2)
+        print(f"\nwrote {a.out}")
+
+
+if __name__ == "__main__":
+    main()

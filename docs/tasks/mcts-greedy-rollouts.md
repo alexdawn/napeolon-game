@@ -4,7 +4,7 @@
 
 Repo: `/home/alex/projects/strategy-game`. Read first:
 - `README.md`: build and run commands. Rust lives in `~/.cargo/bin`, so run `export PATH=$HOME/.cargo/bin:$PATH`.
-- `plan.md`, sections "MCTS baseline" and "Implementation notes".
+- `docs/notes.md` (formerly in `plan.md`), sections "MCTS baseline" and "Phase 1".
 - `crates/ai/src/mcts.rs`: the current agent.
 - `crates/ai/src/greedy.rs`: the heuristic agent to reuse.
 - `crates/ai/src/baseline.rs`: `AggressiveAgent`, the current rollout policy.
