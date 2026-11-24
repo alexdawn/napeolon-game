@@ -222,3 +222,37 @@ The step from "Evaluation function" above: logistic regression of the outcome on
 - TD targets in place of final outcomes (less dice noise), and an L2 run with MCTS-only weights.
 - Confirm iteration scaling with 2,000 vs 500 head-to-head at the default rollout length.
 - Add escalating-card runs (all of the above used fixed cards).
+
+## External baselines: Hahn and Wolf (2026-11-24)
+
+**Agents.**
+- `hahn` is a port of Hahn, *Evaluating Heuristics in the Game Risk* (Maastricht BSc, 2010). All 18 supply/attack/reinforce combinations are options; the default is the paper's best, 332. Where our rules differ: it trades its best card set whenever possible (the paper has no cards), and Border Reinforce makes one fortify move (the paper allowed several).
+- `wolf` is a **reconstruction** of Wolf, *An Intelligent Artificial Player for the Game of Risk* (TU Darmstadt diploma thesis, 2005), from the thesis slides only (the thesis isn't online):
+  - the BEP simulates each candidate move and scores it with a linear evaluation; blitzes are scored by expectation over winning and losing;
+  - placement is "One-Max" (all reinforcements on one territory), as in Wolf's benchmark player;
+  - the EEP adds a target continent and the Player Elimination, Continent Conquering and Australia plans, the last generalised to the region with the fewest entrances.
+
+  The features follow Lütolf's TD(λ) thesis (Basel, 2013): territories², income, enemy neighbours, friendly neighbour pairs, largest cluster (territories and armies), border balance, armies and cards. The weights are hand-set. `wolf:plans=false` gives the BEP.
+
+**Replicating Hahn** (2-player round robin of all 18 configurations, 4 maps, fixed cards, 2,400 games):
+- His main findings reproduce. Attack: High Chance > Full Force > Random, across all supply and reinforce choices. Supply: Border and BSR beat Random.
+- Differences: Border Supply edges out BSR here (232 is best at 0.782, against 0.684 for the paper's 332), and Border Reinforce clearly helps where the paper found it marginal. Our cards and single fortify move are the likely reasons.
+
+**Head-to-head** (2 vs 2, fixed cards, twin-seas, gen-1, gen-2, japan; Hahn = 232; P = `mcts:selection=puct,rollout_policy=greedy`):
+
+| match | score ± se (wins) |
+|---|---|
+| Hahn vs greedy | 0.551 ± .009 (452 v 341) |
+| Wolf vs greedy | 0.572 ± .010 (536 v 259) |
+| Wolf vs aggressive | 0.553 ± .010 (529 v 270) |
+| Wolf vs Hahn | 0.582 ± .010 (572 v 228) |
+| Wolf vs P, `rollout_turns=0,eval=learned` | 0.557 ± .021 (91 v 69) |
+| P, `eval=learned` vs Wolf | **0.634 ± .020** (132 v 27) |
+| P, `eval=learned` vs Hahn | **0.633 ± .020** (132 v 28) |
+
+In a 6-agent field (400 games): aggressive 0.649, wolf 0.570, wolf without plans 0.544, greedy 0.515, hahn (332) 0.441, hahn with Full Force 0.242.
+
+**Conclusions.**
+- Both published designs beat our hand-written greedy. The Wolf reconstruction is our strongest heuristic agent; its plans help, though far less than the jump on Wolf's slides (1.2 → 78 rating points).
+- MCTS with the learned evaluation and rollouts beats both baselines clearly, by almost 5 to 1 in wins. That's the external reference point the earlier results lacked.
+- **Without rollouts, MCTS loses to Wolf.** A one-ply player with a hand-weighted evaluation and plans outplays 500 iterations of search on our learned evaluation alone. Wolf's features (largest cluster, friendly pairs, border balance, target continent) probably carry information ours doesn't. Next: add them to `ai::features`, refit (with Hahn and Wolf games in the data for diversity), and repeat the `rollout_turns=0` test against Wolf.

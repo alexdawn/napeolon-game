@@ -320,7 +320,8 @@ Detailed results are in `docs/notes.md`.
 - Rust engine (Risk rules, fixed and escalating cards, map format, generator, exact battle odds), arena (parallel duplicate tournaments with resume, JSONL logs), replay viewer, and 7 maps.
 - Agents: random, passive, aggressive, greedy, and MCTS (PUCT with greedy priors and rollouts, card-holding options).
 - The learned evaluation (`eval=learned`): a feature dump from logs (`arena features`) and a conditional-logit fit (`tools/fit_eval.py`). With no rollouts it beats greedy, and P with it beats P.
-- Naval ruleset engine v0 and greedy naval heuristics v0 (`naval` branch). It builds, loads and lands, ties `naval=false`, and still flip-flops.
+- Naval ruleset engine v0 and greedy naval heuristics with per-ship commitments (merged into master). It builds, loads and lands, but only ties `naval=false` on twin-seas-naval.
+- External baselines: `hahn` (port of Hahn 2010; his main findings reproduce) and `wolf` (reconstruction of Wolf 2005). Wolf beats greedy, aggressive and Hahn; P with the learned evaluation beats both baselines (0.63), but without rollouts loses to Wolf.
 - Rule drafts: `docs/rules-naval.md`, `docs/rules-napoleonic.md`.
 
 **Next, evaluation and search** (the current focus):
@@ -328,7 +329,7 @@ Detailed results are in `docs/notes.md`.
 2. **TD targets** in place of final outcomes (less dice noise), from the same logs.
 3. **Confirm iteration scaling** at the default rollout length (2,000 vs 500 head-to-head), and check escalating cards and the real-geography maps (E1, E3).
 4. **Reach the next round:** macro-actions (a whole placement or attack plan as one tree move), tree reuse within a turn, and a transposition table (Zobrist hash).
-5. **External baselines** from the literature: Hahn's heuristics, Wolf's features and plans, and the Lux SDK bots (see "Published baselines" below). These are opponents that weren't tuned in our own arena.
+5. **Wolf's features in our evaluation:** add largest cluster, friendly pairs, border balance and target-continent features to `ai::features`, refit with Hahn and Wolf games in the data, and rerun `rollout_turns=0` against Wolf, which currently wins. More external opponents later: Lux SDK bots, Yura Domination's AIs (GPL, so port the ideas only).
 6. **Tuning and ratings:** SPRT for head-to-heads, TrueSkill / Plackett–Luce, CMA-ES or Optuna on greedy and evaluation weights across generated maps, with held-out maps. Python bindings if the analysis layer grows.
 7. **Opponent dynamics:** a history-aware "retaliator" agent, then leader-gap and pairwise-threat features in the evaluation.
 
