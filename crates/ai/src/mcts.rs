@@ -341,6 +341,8 @@ impl MctsAgent {
                     count == s.armies[from as usize] - 1 && !is_border(s, from) && is_border(s, to)
                 }
                 Action::EndAttack | Action::EndTurn | Action::Occupy { .. } => true,
+                // Naval actions are kept unfiltered for now.
+                Action::Build { .. } | Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. } => true,
             };
             if keep {
                 out.push(a);

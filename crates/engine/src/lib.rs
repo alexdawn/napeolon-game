@@ -10,12 +10,14 @@ pub mod cards;
 pub mod game;
 pub mod map;
 pub mod mapgen;
+pub mod naval;
 pub mod rng;
 pub mod rules;
 
 pub use action::{Action, EndReason, Event, EventSink, PlayerId};
 pub use battle::{BattleOdds, Dice, OracleDice, RngDice};
 pub use game::{GameResult, GameState, IllegalAction, Observation, Phase, PlayerStats};
-pub use map::{Map, MapDef, TerritoryId};
+pub use map::{Map, MapDef, SeaId, TerritoryId};
+pub use naval::{NavalOdds, Ship, ShipId, ShipKind};
 pub use rng::Rng;
 pub use rules::RulesConfig;

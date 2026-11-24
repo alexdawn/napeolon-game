@@ -44,6 +44,37 @@ pub struct RulesConfig {
     pub elimination_trade_hand: usize,
     /// The game is adjudicated after this many full rounds.
     pub max_rounds: u32,
+    /// Ship rules; they only matter on maps with seas. Left out of serialised configs (and so
+    /// of log headers) when default.
+    #[serde(skip_serializing_if = "NavalRules::is_default")]
+    pub naval: NavalRules,
+}
+
+/// Naval ruleset parameters (`docs/rules-naval.md`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NavalRules {
+    /// Reinforcement points per fleet and per transport (an army costs 1).
+    pub fleet_cost: u32,
+    pub transport_cost: u32,
+    /// Armies a transport carries.
+    pub transport_capacity: u32,
+    /// Sea zones a ship may move per turn.
+    pub ship_moves: u8,
+    /// A fleet's die hits on this or higher (d6).
+    pub fleet_hit: u8,
+}
+
+impl Default for NavalRules {
+    fn default() -> Self {
+        NavalRules { fleet_cost: 3, transport_cost: 2, transport_capacity: 2, ship_moves: 2, fleet_hit: 4 }
+    }
+}
+
+impl NavalRules {
+    pub fn is_default(&self) -> bool {
+        *self == NavalRules::default()
+    }
 }
 
 impl Default for RulesConfig {
@@ -60,6 +91,7 @@ impl Default for RulesConfig {
             forced_trade_hand: 5,
             elimination_trade_hand: 6,
             max_rounds: 200,
+            naval: NavalRules::default(),
         }
     }
 }

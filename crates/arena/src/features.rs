@@ -7,7 +7,7 @@
 
 use ai::features::{self, NAMES, NUM};
 use engine::cards::Card;
-use engine::{Event, GameState, Map, RulesConfig};
+use engine::{Event, GameState, Map, RulesConfig, Ship};
 use serde::Deserialize;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -66,6 +66,10 @@ pub fn rows_header() -> String {
     h
 }
 
+fn ship_mut(s: &mut GameState, id: engine::ShipId) -> Result<&mut Ship, String> {
+    s.ships.iter_mut().find(|sh| sh.id == id).ok_or_else(|| format!("unknown ship {id}"))
+}
+
 fn take_card(hand: &mut Vec<Card>, c: &Card) -> Result<(), String> {
     let i = hand.iter().position(|h| h == c).ok_or("traded card not in hand")?;
     hand.remove(i);
@@ -105,7 +109,38 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
             s.turn = *turn;
             s.round = *round;
         }
-        Event::GameOver { .. } => {}
+        Event::GameOver { .. } | Event::NavalBattle { .. } => {}
+        // Naval ruleset: ships are rebuilt too, since cargo counts as armies in turn_end.
+        Event::ShipBuilt { player, ship, ship_kind, zone } => s.ships.push(Ship {
+            id: *ship,
+            owner: *player,
+            kind: *ship_kind,
+            zone: *zone,
+            cargo: 0,
+            moves_left: 0,
+            moved: false,
+            loaded_turn: 0,
+        }),
+        Event::Loaded { ship, from, count, .. } => {
+            s.armies[*from as usize] -= count;
+            ship_mut(s, *ship)?.cargo += count;
+        }
+        Event::ShipMoved { ship, to, .. } => ship_mut(s, *ship)?.zone = *to,
+        Event::ShipSunk { ship, .. } => s.ships.retain(|sh| sh.id != *ship),
+        Event::Unloaded { ship, to, count, .. } => {
+            ship_mut(s, *ship)?.cargo = 0;
+            s.armies[*to as usize] += count;
+        }
+        Event::Landed { player, ship, to, count, attacker_losses, defender_losses, conquered, previous_owner, .. } => {
+            ship_mut(s, *ship)?.cargo = 0;
+            s.armies[*to as usize] -= defender_losses;
+            if *conquered {
+                s.owner[*to as usize] = *player;
+                s.armies[*to as usize] = count - attacker_losses;
+                s.territory_count[*player as usize] += 1;
+                s.territory_count[*previous_owner as usize] -= 1;
+            }
+        }
     }
     Ok(())
 }
@@ -141,6 +176,7 @@ pub fn rows_from_log(text: &str, label: &str, every: u32) -> Result<GameRows, St
     }
     s.hands = vec![Vec::new(); np];
     s.trades = 0;
+    s.ships.clear();
 
     // (turn, round, alive count, per-player features) awaiting the result.
     let mut snaps: Vec<(u32, u32, usize, Vec<[f64; NUM]>)> = Vec::new();

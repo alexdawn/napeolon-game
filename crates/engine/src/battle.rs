@@ -30,6 +30,12 @@ pub trait Dice {
 
     /// Uniform integer in `0..n` (card draws).
     fn below(&mut self, n: u32) -> u32;
+
+    /// Hits scored by `fleets` dice that each hit on `hit_on` or higher (naval combat).
+    /// The default draws through `below`; `RngDice` rolls on its dice stream instead.
+    fn fleet_hits(&mut self, fleets: u32, hit_on: u8) -> u32 {
+        (0..fleets).filter(|_| self.below(6) + 1 >= hit_on as u32).count() as u32
+    }
 }
 
 /// Physical dice backed by an `Rng`. Card draws use a separate stream, so the number of
@@ -80,6 +86,10 @@ impl Dice for RngDice {
 
     fn below(&mut self, n: u32) -> u32 {
         self.cards.below(n)
+    }
+
+    fn fleet_hits(&mut self, fleets: u32, hit_on: u8) -> u32 {
+        (0..fleets).filter(|_| self.rng.die() >= hit_on).count() as u32
     }
 }
 

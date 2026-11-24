@@ -80,7 +80,9 @@ pub fn play_match(
             .enumerate()
             .map(|(i, a)| json!({"seat": i, "name": format!("{}#{i}", labels[i]), "agent": a.kind(), "config": a.config()}))
             .collect();
-        write_line(w, &json!({"type": "header", "version": 1, "ruleset": "risk", "map_id": spec.map.def.id,
+        // Land maps keep log format v1; maps with seas use v2 (naval events, see docs/log-format.md).
+        let (version, ruleset) = if spec.map.has_seas() { (2, "naval") } else { (1, "risk") };
+        write_line(w, &json!({"type": "header", "version": version, "ruleset": ruleset, "map_id": spec.map.def.id,
             "map_file": spec.map_file, "seed": spec.seed, "rules": *spec.rules, "players": players}))?;
         write_line(w, &json!({"type": "setup", "owner": state.owner, "armies": state.armies,
             "current": state.current, "phase": state.phase.name()}))?;
