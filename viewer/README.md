@@ -128,6 +128,15 @@ whole setup.
 
 ### Naval games
 
+Logs with the Napoleonic **marshal ruleset** (`rules.marshals.enabled`, [`docs/rules-napoleonic.md`](../docs/rules-napoleonic.md))
+show each territory's armies as a pill below its count, in the owner's colour: `⚔12+5` is two armies of 12 and 5
+units. The territory tooltip lists each army's units, movement, supply (with its forage train) and wins. Marches
+are drawn in the turn trail as filled arrows labelled `⚔→N`, and turn summaries count marches, army attacks,
+marshals lost and levels spent. Army positions follow the events; unit counts are resynchronised from each
+`turn_end` snapshot (mustering and battle losses have no per-army event). Demo:
+`samples/marshals-twin-seas-s3.jsonl` (greedy, wolf, hahn, aggressive; forage and marshals on; seed 3), made with
+`target/release/arena play --map maps/twin-seas.json --agent greedy --agent wolf --agent hahn --agent aggressive --seed 3 --rules '{"forage":{"enabled":true},"marshals":{"enabled":true}}' --out viewer/samples/marshals-twin-seas-s3.jsonl --trace false`.
+
 Logs of the naval ruleset (header `"version": 2, "ruleset": "naval"`, [`docs/rules-naval.md`](../docs/rules-naval.md))
 replay with their ships. Nothing changes for maps without `seas`.
 

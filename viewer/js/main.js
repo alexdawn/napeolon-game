@@ -325,6 +325,7 @@ function start(initialPos) {
   ui.empty.hidden = true;
   ui.app.hidden = false;
   mapView.setMap(map, app.namer, shapeInfo);
+  mapView.header = log.header; // marshal ruleset: rules for army trains in tooltips
   playerLegend.setPlayers(h, app.nSeats, app.namer);
   regionLegend.setMap(map);
   chart.setData(log.turnEnds, app.nSeats, app.namer);

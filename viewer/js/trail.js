@@ -1,6 +1,7 @@
 // PURE: group actions into turns, and combine one turn's actions into map "marks" (a trail).
 // No DOM access, so this can be unit tested with node.
 import { navalTrailEvent, navalMarkLabel, navalSummaryParts } from './naval.js';
+import { armyTrailEvent, armyMarkLabel, armySummaryParts } from './armies.js';
 
 /**
  * Split actions into turns. A turn is a run of actions with the same `turn` value
@@ -120,7 +121,7 @@ export function buildTrail(actions, { turnStart, from, to, current, fade = 'stro
           break;
         }
         default:
-          navalTrailEvent(e, line, get, (m) => touch(m, i, step));
+          if (!armyTrailEvent(e, line, get, (m) => touch(m, i, step))) navalTrailEvent(e, line, get, (m) => touch(m, i, step));
           break;
       }
     }
@@ -181,7 +182,7 @@ export function markLabel(m) {
     }
     case 'move':
     case 'fortify': return `→${m.total}`;
-    default: return navalMarkLabel(m) ?? '';
+    default: return armyMarkLabel(m) ?? navalMarkLabel(m) ?? '';
   }
 }
 
@@ -226,6 +227,7 @@ export function summarizeTurn(actions, start, end, namer) {
     parts.push(`${atk.join(' + ')}, ${conquests} conquest${conquests === 1 ? '' : 's'} (lost ${lost}, killed ${killed})`);
   } else if (end > start && actions[start]?.turn !== 0) parts.push('no attacks');
   parts.push(...navalSummaryParts(actions, start, end));
+  parts.push(...armySummaryParts(actions, start, end));
   if (eliminated.length) parts.push(`eliminated ${eliminated.join(', ')}`);
   if (fortifies.length) parts.push(`fortified ${fortifies.join(', ')}`);
   if (drew) parts.push('drew a card');
