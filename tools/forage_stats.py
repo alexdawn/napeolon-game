@@ -5,7 +5,8 @@ Usage: tools/forage_stats.py runs/x/logs/*.jsonl
 
 Per run: games, mean player-turns, turn-limit share, mean largest stack (averaged over every
 turn_end), mean share of armies above the forage limit (with the log's forage rules, or the
-default ones when forage is off, so runs compare on the same yardstick), armies lost to
+default ones when forage is off, so runs compare on the same yardstick; marshals' trains from
+the turn_end snapshots), armies lost to
 attrition and in combat (land battles and landings), and mean territories with more than one
 army per player (spread).
 """
@@ -57,7 +58,7 @@ for path in sys.argv[1:]:
                     acc["combat_loss"] += e["attacker_losses"] + e["defender_losses"]
                 elif k == "conquered":
                     owner[e["to"]] = e["player"]
-                elif k == "moved":
+                elif k in ("moved", "army_moved"):
                     armies[e["from"]] -= e["count"]
                     armies[e["to"]] += e["count"]
                 elif k == "attrition":
@@ -68,9 +69,15 @@ for path in sys.argv[1:]:
             winter = f["winter_every"] and l["round"] % f["winter_every"] == 0
             total = sum(armies)
             over = 0
+            # Marshals' forage trains (marshal ruleset), from the turn_end snapshot.
+            mr = h["rules"].get("marshals", {})
+            train = defaultdict(int)
+            for m in l.get("marshals", []):
+                if m["territory"] is not None:
+                    train[m["territory"]] += mr.get("train_base", 4) + mr.get("train_step", 2) * m["supply"]
             for t, a in enumerate(armies):
                 lt = max(1, math.floor(lim[t] * f["winter_factor"])) if winter else lim[t]
-                over += max(0, a - lt)
+                over += max(0, a - lt - train[t])
             acc["max_stack"] += max(armies)
             stack_sum += max(armies)
             acc["over_share"] += over / max(total, 1)

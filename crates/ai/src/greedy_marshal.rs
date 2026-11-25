@@ -80,14 +80,9 @@ impl GreedyAgent {
         }
         let (here, _) = self.march_value(s, from, attackers);
         let (there, _) = self.march_value(s, to, attackers);
-        let mut gain = there - here;
-        if s.rules.forage.enabled {
-            // Attrition at the destination (the army arrives) against relief at the origin.
-            let before = s.attrition_for(to, s.armies[to as usize]) + s.attrition_for(from, s.armies[from as usize]);
-            let after =
-                s.attrition_for(to, s.armies[to as usize] + attackers) + s.attrition_for(from, s.armies[from as usize] - attackers);
-            gain -= self.cfg.loss_cost * (after as f64 - before as f64);
-        }
+        // Attrition at the destination (the army and its train arrive) against relief at the
+        // origin: a starving army with nothing in reach still moves to fresh territory.
+        let gain = there - here - self.cfg.loss_cost * crate::marshal_util::march_attrition_delta(s, marshal, to) as f64;
         (gain > 1e-9).then_some(gain)
     }
 

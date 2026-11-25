@@ -335,6 +335,11 @@ impl GreedyAgent {
         let me = s.current;
         let here = s.armies[t as usize];
         let headroom = s.forage_limit(t).saturating_sub(here);
+        if s.marshals_on() {
+            // Garrison attacks use at most the garrison cap, so units beyond the territory's
+            // forage (trains included) would only starve in an army: muster what it can feed.
+            return headroom.clamp(1, pool).min(room.max(1));
+        }
         let need = s
             .map
             .neighbours(t)

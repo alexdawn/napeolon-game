@@ -332,7 +332,7 @@ Rules as implemented: `docs/rules-napoleonic.md`, "Marshals: implemented (step 2
 **What it shows.**
 - **Two scales of war appear when everyone uses armies.** In the greedy-only field: about 21 army-against-army battles and 204 army-against-garrison battles a game alongside 302 garrison skirmishes, games about 75% longer (137 vs 78 turns) but still decisive (1% turn limit). Marshals are lost often (55 a game), mostly by having their territory taken.
 - **Agents that ignore marshals are crippled.** Hahn, wolf and aggressive never march, so their main force sits in immobile armies (their initial armies hold all but one unit of their biggest stacks, and mustering fills armies after the 6-unit garrison) and they can only attack with 6-unit garrisons. Greedy scores 0.922 against them (escalating) and 0.672 (fixed), and games drag on (19% and 14% at the turn limit).
-- **Attrition is too high.** Greedy loses 1,893 armies a game to attrition in the mixed field (733 a game in the greedy-only field, against 365 with marshals off): mustering fills armies on its territories beyond what they can feed, and an army only moves when a target is in reach. (`tools/forage_stats.py` doesn't know marshals' trains, so its "armies over limit" share overstates the problem; the attrition counts are exact.)
+- **Attrition is too high.** Greedy loses 1,893 armies a game to attrition in the mixed field (733 a game in the greedy-only field, against 365 with marshals off): mustering fills armies on its territories beyond what they can feed, and an army only moves when a target is in reach. (The attrition counts are exact.)
 - Levels: supply slightly more often than movement (5,767 vs 4,958 in the greedy-only field), because armies are often over their limit.
 
 **What's left in step 2.**
@@ -342,4 +342,44 @@ Rules as implemented: `docs/rules-napoleonic.md`, "Marshals: implemented (step 2
 - Viewer: army markers (the snapshots are in the logs; events are handled for totals only).
 - Learned evaluation: features for armies (fielded units, marshal skills, armies in reach of capitals) and a refit on marshal games.
 - Return rule for lost marshals is the minimal one (3 turns, largest territory); capture/ransom and capitals wait for step 5.
+
+### Follow-up: every main agent uses its armies (2026-11-25)
+
+- **greedy supply management:** with marshals and forage, a placement musters only what the territory (with trains) can feed, since garrison attacks use at most 6 units and the rest would starve in an army. Army moves count the train moving with the marshal, so a starving army with nothing in reach marches to fresh territory.
+- **`marshal_util`** (our extension of the baseline agents): hahn, wolf and aggressive attack with armies by their own attack rules, march them towards their targets or out of starvation, spend levels by a simple rule, and keep placements within muster and forage room. See `docs/rules-napoleonic.md`.
+- **MCTS:** the coarse action set keeps only marches greedy finds useful and greedy's level choice.
+- `tools/forage_stats.py` now follows `army_moved` and counts marshals' trains (from the turn_end snapshots); before, its stack and over-limit columns were wrong for marshal runs. The attrition counts were always exact.
+
+Forage on (start_of_turn), twin-seas, gen-1-42 and europe-napoleonic, 30 deals (mixed field: greedy, aggressive, hahn, wolf in every game, 360 games; greedy only: 180 games). Scores are the arena's (turn-limit games by adjudication); "draw" scores turn-limit games as draws among survivors (`tools/rescore.py` on master).
+
+| run | turns | turn limit | army-army / army-garrison / skirmish per game | largest stack | over limit | attrition / combat per game | attrition by agent |
+|---|---|---|---|---|---|---|---|
+| escalating, marshals off | 72 | 3% | 0 / 0 / 413 | 37.6 | 20% | 481 / 900 | greedy 340, wolf 57, aggressive 60, hahn 25 |
+| escalating, marshals on, before | 212 | 19% | 4.8 / 58 / 298 | 30.1 | 26% | 2,643 / 1,264 | greedy 1,893, wolf 314, aggressive 257, hahn 179 |
+| escalating, marshals on, **now** | 116 | **0%** | 19.0 / 213 / 256 | 14.7 | 10% | 443 / 1,651 | greedy 137, wolf 104, aggressive 113, hahn 89 |
+| fixed, marshals off | 75 | 0% | 0 / 0 / 333 | 14.0 | 8% | 98 / 592 | greedy 29, wolf 8, aggressive 58, hahn 2 |
+| fixed, marshals on, before | 193 | 14% | 2.8 / 44 / 319 | 19.5 | 15% | 1,252 / 1,044 | greedy 725, wolf 152, aggressive 177, hahn 199 |
+| fixed, marshals on, **now** | 106 | **0%** | 13.2 / 118 / 215 | 11.2 | 4% | 80 / 823 | greedy 28, wolf 11, aggressive 25, hahn 16 |
+| greedy only, escalating, marshals off | 78 | 1% | 0 / 0 / 487 | 20.3 | 13% | 365 / 1,351 | |
+| greedy only, marshals on, before | 137 | 1% | 21 / 204 / 302 | 15.1 | 11% | 733 / 1,861 | |
+| greedy only, marshals on, **now** | 129 | 0% | 20 / 207 / 299 | 14.2 | 10% | 539 / 1,807 | greedy 251, greedy 0.7 288 |
+
+Scores (score / draw score are equal when no game hits the turn limit):
+
+| field | wolf | greedy | aggressive | hahn |
+|---|---|---|---|---|
+| escalating, marshals off | .566 / .571 | .574 / .569 | .441 / .441 | .419 / .419 |
+| escalating, marshals on, before | .398 | **.922** | .393 | .287 |
+| escalating, marshals on, now | .595 | .555 | .480 | .370 |
+| fixed, marshals off | .589 | .478 | .567 | .367 |
+| fixed, marshals on, before | .618 | .672 | .419 | .292 |
+| fixed, marshals on, now | .654 | .532 | .454 | .360 |
+
+**Conclusions.**
+- **No agent is crippled any more.** With escalating cards the score spread with marshals (.595 to .370) is close to marshals off (.574 to .419), down from greedy at .922 against everyone. With fixed cards wolf gains (.589 to .654) and aggressive loses (.567 to .454): its stack-the-biggest-border placement now has to fit muster and forage room, and armies reward wolf's target continent.
+- **Turn-limit games are gone** (0% in every marshal field, from 19% and 14%). Games are still longer than without marshals (116 vs 72 turns, escalating), with about 19 army-against-army and 213 army-against-garrison battles a game.
+- **Attrition is back near the marshals-off level** (443 vs 481 a game, escalating; 80 vs 98, fixed). Greedy's own attrition in the mixed field fell from 1,893 to 137 a game; in the greedy-only field from 733 to 539 (still above 365 without marshals).
+- Attackers win most army battles (about 90%): armies attack only at their agents' thresholds, and there is no retreat yet (step 3).
+
+**Still left in step 2:** army markers in the viewer; army features for the learned evaluation and a refit on marshal games; MCTS army priors beyond greedy's; a richer rule for lost marshals (capitals, step 5).
 

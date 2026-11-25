@@ -344,6 +344,26 @@ impl Agent for WolfAgent {
         if let Some(t) = best_trade(s, legal) {
             return Decision::new(t);
         }
-        Decision::new(self.best(s, legal))
+        // Marshal ruleset (our extension): armies attack when they're likely to win, preferring
+        // the target continent, through `marshal_util`.
+        let target = if s.marshals_on() { self.target_continent(s, s.current) } else { None };
+        let rule = move |s: &GameState, att: u32, to: TerritoryId| {
+            let p = odds().p_win(att, s.armies[to as usize]);
+            (p >= 0.5).then(|| p + if Some(s.map.region_of(to)) == target { 0.3 } else { 0.0 })
+        };
+        if let Some(l) = crate::marshal_util::level_up(s, legal, rule) {
+            return Decision::new(l);
+        }
+        if s.phase == Phase::Attack {
+            if let Some(a) = crate::marshal_util::army_action(s, legal, rule) {
+                return Decision::new(a);
+            }
+        }
+        Decision::new(match self.best(s, legal) {
+            Action::Place { territory, count } if s.phase != Phase::SetupPlace => {
+                Action::Place { territory, count: crate::marshal_util::place_count(s, territory, count) }
+            }
+            other => other,
+        })
     }
 }

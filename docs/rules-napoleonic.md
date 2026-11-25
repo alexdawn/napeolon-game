@@ -205,7 +205,11 @@ It's a real decision for the AI, with long-term consequences: which theatre the 
 - **Forage:** each marshal's train adds to the forage limit of the territory it stands on.
 - **Lost marshals (minimal version):** a marshal is lost when its attacking army is destroyed or its territory is taken. It returns after 3 of its owner's turns, with an empty army, on the owner's largest territory, keeping its skills. A player who is eliminated loses its marshals for good.
 - **Logs:** new actions `march_army`, `level_up`; events `army_moved` (changes totals), `army_battle` (after the `battle` an army took part in), `marshal_victory`, `marshal_level`, `marshal_lost`, `marshal_placed`, `reinforcements_lost`; the setup and `turn_end` lines carry a `marshals` snapshot (see `docs/log-format.md`).
-- **Agents:** greedy marches armies towards the best target they can take at its attack threshold, attacks with them, keeps garrisons on borders, and levels supply when its army's territory is over the forage limit, movement when the nearest target is out of reach. Hahn, wolf, aggressive, passive and random don't use marshals; their armies only defend (and still level if random picks it), but they play legal games.
+- **Agents:**
+  - greedy marches armies towards the best target they can take at its attack threshold, attacks with them, and levels supply when its army's territory is over the forage limit, movement when the nearest target is out of reach. Under forage it musters only what a territory (with trains) can feed, and a starving army with nothing in reach marches to fresh territory (the train moves with it).
+  - hahn, wolf and aggressive use armies through `crates/ai/src/marshal_util.rs`, our extension (their sources predate marshals): an army attacks by the agent's own rule (hahn's High Chance: more attackers than defenders, any target for Full Force and Random; aggressive's outnumbering rule, best odds first; wolf: P(win) at least 0.5, preferring its target continent), otherwise marches one step towards the nearest such target or out of starvation; levels by the same simple rule; placements clamped to the muster and forage room.
+  - MCTS keeps only the marches greedy finds useful and greedy's level choice in its coarse action set; its rollouts and priors are greedy's.
+  - passive and random don't use marshals deliberately, but play legal games.
 
 ## Mercenaries
 

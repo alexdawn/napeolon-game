@@ -494,3 +494,34 @@ fn marshal_games_replay() {
         assert!(text_all.contains(k), "{k} never appears");
     }
 }
+
+/// With marshals on, hahn, wolf and aggressive use their armies too (marshal_util), not only
+/// greedy.
+#[test]
+fn every_main_agent_marches_its_armies() {
+    let lineup = ["hahn", "wolf", "aggressive", "greedy"];
+    let mut marched = [0u32; 4];
+    for seed in 0..4u64 {
+        let rules = RulesConfig {
+            forage: engine::rules::ForageRules { enabled: seed % 2 == 0, ..Default::default() },
+            marshals: engine::rules::MarshalRules { enabled: true, ..Default::default() },
+            ..Default::default()
+        };
+        // Rotate seats so each agent plays every seat.
+        let specs: Vec<&str> = (0..4).map(|i| lineup[(i + seed as usize) % 4]).collect();
+        let (mut a, labels) = agents(&specs);
+        let ms = MatchSpec { map: twin_seas(), map_file: None, rules: Arc::new(rules), seed };
+        let mut buf = Vec::new();
+        play_match(&ms, &mut a, &labels, Some(&mut buf), false).unwrap();
+        for l in std::str::from_utf8(&buf).unwrap().lines() {
+            let v: Value = serde_json::from_str(l).unwrap();
+            if v["type"] == "action" && v["action"]["kind"] == "march_army" {
+                let seat = v["player"].as_u64().unwrap() as usize;
+                marched[(seat + seed as usize) % 4] += 1;
+            }
+        }
+    }
+    for (i, n) in marched.iter().enumerate() {
+        assert!(*n > 0, "{} never marched", lineup[i]);
+    }
+}

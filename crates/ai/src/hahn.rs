@@ -216,9 +216,30 @@ impl Agent for HahnAgent {
         if let Some(t) = best_trade(s, legal) {
             return Decision::new(t);
         }
+        // Marshal ruleset (our extension, not in the paper): armies attack by the agent's own
+        // attack rule (High Chance: more attackers than defenders; Full Force and Random: any
+        // target), through `marshal_util`.
+        let high = self.cfg.attack == Attack::High;
+        let rule = move |s: &GameState, att: u32, to: TerritoryId| {
+            let d = s.armies[to as usize];
+            (att > 0 && (!high || att > d)).then(|| att as f64 - d as f64)
+        };
+        if let Some(l) = crate::marshal_util::level_up(s, legal, rule) {
+            return Decision::new(l);
+        }
+        if s.phase == Phase::Attack {
+            if let Some(a) = crate::marshal_util::army_action(s, legal, rule) {
+                return Decision::new(a);
+            }
+        }
         let a = match s.phase {
             Phase::SetupPlace => self.supply(s, 1),
-            Phase::Reinforce | Phase::PlaceAfterTrade => self.supply(s, s.pool),
+            Phase::Reinforce | Phase::PlaceAfterTrade => match self.supply(s, s.pool) {
+                Action::Place { territory, count } => {
+                    Action::Place { territory, count: crate::marshal_util::place_count(s, territory, count) }
+                }
+                other => other,
+            },
             Phase::Attack => self.attack(s, legal),
             Phase::Occupy { from, .. } => Action::Occupy { count: s.armies[from as usize] - 1 },
             Phase::Fortify => self.reinforce(s, legal),

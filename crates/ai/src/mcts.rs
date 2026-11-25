@@ -343,8 +343,10 @@ impl MctsAgent {
                 Action::EndAttack | Action::EndTurn | Action::Occupy { .. } => true,
                 // Naval actions are kept unfiltered for now.
                 Action::Build { .. } | Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. } => true,
-                // Marshal actions are kept unfiltered for now.
-                Action::MarchArmy { .. } | Action::LevelUp { .. } => true,
+                // Marshal actions: marches greedy finds useful (attacks it would make, steps
+                // towards targets or out of starvation), and the level greedy would take.
+                Action::MarchArmy { marshal, to } => self.greedy.march_score(s, marshal, to).is_some(),
+                Action::LevelUp { .. } => self.greedy.best_level_up(s, scratch) == Some(a),
             };
             if keep {
                 out.push(a);

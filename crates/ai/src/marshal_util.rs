@@ -1,0 +1,177 @@
+//! Rough-and-ready marshal play that any agent can call with its own attack rule (Napoleonic
+//! ruleset, step 2). It is our extension of the baseline agents (hahn, wolf, aggressive): their
+//! sources predate marshals, so they plug in their own target choice here.
+//!
+//! - `army_action`: attack with an army when the agent's rule accepts the target (best score
+//!   over all armies); otherwise march an army one step closer to the nearest target its rule
+//!   accepts; otherwise, under forage limits, march a starving army to the neighbour that
+//!   relieves attrition most.
+//! - `level_up`: supply when the army's territory is over its forage limit, movement when the
+//!   nearest target is beyond this turn's reach, otherwise movement until maxed, then supply.
+//! - `place_count`: no more than the territory can muster, and under forage no more than it
+//!   can feed (at least 1, so the agent's pool still goes somewhere).
+//!
+//! Everything returns `None` / the unchanged count when marshals are off.
+
+use engine::{Action, GameState, MarshalId, Skill, TerritoryId};
+
+/// An agent's attack rule for armies: score of attacking `to` with `attackers` units, or
+/// `None` if the agent wouldn't attack it.
+pub trait TargetRule: Fn(&GameState, u32, TerritoryId) -> Option<f64> {}
+impl<F: Fn(&GameState, u32, TerritoryId) -> Option<f64>> TargetRule for F {}
+
+/// Attrition of `count` armies on a territory feeding `limit` (as the engine computes it).
+fn attrition(s: &GameState, limit: u32, count: u32) -> u32 {
+    if !s.rules.forage.enabled || count <= limit {
+        return 0;
+    }
+    (count - limit).div_ceil(s.rules.forage.divisor.max(1)).min(count.saturating_sub(1))
+}
+
+/// Attrition change if army `id` marches `movers` units from `from` to own territory `to`
+/// (its train goes with it).
+pub fn march_attrition_delta(s: &GameState, id: MarshalId, to: TerritoryId) -> i64 {
+    if !s.rules.forage.enabled {
+        return 0;
+    }
+    let m = &s.marshals[id as usize];
+    let Some(from) = m.territory else { return 0 };
+    let movers = s.march_attackers(id);
+    let train = s.train(m);
+    let (lf, lt) = (s.forage_limit(from), s.forage_limit(to));
+    let (af, at) = (s.armies[from as usize], s.armies[to as usize]);
+    let before = attrition(s, lf, af) + attrition(s, lt, at);
+    let after = attrition(s, lf.saturating_sub(train), af - movers) + attrition(s, lt + train, at + movers);
+    after as i64 - before as i64
+}
+
+/// Steps from each own territory to the nearest own territory next to an enemy territory the
+/// rule accepts for `attackers` (`u32::MAX` if none).
+fn target_distance(s: &GameState, attackers: u32, rule: &dyn TargetRule) -> Vec<u32> {
+    let me = s.current;
+    let n = s.map.num_territories();
+    let mut dist = vec![u32::MAX; n];
+    let mut queue = Vec::new();
+    if attackers > 0 {
+        for t in s.owned_by(me) {
+            let near = s.map.neighbours(t).iter().any(|&e| s.owner[e as usize] != me && rule(s, attackers, e).is_some());
+            if near {
+                dist[t as usize] = 0;
+                queue.push(t);
+            }
+        }
+    }
+    let mut i = 0;
+    while i < queue.len() {
+        let t = queue[i];
+        i += 1;
+        for &m in s.map.neighbours(t) {
+            if s.owner[m as usize] == me && dist[m as usize] == u32::MAX {
+                dist[m as usize] = dist[t as usize] + 1;
+                queue.push(m);
+            }
+        }
+    }
+    dist
+}
+
+/// The army action to play now, if any (see the module docs). Only returns legal actions.
+pub fn army_action(s: &GameState, legal: &[Action], rule: impl TargetRule) -> Option<Action> {
+    if !s.marshals_on() {
+        return None;
+    }
+    let me = s.current;
+    let mine = || s.marshals.iter().filter(|m| m.owner == me && m.moves_left > 0 && m.territory.is_some());
+    // 1. The best attack any army can make.
+    let mut best: Option<(f64, Action)> = None;
+    for m in mine() {
+        let from = m.territory.unwrap();
+        let attackers = s.march_attackers(m.id);
+        for &to in s.map.neighbours(from) {
+            if s.owner[to as usize] == me {
+                continue;
+            }
+            if let Some(score) = rule(s, attackers, to) {
+                let a = Action::MarchArmy { marshal: m.id, to };
+                if legal.contains(&a) && best.is_none_or(|b| score > b.0) {
+                    best = Some((score, a));
+                }
+            }
+        }
+    }
+    if let Some((_, a)) = best {
+        return Some(a);
+    }
+    // 2. A step towards the nearest target, or out of starvation.
+    for m in mine() {
+        let from = m.territory.unwrap();
+        let attackers = s.march_attackers(m.id);
+        let dist = target_distance(s, attackers, &rule);
+        let here = dist[from as usize];
+        let step = s
+            .map
+            .neighbours(from)
+            .iter()
+            .copied()
+            .filter(|&t| s.owner[t as usize] == me && dist[t as usize] < here)
+            .min_by_key(|&t| (dist[t as usize], march_attrition_delta(s, m.id, t), t));
+        let step = step.or_else(|| {
+            // No target in reach: relieve attrition if starving.
+            s.map
+                .neighbours(from)
+                .iter()
+                .copied()
+                .filter(|&t| s.owner[t as usize] == me && march_attrition_delta(s, m.id, t) < 0)
+                .min_by_key(|&t| (march_attrition_delta(s, m.id, t), t))
+        });
+        if let Some(to) = step {
+            let a = Action::MarchArmy { marshal: m.id, to };
+            if legal.contains(&a) {
+                return Some(a);
+            }
+        }
+    }
+    None
+}
+
+/// The level to spend now, if any (see the module docs). Only returns legal actions.
+pub fn level_up(s: &GameState, legal: &[Action], rule: impl TargetRule) -> Option<Action> {
+    if !s.marshals_on() {
+        return None;
+    }
+    let r = &s.rules.marshals;
+    let m = s.marshals.iter().find(|m| {
+        m.owner == s.current && m.pending > 0 && m.territory.is_some() && (m.movement < r.movement_max || m.supply < r.supply_max)
+    })?;
+    let t = m.territory?;
+    let (can_move, can_supply) = (m.movement < r.movement_max, m.supply < r.supply_max);
+    let starving = s.rules.forage.enabled && s.armies[t as usize] > s.forage_limit(t);
+    let far = {
+        let d = target_distance(s, s.march_attackers(m.id), &rule)[t as usize];
+        d != u32::MAX && d >= m.movement as u32
+    };
+    let skill = if starving && can_supply {
+        Skill::Supply
+    } else if (far || !can_supply) && can_move {
+        Skill::Movement
+    } else if can_supply {
+        Skill::Supply
+    } else {
+        Skill::Movement
+    };
+    let a = Action::LevelUp { marshal: m.id, skill };
+    legal.contains(&a).then_some(a)
+}
+
+/// Clamp a placement of `count` on `t` to what `t` can muster, and under forage to what it
+/// can feed (at least 1). Unchanged when marshals are off.
+pub fn place_count(s: &GameState, t: TerritoryId, count: u32) -> u32 {
+    if !s.marshals_on() || count == 0 {
+        return count;
+    }
+    let mut cap = s.muster_room(t);
+    if s.rules.forage.enabled {
+        cap = cap.min(s.forage_limit(t).saturating_sub(s.armies[t as usize]));
+    }
+    count.min(cap).max(1)
+}
