@@ -473,6 +473,22 @@ Scores (score / draw score are equal when no game hits the turn limit):
 
 **Still left in step 2:** army markers in the viewer; army features for the learned evaluation and a refit on marshal games; MCTS army priors beyond greedy's; a richer rule for lost marshals (capitals, step 5).
 
+### Step 2 finished: viewer armies, army features (2026-11-25)
+
+- **Viewer:** each territory's armies show as a pill in the owner's colour (`⚔12+5`); the tooltip lists units, movement, supply (with train) and wins; marches are filled `⚔→N` arrows in the turn trail, and turn summaries count marches, army attacks, marshals lost and levels spent. Positions follow the events and are checked against every turn_end snapshot in the node tests; unit counts resync from the snapshots. Demo: `viewer/samples/marshals-twin-seas-s3.jsonl`.
+- **Army features** in `ai::features` (all 0 without marshals, so existing fits still apply; built-in weights get 0 for them): `army_units_share`, `army_level`, `army_front`, `army_starving`, `marshals_away`. `arena features` loads each turn_end's marshal snapshot, so marshal logs give exact army features.
+- **Fit** on 1,800 marshal games (the mixed and greedy-only marshal fields of steps 2 and its follow-up, both card rules, forage on), soft targets, held-out 20% of games:
+
+| features | held-out log loss | accuracy |
+|---|---|---|
+| uniform | 1.234 | |
+| `eval=shares` | 0.913 | 0.648 |
+| learned, 25 features (no army features) | 0.810 | 0.681 |
+| learned, 30 features (with army features) | **0.804** | **0.685** |
+
+  The army features add a little (0.005). `army_level` carries most of it (weight 0.63, 0.24 × sd: veteran marshals predict winning), then `army_starving` (−0.08 × sd) and `army_units_share` (−0.09 × sd, once army share and the rest are known). Weights: `runs/features-marshals/weights-army.json` (and `weights-noarmy.json`); use with `mcts:eval=learned,eval_file=...`. The built-in weights are unchanged.
+- **Not done:** MCTS army priors beyond greedy's (its coarse set already keeps only greedy-useful marches and greedy's level choice).
+
 ## TD targets and tree reuse (2026-11-25)
 
 **Data:** `runs/pop-v2.sh` logged 560 games (7 maps, both card rules) with P+v2, P+v2 at 1,000 iterations, Wolf and greedy. They're for the next population refit; not used yet.
@@ -517,4 +533,35 @@ Design and full tables are in `docs/rules-naval.md` ("Sea-aware heuristics").
   - Every game in every matchup hits the turn limit.
   - New greedy defends well (it sinks old greedy's invasions: 1,411 armies lost at sea against 327), but nobody takes islands.
   - Sea power doesn't decide games with one-turn planners. The next step is multi-turn invasion operations.
+
+## Napoleonic step 3: battles, first version (2026-11-25)
+
+Rules as implemented: `docs/rules-napoleonic.md`, "Battles: implemented (step 3)". Army battles are fought in rounds of 3 rolls with the attacker deciding to continue or retreat after each; neighbouring armies join both sides; a retreat costs a free round plus pursuit dice for a quarter of the winner's army units; defenders withdraw by a standing rule below 20% chance of holding; destroyed armies' marshals are killed (1–2 on a d6) or captured.
+
+Mixed field (greedy, aggressive, hahn, wolf in every game), forage and marshals on (start_of_turn attrition), twin-seas, gen-1-42 and europe-napoleonic, 30 deals (360 games) per row. "Battles off" is step 2 (it reproduces the step-2 follow-up numbers exactly, so the master merge didn't change marshal games). Combat losses count battle rounds, joined armies' losses and retreat losses (not attrition).
+
+| run | turns | turn limit | army-army / army-garrison / skirmish per game | attacker wins: army-army, army-garrison | retreats per game (attacker / defender) | retreat losses (of which pursuit dice) | joined armies' share of losses | marshals lost per game (killed / captured) | largest stack |
+|---|---|---|---|---|---|---|---|---|---|
+| escalating, battles off | 116 | 0% | 19.0 / 213 / 256 | 91%, 88% | - | - | - | 49.2 | 14.7 |
+| escalating, battles on | 118 | 1% | 35.0 / 117 / 269 | **57%**, 86% | 11.8 / 9.8 | 5.5% (2.1%) | 11.4% | 38.8 (6.3 / 12.5) | 28.6 |
+| fixed, battles off | 106 | 0% | 13.2 / 118 / 215 | 92%, 86% | - | - | - | 49.7 | 11.2 |
+| fixed, battles on | 101 | 0% | 19.0 / 85 / 217 | **68%**, 86% | 2.5 / 1.6 | 1.1% (0.4%) | 3.8% | 44.5 (5.9 / 12.1) | 13.5 |
+
+Scores (score / draw score / decisive; equal where no game hits the turn limit):
+
+| field | greedy | wolf | aggressive | hahn |
+|---|---|---|---|---|
+| escalating, battles off | .555 | .595 | .480 | .370 |
+| escalating, battles on | .604 / .602 / .600 | .589 | .454 | .354 |
+| fixed, battles off | .532 | .654 | .454 | .360 |
+| fixed, battles on | .540 | .659 | .444 | .356 |
+
+**What it shows.**
+- **Army battles became real contests.** The attacker now wins 57% (escalating) and 68% (fixed) of army-against-army battles, down from about 91%, because defenders get joined by neighbouring armies and attackers retreat when the odds turn. Army-against-army battles are more frequent (35 vs 19 a game, escalating), since a battle that pulls in a neighbouring army counts as army against army.
+- **Retreats are common but cheap.** About 12 attacker and 10 defender retreats a game with escalating cards. Retreating sides lose 5.5% of all combat losses (2.1% to pursuit dice): a retreat usually saves the army. Marshals are lost less often (39 vs 49 a game), about a third of them killed.
+- **No agent is crippled, and the balance barely moves.** The score spread is close to step 2; greedy gains a little with escalating cards (.555 to .604).
+- **Games stay decisive** (1% turn limit with escalating cards, 0% fixed) at about the same length.
+- **A side effect to fix:** greedy's attrition rose with escalating cards (137 to 368 armies a game) and the largest stack doubled (14.7 to 28.6). When a battle is won every joined army moves into the conquered territory, so a victory piles several armies on one territory that can't feed them; greedy then has to march them apart. The fix is a rules or policy change: joined armies stay home (only the lead army advances), or advance only as far as forage allows.
+
+**Left in step 3:** the joined-army advance above; agents choosing whether armies join (now automatic); battle odds that account for retreat policies (the agents use fight-to-the-end odds); pursuit from cavalry once unit types exist (step 4).
 

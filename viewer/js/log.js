@@ -4,6 +4,7 @@ import {
   applyNavalEvent, cloneShips, cargoBySeat, annotateNaval, seaNameOf,
   describeNavalBody, navalExtras, navalActionObjectText, NAVAL_ACTION_KINDS,
 } from './naval.js';
+import { applyArmyEvent, cloneMarshals, marshalsFrom, syncMarshals } from './armies.js';
 
 export const SUPPORTED_VERSION = 1;
 /** Versions read without a warning (2 adds naval events; see naval.js). */
@@ -150,6 +151,7 @@ export function initialState(log) {
     cards: new Array(nSeats).fill(0), // hand sizes, tracked from card events
     gameOver: null,
     ships: new Map(), // naval: ship id -> {id, owner, kind, zone, cargo}
+    marshals: marshalsFrom(setup.marshals), // marshal ruleset: id -> army (armies.js)
   };
 }
 
@@ -161,6 +163,7 @@ export function cloneState(s) {
     cards: s.cards.slice(),
     gameOver: s.gameOver,
     ships: cloneShips(s.ships),
+    marshals: cloneMarshals(s.marshals),
   };
 }
 
@@ -170,6 +173,8 @@ export function cloneState(s) {
  */
 export function applyAction(state, action, warn = defaultWarn) {
   for (const ev of action.events) applyEvent(state, ev, warn);
+  // Marshal ruleset: exact army units at each turn end.
+  if (action._turnEnd?.marshals) syncMarshals(state, action._turnEnd.marshals);
   return state;
 }
 
@@ -210,9 +215,16 @@ export function applyEvent(state, ev, warn = defaultWarn) {
     case 'army_moved':
       if (inRange(state, ev.from)) state.armies[ev.from] -= num(ev.count);
       if (inRange(state, ev.to)) state.armies[ev.to] += num(ev.count);
+      applyArmyEvent(state, ev);
       break;
-    case 'army_battle': case 'marshal_victory': case 'marshal_level': case 'marshal_lost':
-    case 'marshal_placed': case 'reinforcements_lost':
+    case 'army_battle': case 'marshal_victory': case 'marshal_level': case 'marshal_lost': case 'marshal_placed':
+      applyArmyEvent(state, ev);
+      break;
+    case 'reinforcements_lost': case 'retreat':
+      break;
+    case 'army_losses': case 'pursuit':
+      if (inRange(state, ev.territory)) state.armies[ev.territory] -= num(ev.count);
+      if (ev.kind === 'army_losses') { const m = state.marshals?.get(ev.marshal); if (m) m.units = Math.max(0, m.units - num(ev.count)); }
       break;
     case 'attrition':
       if (inRange(state, ev.territory)) state.armies[ev.territory] -= num(ev.count);

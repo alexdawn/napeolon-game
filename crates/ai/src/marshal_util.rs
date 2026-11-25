@@ -175,3 +175,21 @@ pub fn place_count(s: &GameState, t: TerritoryId, count: u32) -> u32 {
     }
     count.min(cap).max(1)
 }
+
+/// Battle ruleset: continue or retreat in the current army battle, by the agent's rule
+/// (`retreat(attackers, defenders)` says when to go). Only in `Phase::Battle`.
+pub fn battle_action(s: &GameState, legal: &[Action], retreat: impl Fn(u32, u32) -> bool) -> Option<Action> {
+    if s.phase != engine::Phase::Battle {
+        return None;
+    }
+    let (a, d) = s.battle_strength();
+    let act = if retreat(a, d) { Action::RetreatBattle } else { Action::ContinueBattle };
+    legal.contains(&act).then_some(act)
+}
+
+/// A retreat rule by battle odds: go when P(attacker wins, fighting on to the end) is below
+/// `p` (the odds ignore later retreats).
+pub fn retreat_below(p: f64) -> impl Fn(u32, u32) -> bool {
+    move |a, d| crate::greedy::odds().p_win(a, d) < p
+}
+

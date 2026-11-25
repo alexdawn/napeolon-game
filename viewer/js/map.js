@@ -7,6 +7,8 @@ import { PanZoom, screenScale } from './panzoom.js';
 import { medianNearest } from './shapes.js';
 import { SeaLayer } from './seamap.js';
 import { hasSeas } from './naval.js';
+import { ArmyLayer } from './armylayer.js';
+import { armiesByTerritory, armyLine, trainOf } from './armies.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 function el(name, attrs = {}, parent) {
@@ -144,6 +146,9 @@ export class MapView {
       ? new SeaLayer(map, vp, { edgesBefore: gEdges, nodesBefore: gNodes, badgesBefore: this.gArrows, namesParent: this.gNames }, this.r, this.nameFont)
       : null;
 
+    // Marshal ruleset: army badges (drawn only when a state has armies).
+    this.armies = new ArmyLayer(byId, vp, this.gArrows, this.r);
+
     this.container.appendChild(svg);
     this.tip = hel('div', 'map-tip', this.container);
     this.tip.hidden = true;
@@ -182,7 +187,7 @@ export class MapView {
     const hide = () => { tip.hidden = true; this.tipId = null; };
     this.svg.addEventListener('pointermove', (e) => {
       if (e.pointerType === 'touch' || this.svg.classList.contains('panning')) { hide(); return; }
-      const target = e.target.closest?.('.shape, .terr, .sea-zone, .ship-stack');
+      const target = e.target.closest?.('.shape, .terr, .sea-zone, .ship-stack, .army-stack');
       if (!target) { hide(); return; }
       const id = target.dataset.sea !== undefined ? `sea:${target.dataset.sea}` : Number(target.dataset.id);
       if (id !== this.tipId) { this.tipId = id; this.fillTip(id); }
@@ -211,6 +216,7 @@ export class MapView {
     const sw = hel('span', 'sw', o); sw.style.background = seatColor(owner);
     o.append(owner >= 0 ? this.namer.player(owner) : 'unowned');
     hel('div', 'tip-armies', tip).textContent = `${armies} armies`;
+    for (const m of armiesByTerritory(this.state).get(id) || []) hel('div', 'tip-ship', tip).textContent = armyLine(m, trainOf(m, this.header));
   }
 
   /** Resize badges, names and labels for the zoom level, and redraw the trail to match. */
@@ -230,6 +236,7 @@ export class MapView {
       n.nameG.setAttribute('transform', `translate(${n.t.x} ${(n.t.y + this.effR + 2 / (ppu * k)).toFixed(2)}) scale(${nl.toFixed(4)})`);
     }
     this.seas?.onZoom(ns, nl, this.effR, 1 / (ppu * k));
+    this.armies?.onZoom(ns);
     for (const r of this.regionLabels) r.g.setAttribute('transform', `translate(${r.x} ${r.y}) scale(${rl.toFixed(4)})`);
     // Names would collide when territories are close on screen: show them only when there is room.
     this.svg.classList.toggle('names-hidden', Boolean(this.shapeInfo) && this.spacing * ppu * k < 58);
@@ -256,6 +263,7 @@ export class MapView {
     }
     this.lastOwner = Int32Array.from(state.owner);
     this.seas?.render(state);
+    this.armies?.render(state);
     if (this.tipId != null && !this.tip.hidden) this.fillTip(this.tipId);
   }
 
@@ -360,6 +368,7 @@ export class MapView {
       const mx = (sx + ex) / 2 - uy * d * bend, my = (sy + ey) / 2 + ux * d * bend;
       let head = 'ah-move';
       if (m.type === 'sail') head = 'ah-sea';
+      if (m.type === 'march') head = 'ah-fill';
       if (m.type === 'attack' || m.type === 'landing') head = m.outcome === 'conquered' ? 'ah-fill' : m.outcome === 'repelled' ? 'ah-bar' : 'ah-open';
       el('path', { d: `M${sx},${sy} Q${mx},${my} ${ex},${ey}`, class: 'tr-arrow-halo' }, groups.arrow);
       el('path', { d: `M${sx},${sy} Q${mx},${my} ${ex},${ey}`, class: 'tr-arrow', 'marker-end': `url(#${head})` }, groups.arrow);

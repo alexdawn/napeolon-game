@@ -19,7 +19,7 @@ pub use action::{Action, EndReason, Event, EventSink, PlayerId};
 pub use battle::{BattleOdds, Dice, OracleDice, RngDice};
 pub use game::{GameResult, GameState, IllegalAction, Observation, Phase, PlayerStats};
 pub use map::{Map, MapDef, SeaId, TerritoryId};
-pub use marshal::{Marshal, MarshalId, Skill};
+pub use marshal::{ArmyBattle, Fate, Marshal, MarshalId, Skill};
 pub use naval::{NavalOdds, Ship, ShipId, ShipKind};
 pub use rng::Rng;
 pub use rules::RulesConfig;

@@ -44,8 +44,13 @@ pub const NAMES: [&str; NUM] = [
     "sea_threat",
     "sea_control",
     "sea_projection",
+    "army_units_share",
+    "army_level",
+    "army_front",
+    "army_starving",
+    "marshals_away",
 ];
-pub const NUM: usize = 28;
+pub const NUM: usize = 33;
 
 /// P(win) at or above this counts as "can take it" for `vulnerable` and `attack_targets`.
 const TAKE_P: f64 = 0.5;
@@ -332,6 +337,73 @@ pub fn features(s: &GameState, out: &mut Vec<[f64; NUM]>) {
             f[27] = sm.projection(s, p) as f64 / n as f64;
         }
     }
+    if s.marshals_on() {
+        army_features(s, out);
+    }
+}
+
+/// Marshal ruleset features (all 0 without marshals, so fits without them still apply):
+/// - `army_units_share`: the player's army units over all players' army units.
+/// - `army_level`: mean level of the player's fielded marshals, `(movement - 1 + supply)` over
+///   the most possible.
+/// - `army_front`: share of the player's army units on territories next to an enemy army.
+/// - `army_starving`: the player's army units above their territory's forage limit (trains
+///   included), over the player's armies.
+/// - `marshals_away`: share of the player's marshals currently lost.
+fn army_features(s: &GameState, out: &mut [[f64; NUM]]) {
+    let np = s.num_players as usize;
+    let r = &s.rules.marshals;
+    let max_level = ((r.movement_max.saturating_sub(1)) as f64 + r.supply_max as f64).max(1.0);
+    let total_units: u32 = s.marshals.iter().filter(|m| m.territory.is_some()).map(|m| m.units).sum();
+    let mut units = vec![0u32; np];
+    let mut level = vec![0.0; np];
+    let mut fielded = vec![0u32; np];
+    let mut front = vec![0u32; np];
+    let mut away = vec![0u32; np];
+    let mut count = vec![0u32; np];
+    for m in &s.marshals {
+        let p = m.owner as usize;
+        count[p] += 1;
+        let Some(t) = m.territory else {
+            away[p] += 1;
+            continue;
+        };
+        units[p] += m.units;
+        fielded[p] += 1;
+        level[p] += (m.movement.saturating_sub(1) as f64 + m.supply as f64) / max_level;
+        let near_enemy_army = s.map.neighbours(t).iter().any(|&n| {
+            s.owner[n as usize] != m.owner && s.marshals.iter().any(|e| e.territory == Some(n) && e.units > 0)
+        });
+        if near_enemy_army {
+            front[p] += m.units;
+        }
+    }
+    let mut starving = vec![0u32; np];
+    if s.rules.forage.enabled {
+        for t in 0..s.map.num_territories() as u16 {
+            let au = s.army_units_at(t);
+            if au == 0 {
+                continue;
+            }
+            let over = s.armies[t as usize].saturating_sub(s.forage_limit(t)).min(au);
+            starving[s.owner[t as usize] as usize] += over;
+        }
+    }
+    let mut armies = vec![0u32; np];
+    for (t, &o) in s.owner.iter().enumerate() {
+        armies[o as usize] += s.armies[t];
+    }
+    for p in 0..np {
+        if !s.alive[p] {
+            continue;
+        }
+        let f = &mut out[p];
+        f[28] = if total_units > 0 { units[p] as f64 / total_units as f64 } else { 0.0 };
+        f[29] = if fielded[p] > 0 { level[p] / fielded[p] as f64 } else { 0.0 };
+        f[30] = if units[p] > 0 { front[p] as f64 / units[p] as f64 } else { 0.0 };
+        f[31] = starving[p] as f64 / armies[p].max(1) as f64;
+        f[32] = if count[p] > 0 { away[p] as f64 / count[p] as f64 } else { 0.0 };
+    }
 }
 
 /// Built-in weights for `LearnedEval`, in `NAMES` order: `tools/fit_eval.py` (soft targets:
@@ -367,6 +439,11 @@ const BUILTIN: [f64; NUM] = [
     0.0, // sea_threat (not fitted yet)
     0.0, // sea_control (not fitted yet)
     0.0, // sea_projection (not fitted yet)
+    0.0, // army_units_share (marshal ruleset: no built-in fit; see runs/ weights files)
+    0.0, // army_level
+    0.0, // army_front
+    0.0, // army_starving
+    0.0, // marshals_away
 ];
 
 /// `P(p wins) = softmax over living players of w · features(p)`.
@@ -430,31 +507,43 @@ mod tests {
     fn features_are_bounded_and_eval_is_a_distribution() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/twin-seas.json");
         let map = Arc::new(Map::load(std::path::Path::new(path)).unwrap());
-        let mut s = GameState::new(map, Arc::new(RulesConfig::default()), 4, 9);
-        let mut dice = RngDice::for_game(9);
-        let mut r = engine::Rng::new(1);
-        let ev = LearnedEval { w: [0.3; NUM] };
-        let mut f = Vec::new();
-        for step in 0..3000 {
-            if s.is_over() {
-                break;
-            }
-            if step % 50 == 0 {
-                features(&s, &mut f);
-                for (p, fp) in f.iter().enumerate() {
-                    for (i, &x) in fp.iter().enumerate() {
-                        assert!(x.is_finite(), "{} = {x}", NAMES[i]);
-                        if s.alive[p] && ![3, 15, 16, 17, 22].contains(&i) {
-                            assert!((0.0..=1.0 + 1e-9).contains(&x), "{} = {x}", NAMES[i]);
+        let marshal_rules = RulesConfig {
+            forage: engine::rules::ForageRules { enabled: true, ..Default::default() },
+            marshals: engine::rules::MarshalRules { enabled: true, ..Default::default() },
+            ..Default::default()
+        };
+        for rules in [RulesConfig::default(), marshal_rules] {
+            let marshals = rules.marshals.enabled;
+            let mut s = GameState::new(map.clone(), Arc::new(rules), 4, 9);
+            let mut dice = RngDice::for_game(9);
+            let mut r = engine::Rng::new(1);
+            let ev = LearnedEval { w: [0.3; NUM] };
+            let mut f = Vec::new();
+            for step in 0..3000 {
+                if s.is_over() {
+                    break;
+                }
+                if step % 50 == 0 {
+                    features(&s, &mut f);
+                    if !marshals {
+                        // Army features are 0 without marshals, so fits without them still apply.
+                        assert!(f.iter().all(|fp| fp[25..].iter().all(|&x| x == 0.0)));
+                    }
+                    for (p, fp) in f.iter().enumerate() {
+                        for (i, &x) in fp.iter().enumerate() {
+                            assert!(x.is_finite(), "{} = {x}", NAMES[i]);
+                            if s.alive[p] && ![3, 15, 16, 17, 22].contains(&i) {
+                                assert!((0.0..=1.0 + 1e-9).contains(&x), "{} = {x}", NAMES[i]);
+                            }
                         }
                     }
+                    let v = ev.evaluate(&s);
+                    assert!((v.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+                    assert!(v.iter().zip(&s.alive).all(|(x, &a)| a || *x == 0.0));
                 }
-                let v = ev.evaluate(&s);
-                assert!((v.iter().sum::<f64>() - 1.0).abs() < 1e-9);
-                assert!(v.iter().zip(&s.alive).all(|(x, &a)| a || *x == 0.0));
+                let legal = s.legal_actions();
+                s.apply(*r.choose(&legal).unwrap(), &mut dice, &mut ()).unwrap();
             }
-            let legal = s.legal_actions();
-            s.apply(*r.choose(&legal).unwrap(), &mut dice, &mut ()).unwrap();
         }
     }
 }

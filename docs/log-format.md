@@ -92,7 +92,7 @@ Each line is one decision by one player, together with all of its consequences.
 - `seq` counts decisions from 0.
 - `turn` counts player-turns from 1. Setup decisions use turn 0.
 - `round` is the number of times play has passed the first seat. Setup is round 0.
-- `phase` is the phase in which the decision was made. One of: `setup_place`, `reinforce`, `attack`, `occupy`, `forced_trade`, `place_after_trade`, `fortify`.
+- `phase` is the phase in which the decision was made. One of: `setup_place`, `reinforce`, `attack`, `occupy`, `forced_trade`, `place_after_trade`, `fortify`, `battle` (battle ruleset).
 
 #### Action kinds (`action.kind`)
 
@@ -108,6 +108,8 @@ Each line is one decision by one player, together with all of its consequences.
 | `end_turn` | | end the turn without fortifying |
 | `march_army` | `marshal`, `to` | marshal ruleset: move an army to an adjacent territory, or attack it with the whole army |
 | `level_up` | `marshal`, `skill` | marshal ruleset: spend a level on `movement` or `supply` |
+| `continue_battle` | | battle ruleset: fight another round of the current army battle (phase `battle`) |
+| `retreat_battle` | | battle ruleset: retreat from the current army battle |
 
 #### Event kinds (`events[].kind`)
 
@@ -128,8 +130,11 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `army_battle` | `attacker`, `defender` (marshal ids or null), `attacker_won` | none; follows the `battle` an army took part in |
 | `marshal_victory` | `player`, `marshal` | none (a level to spend) |
 | `marshal_level` | `player`, `marshal`, `skill` (`movement`/`supply`), `level` | none |
-| `marshal_lost` | `player`, `marshal`, `territory` | none (its units were already lost in the battle or with the territory) |
+| `marshal_lost` | `player`, `marshal`, `territory`, optional `fate` (`captured`/`killed`, battle ruleset) | none (its units were already lost in the battle or with the territory) |
 | `marshal_placed` | `player`, `marshal`, `territory`, `units` | none (a returning marshal, with an empty army; or the initial placement after a placement setup) |
+| `army_losses` | `player`, `marshal`, `territory`, `count` | `armies[territory] -= count` (battle ruleset: losses of an army that joined a battle from its own territory) |
+| `pursuit` | `player`, `territory`, `count`, `pursuit` | `armies[territory] -= count` (battle ruleset: losses of a retreating side, free round plus pursuit; `pursuit` of them from the pursuit dice) |
+| `retreat` | `player`, `territory`, `attacker`, `to` | none (battle ruleset: a side retreated from the battle at `territory`; defending armies withdraw to `to` with `army_moved`, attackers stay home) |
 | `reinforcements_lost` | `player`, `count` | none (units that could not be mustered anywhere) |
 | `attrition` | `player`, `territory`, `count` | `armies[territory] -= count` (forage ruleset). Where it appears depends on `rules.forage.attrition_timing`: `start_of_turn` (default) in the action that ended the previous turn, just before that player's `turn_started`; `end_of_turn` in the player's own `fortify`/`end_turn` action, before the card draw; `end_of_round` in the last seat's ending action, for every living player in seat order, before the next round's `turn_started` |
 
