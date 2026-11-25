@@ -473,3 +473,20 @@ Scores (score / draw score are equal when no game hits the turn limit):
 
 **Still left in step 2:** army markers in the viewer; army features for the learned evaluation and a refit on marshal games; MCTS army priors beyond greedy's; a richer rule for lost marshals (capitals, step 5).
 
+## TD targets and tree reuse (2026-11-25)
+
+**Data:** `runs/pop-v2.sh` logged 560 games (7 maps, both card rules) with P+v2, P+v2 at 1,000 iterations, Wolf and greedy. They're for the next population refit; not used yet.
+
+**TD(λ) fits** (`fit_eval.py --td-lambda`, 3 rounds of fitted value iteration on the v2 data). TD moves weight towards the current board (border balance, army share, frontier ratio) and away from slow terms (income, region score). Held-out loss against final outcomes is 0.990 for both λ = 0.8 and 0.5, against 0.971 for v2 (expected: TD doesn't fit outcomes directly). Search tests at `rollout_turns=0`, fixed cards, 4 maps, 2 vs 2:
+
+| match | score (TD side) |
+|---|---|
+| TD λ = 0.8 vs v2 (320 games) | 0.496 ± .015 |
+| TD λ = 0.5 vs v2 (320 games) | 0.493 ± .015 |
+| TD λ = 0.8 vs Wolf (160 games) | 0.513 ± .021 (v2 scored 0.520) |
+
+**No gain from TD.** With snapshots every 4 player-turns and outcome-fitted features, bootstrapping doesn't help the search; the weights were also still moving after 3 rounds.
+
+**Tree reuse** (`reuse_tree=true`, 320 games, P+v2 with vs without): **0.500 ± .015, no gain**, despite about 1.8× the visits per decision. The likely cause is open loop: a reused subtree's statistics average over dice outcomes the real game has now resolved (after a blitz, the child's subtree mixes the won and lost branches), so the carried-over visits mislead about as much as they help. Options: reuse only after deterministic moves (placements, end-attack), or decay the reused visits. It stays off by default.
+
+**Where that leaves the solver:** 4× iterations help (0.595), but reusing biased open-loop visits doesn't, and both evaluation upgrades (v2 features, TD) only pay without rollouts. The open-loop design itself may be the next limit: explicit chance nodes (bucketed blitz outcomes) would make reuse valid and let decisions depend on how battles went. Macro-actions to reach the next round are the other lever.
