@@ -57,7 +57,9 @@ What the commitments did (v6 → v9):
 - Commit the *loading* decision to the operation too: today loads are scored per sea, and the operation forms after the fact.
 - Count reversals per operation, so legitimate convergence isn't counted as churn.
 
-**Not done yet:** naval move filtering for MCTS (it sees naval actions unfiltered, through rollouts that now use greedy's naval play), the viewer, the archipelago generator, and sea zones for the real-geography maps.
+**Viewer:** naval logs replay in the viewer (`viewer/README.md`, "Naval games"): sea zones, coast links and sea lanes on the map, per-owner ship badges with cargo, ship moves and landings in the turn trail, and action-log text for every naval action and event. Demo games are in `viewer/samples/naval-*.jsonl`.
+
+**Not done yet:** naval move filtering for MCTS (it sees naval actions unfiltered, through rollouts that now use greedy's naval play), the archipelago generator, and sea zones for the real-geography maps.
 
 ---
 

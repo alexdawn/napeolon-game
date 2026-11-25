@@ -256,6 +256,28 @@ svg.trail-hovering .mark:not(.hovered) { opacity: 0.12 !important; }
 svg.trail-hovering .mark.hovered { opacity: 1 !important; }
 .mark.preview .tr-arrow, .mark.preview .tr-ring { stroke: var(--accent); }
 .mark.preview .pill-steps { fill: var(--accent); }
+/* naval maps (js/seamap.js): sea zones, coast links, sea lanes, ship badges, naval trail marks */
+.sea-lane { stroke: var(--sea); stroke-width: 3px; stroke-opacity: 0.35; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.sea-coast { stroke: var(--sea); stroke-width: 1.3px; stroke-opacity: 0.7; stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
+.sea-zone .sea-body { fill: var(--sea-bg); stroke: var(--sea); stroke-width: 1.6px; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.sea-zone.has-ships .sea-body { stroke-dasharray: none; }
+.sea-zone .sea-wave { fill: none; stroke: var(--sea); stroke-width: 1.4px; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.names text.sea-name { fill: var(--sea); font-style: italic; }
+.ship-badge-bg { stroke: var(--node-stroke); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.ship-badge-text { fill: #fff; font-weight: 700; text-anchor: middle; dominant-baseline: central; font-variant-numeric: tabular-nums;
+  paint-order: stroke; stroke: rgb(0 0 0 / 35%); stroke-width: 2px; }
+.ship-stack { cursor: default; }
+.map-tip .tip-ship { padding-left: 15px; color: var(--text-2); }
+.mark-landing .tr-arrow { stroke-width: calc(var(--px, 1px) * 3); }
+.mark-landing.outcome-repelled .tr-arrow { stroke-dasharray: calc(var(--px, 1px) * 2) calc(var(--px, 1px) * 5); }
+.state-current.mark-landing .tr-arrow { animation: march 0.8s linear infinite; stroke-dasharray: calc(var(--px, 1px) * 9) calc(var(--px, 1px) * 5); }
+.state-current.mark-landing.outcome-conquered .tr-arrow { animation: none; stroke-dasharray: none; }
+.mark-sail .tr-arrow { stroke: var(--sea); stroke-width: calc(var(--px, 1px) * 2.5); stroke-dasharray: calc(var(--px, 1px) * 8) calc(var(--px, 1px) * 4); }
+.mark-load .tr-arrow, .mark-unload .tr-arrow { stroke: var(--move); stroke-width: calc(var(--px, 1px) * 2.5); stroke-dasharray: calc(var(--px, 1px) * 2) calc(var(--px, 1px) * 4); }
+.state-current.mark-sail .tr-arrow, .state-current.mark-load .tr-arrow, .state-current.mark-unload .tr-arrow { stroke-width: calc(var(--px, 1px) * 3.5); }
+.ah-sea { fill: var(--sea); }
+.tr-ring.sea-battle { stroke: var(--warn); stroke-dasharray: none; }
+.mark-sea_battle .tr-glow { fill: var(--warn); opacity: 0.18; }
 @keyframes pulse { 50% { stroke-opacity: 0.35; } }
 @keyframes march { to { stroke-dashoffset: calc(var(--px, 1px) * -14); } }
 @media (prefers-reduced-motion: reduce) { .mark .tr-ring, .mark .tr-arrow { animation: none !important; } }

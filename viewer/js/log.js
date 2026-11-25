@@ -1,7 +1,13 @@
-// Pure parsing + state reconstruction for game logs (docs/log-format.md v1).
+// Pure parsing + state reconstruction for game logs (docs/log-format.md v1, and v2 naval games).
 // No DOM access: this module is imported by the browser viewer and by node tests.
+import {
+  applyNavalEvent, cloneShips, cargoBySeat, annotateNaval, seaNameOf,
+  describeNavalBody, navalExtras, navalActionObjectText, NAVAL_ACTION_KINDS,
+} from './naval.js';
 
 export const SUPPORTED_VERSION = 1;
+/** Versions read without a warning (2 adds naval events; see naval.js). */
+export const SUPPORTED_VERSIONS = [1, 2];
 
 /** Collects warnings, logging each distinct message once to the console. */
 function makeWarner(onWarn) {
@@ -29,6 +35,7 @@ function makeWarner(onWarn) {
 export function parseLog(text, { onWarn = (m) => console.warn('[log] ' + m) } = {}) {
   const w = makeWarner(onWarn);
   const out = { header: null, setup: null, actions: [], turnEnds: [], result: null, warnings: w.list, lineCount: 0 };
+  const shipIndex = new Map(); // naval: ships followed while parsing (annotateNaval)
   let start = 0;
   let lineNo = 0;
   const len = text.length;
@@ -55,8 +62,8 @@ export function parseLog(text, { onWarn = (m) => console.warn('[log] ' + m) } = 
       case 'header':
         if (out.header) w.warn('dupheader', `line ${lineNo}: duplicate header ignored`);
         else out.header = obj;
-        if (obj.version !== undefined && obj.version !== SUPPORTED_VERSION) {
-          w.warn('version', `log version ${obj.version} differs from supported version ${SUPPORTED_VERSION}; trying anyway`);
+        if (obj.version !== undefined && !SUPPORTED_VERSIONS.includes(obj.version)) {
+          w.warn('version', `log version ${obj.version} differs from supported versions ${SUPPORTED_VERSIONS.join(', ')}; trying anyway`);
         }
         break;
       case 'setup':
@@ -67,6 +74,7 @@ export function parseLog(text, { onWarn = (m) => console.warn('[log] ' + m) } = 
         if (!Array.isArray(obj.events)) obj.events = [];
         if (!obj.action || typeof obj.action !== 'object') obj.action = { kind: 'unknown' };
         obj._turnEnd = null;
+        annotateNaval(obj, shipIndex);
         out.actions.push(obj);
         break;
       case 'turn_end':
@@ -109,6 +117,7 @@ export function initialState(log) {
     alive: new Array(nSeats).fill(true),
     cards: new Array(nSeats).fill(0), // hand sizes, tracked from card events
     gameOver: null,
+    ships: new Map(), // naval: ship id -> {id, owner, kind, zone, cargo}
   };
 }
 
@@ -119,6 +128,7 @@ export function cloneState(s) {
     alive: s.alive.slice(),
     cards: s.cards.slice(),
     gameOver: s.gameOver,
+    ships: cloneShips(s.ships),
   };
 }
 
@@ -187,6 +197,7 @@ export function applyEvent(state, ev, warn = defaultWarn) {
     case 'turn_started':
       break;
     default:
+      if (applyNavalEvent(state, ev, warn)) break;
       warn('event:' + ev.kind, `unknown event kind "${ev.kind}" ignored`);
   }
 }
@@ -248,6 +259,8 @@ export function totals(state, nSeats) {
     const o = state.owner[t];
     if (o >= 0 && o < nSeats) { territories[o]++; armies[o] += state.armies[t]; }
   }
+  // Armies aboard ships count, as in turn_end.
+  cargoBySeat(state, nSeats).forEach((c, s) => { armies[s] += c; });
   return { territories, armies };
 }
 
@@ -264,7 +277,8 @@ export function makeNamer(map, header) {
     const pl = header && Array.isArray(header.players) ? header.players.find((x) => x.seat === p) ?? header.players[p] : null;
     return pl && pl.name ? pl.name : `Seat ${p}`;
   };
-  return { terr, player };
+  const sea = (z) => seaNameOf(map, z);
+  return { terr, player, sea };
 }
 
 const VERBS = {
@@ -285,7 +299,7 @@ export function describeActionObject(a, namer) {
     case 'occupy': return `occupy with ${a.count ?? '?'}`;
     case 'fortify': return `fortify ${a.count ?? '?'} from ${terr(a.from)} to ${terr(a.to)}`;
     case 'end_turn': return 'end turn';
-    default: return String(a.kind ?? '?');
+    default: return navalActionObjectText(a, namer) ?? String(a.kind ?? '?');
   }
 }
 
@@ -315,9 +329,11 @@ export function describeAction(line, namer) {
       break;
     }
     case 'fortify': body = `${who} fortifies ${terr(a.to)} with ${a.count ?? '?'} from ${terr(a.from)}`; break;
-    default: body = `${who} ${VERBS[a.kind] ?? String(a.kind ?? 'does something')}`;
+    default: body = describeNavalBody(line, namer) ?? `${who} ${VERBS[a.kind] ?? String(a.kind ?? 'does something')}`;
   }
-  const extras = [];
+  const naval = navalExtras(line, namer);
+  const isNaval = NAVAL_ACTION_KINDS.has(a.kind);
+  const extras = isNaval ? naval : [];
   for (const e of evs) {
     switch (e.kind) {
       case 'battle': extras.push(`lost ${e.attacker_losses ?? 0}, killed ${e.defender_losses ?? 0}`); break;
@@ -330,6 +346,7 @@ export function describeAction(line, namer) {
       default: break;
     }
   }
+  if (!isNaval) extras.push(...naval);
   return `${prefix} · ${body}${extras.length ? ' — ' + extras.join(', ') : ''}`;
 }
 
@@ -341,6 +358,7 @@ export function actionCategory(line) {
   if (k === 'occupy') return 'occupy';
   if (k === 'fortify') return 'fortify';
   if (k === 'trade_cards') return 'cards';
+  if (NAVAL_ACTION_KINDS.has(k)) return 'naval';
   return 'other'; // end_attack, end_turn, unknown
 }
 
@@ -348,12 +366,13 @@ export function actionCategory(line) {
 export function involvedTerritories(line) {
   const a = line.action || {};
   const out = { from: null, to: null, placed: [], conquered: [] };
-  if (Number.isInteger(a.from)) out.from = a.from;
-  if (Number.isInteger(a.to)) out.to = a.to;
+  // Naval: move_ship's `to` and build's `zone` are seas, not territories.
+  if (Number.isInteger(a.from) && a.kind !== 'move_ship') out.from = a.from;
+  if (Number.isInteger(a.to) && a.kind !== 'move_ship') out.to = a.to;
   if (a.kind === 'place' && Number.isInteger(a.territory)) out.placed.push(a.territory);
   for (const e of line.events || []) {
     if (e.kind === 'placed' && Number.isInteger(e.territory) && !out.placed.includes(e.territory)) out.placed.push(e.territory);
-    if (e.kind === 'conquered' && Number.isInteger(e.to)) out.conquered.push(e.to);
+    if ((e.kind === 'conquered' || (e.kind === 'landed' && e.conquered)) && Number.isInteger(e.to)) out.conquered.push(e.to);
     if (e.kind === 'moved' && out.from === null) { out.from = e.from; out.to = e.to; }
   }
   return out;
@@ -363,5 +382,6 @@ export function involvedTerritories(line) {
 export function indexMap(map) {
   map._byId = new Map((map.territories || []).map((t) => [t.id, t]));
   map._regionById = new Map((map.regions || []).map((r) => [r.id, r]));
+  map._seaById = new Map((map.seas || []).map((z) => [z.id, z]));
   return map;
 }
