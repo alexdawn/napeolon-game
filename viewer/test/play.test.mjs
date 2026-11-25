@@ -1,0 +1,196 @@
+// Play page logic: controller state machine, hot-seat cover rule, battle odds, presets.
+// With PLAY_URL set (a running `cargo run -p play`), also plays full hot-seat games against the
+// server through the controller and checks no action is ever rejected.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { Controller, promptMode, needsCover, turnKey } from '../js/play/controller.js';
+import { rollDistribution, BattleOdds } from '../js/play/odds.js';
+import { PRESETS, presetSpec, matchPreset, usesTime } from '../js/play/presets.js';
+import { randomAction, rng } from './play-driver.mjs';
+
+const prompts = JSON.parse(readFileSync(new URL('./fixtures/prompts.json', import.meta.url), 'utf8'));
+
+const attackPrompt = {
+  seat: 0, phase: 'attack', turn: 3, round: 1, pool: 0, hand: [], can_end: 'end_attack',
+  attack: [{ from: 1, to: [2, 5], max_dice: 3 }, { from: 4, to: [5], max_dice: 1 }],
+};
+
+test('attack: select source, pick target, build actions within range', () => {
+  const c = new Controller();
+  c.setPrompt(attackPrompt);
+  assert.equal(c.mode, 'attack');
+  assert.deepEqual(c.highlight(), { selectable: [1, 4], selected: null, targets: [] });
+  assert.equal(c.click(2).kind, 'ignored'); // not a source
+  assert.equal(c.click(1).kind, 'select');
+  assert.deepEqual(c.highlight().targets, [2, 5]);
+  assert.equal(c.panel(), null);
+  assert.equal(c.click(5).kind, 'target');
+  assert.deepEqual(c.panel(), { kind: 'attack', from: 1, to: 5, maxDice: 3 });
+  assert.deepEqual(c.attackAction(9), { kind: 'attack', from: 1, to: 5, dice: 3 });
+  assert.deepEqual(c.attackAction(0), { kind: 'attack', from: 1, to: 5, dice: 1 });
+  assert.deepEqual(c.blitzAction(), { kind: 'blitz', from: 1, to: 5 });
+  // Switching source drops the target; clicking the source again deselects.
+  assert.equal(c.click(4).kind, 'select');
+  assert.equal(c.panel(), null);
+  assert.equal(c.click(4).kind, 'deselect');
+  assert.equal(c.sel, null);
+  assert.deepEqual(c.endAction(), { kind: 'end_attack' });
+  assert.equal(c.fortifyAction(1), null);
+  assert.equal(c.validate({ kind: 'end_turn' }), 'cannot end the phase now');
+  assert.equal(c.validate({ kind: 'attack', from: 4, to: 5, dice: 2 }), 'roll 1 to 1 dice');
+});
+
+test('keep selection across prompts while still valid', () => {
+  const c = new Controller();
+  c.setPrompt(attackPrompt);
+  c.click(1); c.click(2);
+  c.setPrompt({ ...attackPrompt, attack: [{ from: 1, to: [2, 5], max_dice: 2 }] }, { keep: true });
+  assert.deepEqual(c.panel(), { kind: 'attack', from: 1, to: 2, maxDice: 2 });
+  // Target conquered: it is no longer in the list.
+  c.setPrompt({ ...attackPrompt, attack: [{ from: 1, to: [5], max_dice: 2 }] }, { keep: true });
+  assert.equal(c.sel, 1);
+  assert.equal(c.target, null);
+  // Source can no longer attack.
+  c.setPrompt({ ...attackPrompt, attack: [{ from: 4, to: [5], max_dice: 1 }] }, { keep: true });
+  assert.equal(c.sel, null);
+  c.click(4); c.click(5);
+  c.setPrompt(attackPrompt);
+  assert.equal(c.sel, null, 'no keep: reset');
+});
+
+test('reinforce: click selects with default = all, shift-click places 1', () => {
+  const p = { seat: 1, phase: 'reinforce', turn: 2, round: 1, pool: 7, hand: [], place: { territories: [3, 8], max: 7 },
+    trade: { sets: [], forced: false } };
+  const c = new Controller();
+  c.setPrompt(p);
+  assert.equal(c.mode, 'place');
+  assert.deepEqual(c.click(8, { shift: true }), { kind: 'action', action: { kind: 'place', territory: 8, count: 1 } });
+  assert.equal(c.click(9).kind, 'ignored');
+  assert.equal(c.click(3).kind, 'select');
+  assert.deepEqual(c.panel(), { kind: 'place', territory: 3, min: 1, max: 7, value: 7 });
+  assert.deepEqual(c.placeAction(50), { kind: 'place', territory: 3, count: 7 });
+  assert.deepEqual(c.placeAction(2), { kind: 'place', territory: 3, count: 2 });
+  assert.equal(c.cancel(), true);
+  assert.equal(c.cancel(), false);
+  assert.equal(c.placeAction(2), null);
+});
+
+test('setup: a click places one', () => {
+  const p = { seat: 0, phase: 'setup_place', turn: 0, round: 0, pool: 12, hand: [], place: { territories: [0, 2], max: 12 } };
+  const c = new Controller();
+  c.setPrompt(p);
+  assert.equal(c.mode, 'setup');
+  assert.deepEqual(c.click(2).action, { kind: 'place', territory: 2, count: 1 });
+  assert.equal(c.click(2, { shift: true }).kind, 'select');
+  assert.equal(c.panel().value, 1);
+});
+
+test('forced trade: no map interaction, only offered sets trade', () => {
+  const p = { seat: 0, phase: 'reinforce', turn: 9, round: 3, pool: 5, can_end: null,
+    hand: [{ kind: 'infantry', territory: 1, owned: true }, { kind: 'infantry', territory: 2, owned: false },
+      { kind: 'cavalry', territory: 3, owned: false }, { kind: 'infantry', territory: 4, owned: false }, { kind: 'artillery', territory: 5, owned: true }],
+    trade: { forced: true, sets: [{ cards: [0, 1, 3], armies: 4, bonus_territory: 1, bonus: 2 }, { cards: [0, 2, 4], armies: 4, bonus_territory: 5, bonus: 2 }] } };
+  const c = new Controller();
+  c.setPrompt(p);
+  assert.equal(c.mode, 'trade');
+  assert.equal(c.click(1).kind, 'ignored');
+  assert.deepEqual(c.tradeAction([3, 0, 1]), { kind: 'trade_cards', cards: [0, 1, 3] });
+  assert.equal(c.tradeAction([0, 1, 2]), null);
+  assert.equal(c.validate({ kind: 'place', territory: 1, count: 1 }), 'placing is not possible now');
+});
+
+test('occupy and fortify panels', () => {
+  const c = new Controller();
+  c.setPrompt({ seat: 0, phase: 'occupy', turn: 3, round: 1, pool: 0, hand: [], can_end: null, occupy: { from: 1, to: 2, min: 3, max: 9 } });
+  assert.deepEqual(c.panel(), { kind: 'occupy', from: 1, to: 2, min: 3, max: 9, value: 9 });
+  assert.deepEqual(c.occupyAction(1), { kind: 'occupy', count: 3 });
+  assert.deepEqual(c.occupyAction(5.4), { kind: 'occupy', count: 5 });
+  c.setPrompt({ seat: 0, phase: 'fortify', turn: 3, round: 1, pool: 0, hand: [], can_end: 'end_turn', fortify: [{ from: 1, to: [2, 6], max: 4 }] });
+  c.click(1); c.click(6);
+  assert.deepEqual(c.panel(), { kind: 'fortify', from: 1, to: 6, min: 1, max: 4, value: 4 });
+  assert.deepEqual(c.fortifyAction(10), { kind: 'fortify', from: 1, to: 6, count: 4 });
+  assert.deepEqual(c.endAction(), { kind: 'end_turn' });
+});
+
+test('recorded prompts: every action built through the controller is valid', () => {
+  assert.ok(prompts.length > 20);
+  const modes = new Set(prompts.map(promptMode));
+  for (const m of ['setup', 'place', 'attack', 'occupy', 'fortify']) assert.ok(modes.has(m), m);
+  const rand = rng(3);
+  for (const p of prompts) {
+    for (let i = 0; i < 40; i++) {
+      const { action, ctl } = randomAction(p, rand);
+      assert.ok(action, `no action for ${p.phase}`);
+      assert.equal(ctl.validate(action), null, `${JSON.stringify(action)} in ${p.phase}`);
+    }
+  }
+});
+
+test('hot-seat cover rule', () => {
+  const a1 = { seat: 0, turn: 1, phase: 'reinforce' };
+  const a1b = { seat: 0, turn: 1, phase: 'attack' };
+  const a4 = { seat: 0, turn: 4, phase: 'reinforce' };
+  const b2 = { seat: 2, turn: 2, phase: 'reinforce' };
+  const setup = { seat: 2, turn: 0, phase: 'setup_place' };
+  assert.equal(turnKey(a1), '0:1');
+  assert.equal(needsCover({ prompt: a1, revealedKey: null }), true, 'first human turn');
+  assert.equal(needsCover({ prompt: a1b, revealedKey: '0:1', revealedSeat: 0 }), false, 'same turn');
+  assert.equal(needsCover({ prompt: b2, revealedKey: '0:1', revealedSeat: 0 }), true, 'other human');
+  assert.equal(needsCover({ prompt: a4, revealedKey: '0:1', revealedSeat: 0 }), true, 'same human, new turn');
+  assert.equal(needsCover({ prompt: a4, revealedKey: '0:1', revealedSeat: 0, mode: 'switch' }), false);
+  assert.equal(needsCover({ prompt: b2, revealedKey: '0:1', revealedSeat: 0, mode: 'switch' }), true);
+  assert.equal(needsCover({ prompt: setup, revealedKey: null }), true, 'first setup placement');
+  assert.equal(needsCover({ prompt: setup, revealedKey: 'setup', revealedSeat: 0 }), false, 'later setup placements');
+  assert.equal(needsCover({ prompt: null, revealedKey: null }), false);
+});
+
+test('odds match known values', () => {
+  const d32 = rollDistribution(3, 2);
+  const p = Object.fromEntries(d32.map((o) => [`${o.al}${o.dl}`, o.p]));
+  assert.ok(Math.abs(p['02'] - 2890 / 7776) < 1e-12);
+  assert.ok(Math.abs(p['11'] - 2611 / 7776) < 1e-12);
+  assert.ok(Math.abs(p['20'] - 2275 / 7776) < 1e-12);
+  assert.ok(Math.abs(rollDistribution(1, 1).find((o) => o.dl === 1).p - 15 / 36) < 1e-12);
+  const o = new BattleOdds();
+  assert.equal(o.pWin(5, 0), 1);
+  assert.equal(o.pWin(0, 3), 0);
+  assert.ok(Math.abs(o.pWin(1, 1) - 15 / 36) < 1e-12);
+  // Monotone in attackers and defenders; 10 v 10 favours the attacker slightly.
+  assert.ok(o.pWin(10, 10) > 0.5 && o.pWin(10, 10) < 0.7);
+  assert.ok(o.pWin(11, 10) > o.pWin(10, 10) && o.pWin(10, 11) < o.pWin(10, 10));
+  const [ea, ed] = o.expectedSurvivors(10, 3);
+  assert.ok(ea > 7 && ea < 10 && ed < 0.2);
+  assert.ok(o.pWin(1000, 900) > 0.5); // beyond the table
+});
+
+test('presets build specs; matching is the inverse', () => {
+  for (const p of PRESETS) {
+    const s = presetSpec(p.id, 250);
+    assert.equal(matchPreset(s, 250), p.id);
+  }
+  assert.equal(presetSpec('mcts-strong', 300), 'mcts:selection=puct,rollout_policy=greedy,eval=learned,time_ms=300');
+  assert.equal(presetSpec('hahn-best'), 'hahn:supply=border,attack=high,reinforce=border');
+  assert.equal(matchPreset('greedy:attack_threshold=0.7'), 'custom');
+  assert.ok(usesTime('mcts') && !usesTime('greedy'));
+});
+
+test('live server: hot-seat games through the controller, nothing rejected', { skip: !process.env.PLAY_URL }, async () => {
+  const URL_ = process.env.PLAY_URL;
+  const post = async (path, body) => (await fetch(URL_ + path, { method: 'POST', body: JSON.stringify(body) })).json();
+  const rand = rng(99);
+  for (const rules of [{ max_rounds: 30 }, { max_rounds: 30, setup: 'deal_and_place', card_bonus: 'fixed' }]) {
+    let v = await post('/api/new', { map: 'maps/gen-1-42.json', seed: 5, rules,
+      seats: [{ type: 'human', name: 'A' }, { type: 'human', name: 'B' }, { type: 'ai', spec: 'greedy' }] });
+    const sid = v.session;
+    let n = 0;
+    while (!v.finished) {
+      const { action } = randomAction(v.prompt, rand);
+      v = await post('/api/action', { session: sid, action, seat: v.prompt.seat, prompt_id: v.prompt_id, since: v.total });
+      assert.equal(v.accepted, true, `${JSON.stringify(action)}: ${v.rejected}`);
+      n++;
+    }
+    assert.equal(v.error, null);
+    assert.ok(n > 50);
+  }
+});

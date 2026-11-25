@@ -392,7 +392,7 @@ pre.raw { font-size: 11px; background: var(--surface-2); padding: 6px; border-ra
 .drop-overlay > div { border: 3px dashed #fff; border-radius: 16px; padding: 40px 60px; }
 
 /* Interactive play (MapView.setInteractive): clickable, selected and target territories. */
-.interactive .terr.dim { opacity: 0.4; }
+.interactive .terr.dim { opacity: 0.55; }
 .interactive .terr.dim, .interactive .shape.dim { cursor: default; }
 .interactive .shape.dim { fill-opacity: calc(var(--shape-alpha) * 0.45); }
 .interactive .terr.selectable circle.body { stroke: var(--hl); stroke-width: 3; }
