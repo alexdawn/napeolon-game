@@ -51,39 +51,65 @@ export function parseLog(text, { onWarn = (m) => console.warn('[log] ' + m) } = 
       w.warn('notobj', `line ${lineNo}: not a JSON object, ignored`);
       continue;
     }
-    switch (obj.type) {
-      case 'header':
-        if (out.header) w.warn('dupheader', `line ${lineNo}: duplicate header ignored`);
-        else out.header = obj;
-        if (obj.version !== undefined && obj.version !== SUPPORTED_VERSION) {
-          w.warn('version', `log version ${obj.version} differs from supported version ${SUPPORTED_VERSION}; trying anyway`);
-        }
-        break;
-      case 'setup':
-        if (out.setup) w.warn('dupsetup', `line ${lineNo}: duplicate setup ignored`);
-        else out.setup = obj;
-        break;
-      case 'action':
-        if (!Array.isArray(obj.events)) obj.events = [];
-        if (!obj.action || typeof obj.action !== 'object') obj.action = { kind: 'unknown' };
-        obj._turnEnd = null;
-        out.actions.push(obj);
-        break;
-      case 'turn_end':
-        obj._afterIndex = out.actions.length; // number of actions applied when this line was written
-        out.turnEnds.push(obj);
-        if (out.actions.length) out.actions[out.actions.length - 1]._turnEnd = obj;
-        break;
-      case 'result':
-        out.result = obj;
-        break;
-      default:
-        w.warn('type:' + obj.type, `unknown line type "${obj.type}" ignored`);
-    }
+    addLine(out, obj, w, lineNo);
   }
   if (!out.setup) w.warn('nosetup', 'no setup line found; the board cannot be reconstructed');
   if (!out.header) w.warn('noheader', 'no header line found');
   return out;
+}
+
+/** Add one parsed line object to a log (shared by parseLog and appendLines). */
+function addLine(out, obj, w, lineNo) {
+  switch (obj.type) {
+    case 'header':
+      if (out.header) w.warn('dupheader', `line ${lineNo}: duplicate header ignored`);
+      else out.header = obj;
+      if (obj.version !== undefined && obj.version !== SUPPORTED_VERSION) {
+        w.warn('version', `log version ${obj.version} differs from supported version ${SUPPORTED_VERSION}; trying anyway`);
+      }
+      break;
+    case 'setup':
+      if (out.setup) w.warn('dupsetup', `line ${lineNo}: duplicate setup ignored`);
+      else out.setup = obj;
+      break;
+    case 'action':
+      if (!Array.isArray(obj.events)) obj.events = [];
+      if (!obj.action || typeof obj.action !== 'object') obj.action = { kind: 'unknown' };
+      obj._turnEnd = null;
+      out.actions.push(obj);
+      break;
+    case 'turn_end':
+      obj._afterIndex = out.actions.length; // number of actions applied when this line was written
+      out.turnEnds.push(obj);
+      if (out.actions.length) out.actions[out.actions.length - 1]._turnEnd = obj;
+      break;
+    case 'result':
+      out.result = obj;
+      break;
+    default:
+      w.warn('type:' + obj.type, `unknown line type "${obj.type}" ignored`);
+  }
+}
+
+/**
+ * Append already-parsed line objects (e.g. from the play server) to a log, as parseLog would.
+ * Returns the number of action lines added.
+ */
+export function appendLines(log, objs, { onWarn = (m) => console.warn('[log] ' + m) } = {}) {
+  const w = makeWarner(onWarn);
+  const before = log.actions.length;
+  for (const obj of objs) {
+    log.lineCount = (log.lineCount || 0) + 1;
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) { w.warn('notobj', 'line is not a JSON object, ignored'); continue; }
+    addLine(log, obj, w, log.lineCount);
+  }
+  for (const m of w.list) if (Array.isArray(log.warnings) && !log.warnings.includes(m)) log.warnings.push(m);
+  return log.actions.length - before;
+}
+
+/** An empty log, to be filled with appendLines. */
+export function emptyLog() {
+  return { header: null, setup: null, actions: [], turnEnds: [], result: null, warnings: [], lineCount: 0 };
 }
 
 /** Number of seats, inferred from the header or the data. */
@@ -220,6 +246,23 @@ export class Replay {
   }
 
   get length() { return this.log.actions.length; }
+
+  /**
+   * Append parsed log lines (as the play server sends them) and extend the snapshots, giving
+   * the same states as rebuilding the replay from the whole log. The log must already have its
+   * setup line. Returns the number of actions added.
+   */
+  append(objs) {
+    const before = this.length;
+    appendLines(this.log, objs, { onWarn: (m) => this._warn('append:' + m, m) });
+    const s = this.finalState;
+    const acts = this.log.actions;
+    for (let i = before; i < acts.length; i++) {
+      applyAction(s, acts[i], this._warn);
+      if ((i + 1) % this.interval === 0) this.snapshots.push(cloneState(s));
+    }
+    return acts.length - before;
+  }
 
   /** State after `pos` actions. Returned object must be treated as read-only. */
   stateAt(pos) {
