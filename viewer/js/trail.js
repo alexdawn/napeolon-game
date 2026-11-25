@@ -1,5 +1,6 @@
 // PURE: group actions into turns, and combine one turn's actions into map "marks" (a trail).
 // No DOM access, so this can be unit tested with node.
+import { navalTrailEvent, navalMarkLabel, navalSummaryParts } from './naval.js';
 
 /**
  * Split actions into turns. A turn is a run of actions with the same `turn` value
@@ -51,6 +52,8 @@ const ATTACK_KINDS = new Set(['attack', 'blitz']);
  *              moved (armies moved in, via occupy or forced move), outcome: conquered|repelled|partial}
  *  - move:    {from, to, total}   (a moved event not tied to an attack on the same pair)
  *  - fortify: {from, to, total}
+ * Naval marks (build, sail, load, unload, landing, sea_battle) are documented in naval.js
+ * navalTrailEvent; sea ids are flagged with `fromSea`/`toSea`, or given as `zone`.
  * `fade`: 'strong' (older steps fade a lot) or 'soft' (finished-turn summaries).
  * Every mark: {key, type, player, idxs[], steps[], state: past|current|future, emphasis 0..1, slot}
  * `slot` numbers marks drawn between the same two territories, so they can be offset.
@@ -116,14 +119,16 @@ export function buildTrail(actions, { turnStart, from, to, current, fade = 'stro
           }
           break;
         }
-        default: break;
+        default:
+          navalTrailEvent(e, line, get, (m) => touch(m, i, step));
+          break;
       }
     }
   }
 
   const list = [...marks.values()];
   for (const m of list) {
-    if (m.type === 'attack') {
+    if (m.type === 'attack' || m.type === 'landing') {
       m.outcome = m.conquered ? 'conquered' : m.blitz || m.defenderLosses === 0 ? 'repelled' : 'partial';
     }
   }
@@ -153,7 +158,7 @@ export function assignSlots(marks) {
   const byPair = new Map();
   const ordered = marks.filter((m) => m.from !== undefined).sort((a, b) => a.idxs[0] - b.idxs[0]);
   for (const m of ordered) {
-    const k = `${m.from}>${m.to}`; // same direction shares slots; reverse direction curves the other way anyway
+    const k = `${m.fromSea ? 's' : ''}${m.from}>${m.toSea ? 's' : ''}${m.to}`; // same direction shares slots; reverse direction curves the other way anyway
     const n = byPair.get(k) || 0;
     m.slot = n;
     byPair.set(k, n + 1);
@@ -166,7 +171,8 @@ export function assignSlots(marks) {
 export function markLabel(m) {
   switch (m.type) {
     case 'place': return `+${m.total}`;
-    case 'attack': {
+    case 'attack':
+    case 'landing': {
       const parts = [];
       if (m.count > 1) parts.push(`×${m.count}`);
       parts.push(m.outcome === 'conquered' ? '✓' : m.outcome === 'repelled' ? '✗' : '~');
@@ -175,7 +181,7 @@ export function markLabel(m) {
     }
     case 'move':
     case 'fortify': return `→${m.total}`;
-    default: return '';
+    default: return navalMarkLabel(m) ?? '';
   }
 }
 
@@ -219,6 +225,7 @@ export function summarizeTurn(actions, start, end, namer) {
   if (atk.length) {
     parts.push(`${atk.join(' + ')}, ${conquests} conquest${conquests === 1 ? '' : 's'} (lost ${lost}, killed ${killed})`);
   } else if (end > start && actions[start]?.turn !== 0) parts.push('no attacks');
+  parts.push(...navalSummaryParts(actions, start, end));
   if (eliminated.length) parts.push(`eliminated ${eliminated.join(', ')}`);
   if (fortifies.length) parts.push(`fortified ${fortifies.join(', ')}`);
   if (drew) parts.push('drew a card');

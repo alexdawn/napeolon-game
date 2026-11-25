@@ -1,6 +1,7 @@
 // Side panels: action log (virtualised list), decision panel, legends, result banner.
 import { describeAction, describeActionObject, actionCategory, totals } from './log.js';
 import { seatColor, regionColor } from './colors.js';
+import { shipCountsBySeat, navalEventText, SHIP_ICON } from './naval.js';
 
 function h(tag, props = {}, ...children) {
   const e = document.createElement(tag);
@@ -21,7 +22,7 @@ function h(tag, props = {}, ...children) {
 // ---------------------------------------------------------------- action log
 
 const CATEGORIES = [
-  ['place', 'Place'], ['attack', 'Attack'], ['occupy', 'Occupy'], ['fortify', 'Fortify'], ['cards', 'Cards'], ['other', 'End/other'],
+  ['place', 'Place'], ['attack', 'Attack'], ['occupy', 'Occupy'], ['fortify', 'Fortify'], ['cards', 'Cards'], ['naval', 'Naval'], ['other', 'End/other'],
 ];
 const ROW_H = 26;
 
@@ -76,7 +77,9 @@ export class ActionLog {
       h('option', { value: 'all' }, 'All players'),
       ...Array.from({ length: nSeats }, (_, s) => h('option', { value: String(s) }, this.namer.player(s))));
     f.appendChild(sel);
+    const hasNaval = this.actions.some((a) => actionCategory(a) === 'naval');
     for (const [cat, label] of CATEGORIES) {
+      if (cat === 'naval' && !hasNaval) continue; // naval games only
       const chip = h('button', { class: 'chip on', 'aria-pressed': 'true', title: `Show/hide ${label.toLowerCase()} actions` }, label);
       chip.addEventListener('click', () => {
         if (this.filter.cats.has(cat)) this.filter.cats.delete(cat); else this.filter.cats.add(cat);
@@ -220,7 +223,7 @@ function eventText(e, namer) {
     case 'eliminated': return `${player(e.player)} eliminated by ${player(e.by)}${e.cards_taken != null ? `, ${Array.isArray(e.cards_taken) ? e.cards_taken.length : e.cards_taken} cards taken` : ''}`;
     case 'turn_started': return `Turn ${e.turn} started for ${player(e.player)} (round ${e.round}, ${e.reinforcements} reinforcements)`;
     case 'game_over': return `Game over: ${e.reason}`;
-    default: return `${e.kind ?? 'unknown event'} ${JSON.stringify(e)}`;
+    default: return navalEventText(e, namer) ?? `${e.kind ?? 'unknown event'} ${JSON.stringify(e)}`;
   }
 }
 
@@ -375,9 +378,11 @@ export class PlayerLegend {
   }
 
   update(state, nSeats, currentSeat) {
-    const t = totals(state, nSeats);
+    const t = totals(state, nSeats); // armies include cargo aboard ships
+    const sh = shipCountsBySeat(state, nSeats);
     this.rows.forEach(({ row, st }, s) => {
-      st.textContent = `${t.territories[s]} terr · ${t.armies[s]} armies${state.cards[s] ? ` · ${state.cards[s]} cards` : ''}`;
+      const ships = [sh.fleets[s] ? `${SHIP_ICON.fleet}${sh.fleets[s]}` : '', sh.transports[s] ? `${SHIP_ICON.transport}${sh.transports[s]}` : ''].filter(Boolean).join(' ');
+      st.textContent = `${t.territories[s]} terr · ${t.armies[s]} armies${state.cards[s] ? ` · ${state.cards[s]} cards` : ''}${ships ? ` · ${ships}` : ''}`;
       row.classList.toggle('out', state.alive[s] === false);
       row.classList.toggle('active', s === currentSeat);
     });

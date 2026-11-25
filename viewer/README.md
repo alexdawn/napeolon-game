@@ -1,7 +1,7 @@
 # Replay viewer
 
 A static web page that replays JSONL game logs written by the engine/arena
-(format: [`docs/log-format.md`](../docs/log-format.md), v1). It has no build step, no
+(format: [`docs/log-format.md`](../docs/log-format.md), v1, and v2 for naval games). It has no build step, no
 dependencies and makes no network requests outside the local server, so it works offline.
 
 ## Run
@@ -126,6 +126,60 @@ The mode is remembered in `localStorage`, and the hash records it (`#pos=575&tra
 run of actions with the same `turn`. All setup placements (turn 0) form one "turn", which draws the
 whole setup.
 
+### Naval games
+
+Logs of the naval ruleset (header `"version": 2, "ruleset": "naval"`, [`docs/rules-naval.md`](../docs/rules-naval.md))
+replay with their ships. Nothing changes for maps without `seas`.
+
+**Demo games** in `samples/` (Twin Seas Naval, `card_bonus: fixed`, short games that end in conquest, with
+decision traces). Start the server as above and open them from the landing page, or directly:
+
+| file | seats | what to look for |
+|---|---|---|
+| `naval-greedy-vs-wolf-s9.jsonl` | greedy, greedy, greedy:naval=false, wolf (seed 9) | transports built, loaded, sailed and landed; fleets sinking unescorted transports; 43 turns |
+| `naval-3greedy-s81.jsonl` | three greedy (seed 81) | busy invasion turns, 6 landings in 22 turns |
+| `naval-sea-battles-s65.jsonl` | greedy, greedy, random, wolf (seed 65) | sea battles (greedy rarely fights at sea; the random seat does) |
+
+```
+http://localhost:8000/viewer/?log=samples/naval-greedy-vs-wolf-s9.jsonl
+```
+
+The map comes from the header's `map_file` (`maps/twin-seas-naval.json`). They were made with, e.g.:
+
+```sh
+cargo build --release -p arena
+target/release/arena play --map maps/twin-seas-naval.json --agent greedy --agent greedy \
+  --agent greedy:naval=false --agent wolf --seed 9 --rules '{"card_bonus":"fixed"}' \
+  --out viewer/samples/naval-greedy-vs-wolf-s9.jsonl
+```
+
+What the viewer shows:
+
+- **Map:** sea zones are dashed blue circles with a wave mark and an italic name (solid once ships are
+  in them). Coast links (territory–sea) are thin dashed blue lines, and sea lanes (sea–sea) are wide pale
+  blue lines, so neither is confused with land edges.
+- **Ships:** above each zone, one badge per owner in the seat colour: `⚓2` fleets, `⛵3(5)` transports with
+  the armies aboard in brackets. Hovering a zone lists its coasts and every ship (id, kind, cargo).
+- **State:** ships (id, owner, kind, zone, cargo) are replayed from the events: `loaded` takes armies off
+  the territory, `unloaded` puts them on, `landed` fights an amphibious battle (survivors move in on a
+  conquest), and `ship_sunk` removes the ship and its cargo. The player legend counts cargo as armies, as
+  `turn_end` does, and shows each seat's fleets and transports. The chart reads `turn_end`, so it already
+  includes cargo.
+- **Trail:** builds are rings at the zone (`+⚓1 ⛵2`, `✗N` for transports sunk by a new fleet); ship moves
+  are dashed blue arrows between zones labelled with the ships that made them; loads and friendly unloads
+  are dotted blue arrows coast→sea and sea→coast; landings are ink arrows sea→territory with the same
+  conquered/repelled ends as land attacks; sea battles and sinkings are amber rings (`⚔ 1:2` = fleets lost
+  by attacker:defender, or `✗N` ships sunk).
+- **Action log:** every naval action reads as a sentence, e.g. *"greedy#0 lands 2 armies on Redbank from
+  transport #0 in Western Gulf — lost 1, killed 1, conquered (1 move in)"* or *"random#2 sails fleet #8
+  from Eastern Sound to Coral Straits — sea battle in Coral Straits vs greedy#0: lost 1 fleet, sank 1
+  fleet in 1 round"*. A **Naval** filter chip appears for naval logs. The turn summary adds builds, loads,
+  ship moves, sea battles, sinkings, landings and unloads.
+
+The log lines don't say which sea a `loaded`/`unloaded`/`landed` ship is in, or what kind a moved ship
+is, so `parseLog` follows ships while parsing and stamps `_zone` and `_shipKind` on those events (see
+`annotateNaval` in `js/naval.js`).
+
 ### Decision traces from search agents
 
 A plan node may carry extra scalar fields besides `label`, `detail` and `children`, such as `player`,
@@ -159,6 +213,11 @@ The tests (`node:test`, no dependencies) replay the log and check that:
 
 All of these pass on the synthetic sample and on the engine's `runs/sample/game.jsonl`.
 
+`test/naval.test.mjs` replays every `samples/naval-*.jsonl` and checks the ship state the way the arena's
+`replay_and_check` does (ship owner/zone before each move, owner/zone/cargo when sunk, cargo on unload and
+landing, conquest by landing), that territory and army totals (with cargo) match every `turn_end`, that
+random access matches a sequential replay including ships, and the naval text, trail marks and badges.
+
 ## Sample generator
 
 `viewer/samples/make-sample.mjs` is a stand-in until real logs exist. It writes a plausible,
@@ -183,6 +242,8 @@ viewer/
   index.html          page shell
   css/viewer.css      layout and theme tokens (light/dark through prefers-color-scheme)
   js/log.js           PURE: parseLog, Replay (snapshots and stateAt), applyEvent, describeAction, ...
+  js/naval.js         PURE: ship state (applyNavalEvent), parse-time ship annotation, naval text, trail marks, summaries
+  js/seamap.js        SVG sea layer: sea zones, coast links, sea lanes, ship badges and sea tooltips
   js/shapes.js        PURE: ringsToPath, analyzeShapes (land borders vs sea lanes, region/coast lines), shapesPathFor
   js/panzoom.js       pan/zoom controller; pure helpers zoomAt, clampView, screenScale
   js/trail.js         PURE: turnGroups, buildTrail (combine a turn's actions into map marks), summarizeTurn
@@ -192,10 +253,11 @@ viewer/
   js/panels.js        virtualised action log with filters, decision panel, legends, result banner
   js/colors.js        seat and region colours (CSS variables)
   js/main.js          loading (URL params, pickers, drag and drop) and wiring
-  samples/            make-sample.mjs and sample-game.jsonl
+  samples/            make-sample.mjs, sample-game.jsonl, and naval-*.jsonl demo games from the arena
   test/state.test.mjs node tests for log.js
   test/shapes.test.mjs node tests for shapes.js and the pan/zoom helpers (toy shapes and the three real maps)
   test/trail.test.mjs node tests for trail.js (grouping, combining, outcomes, emphasis, summaries)
+  test/naval.test.mjs node tests for naval logs (ship replay vs turn_end, text, trail marks, badges)
   package.json        only "type": "module" plus convenience scripts; there are no dependencies
 ```
 
@@ -255,5 +317,10 @@ What is still open:
 - Trail chip widths are estimated from character counts, not measured, so unusual glyphs may fit
   loosely. Chips are not collision-avoided: in very busy turns, arrow labels can overlap territory
   names. The tooltip and the action log are the fallback.
+- Naval: ship badges and sea names are not collision-avoided, so a zone with many owners stacks badges
+  over nearby labels, and a zone at the map edge (Western Ocean) can sit close to the border. Ship moves
+  in one turn are drawn per sea-to-sea hop, not as one route per ship. Ships are drawn as counts per owner,
+  not as individual icons; the tooltip lists them. Sea zones on shapes maps are drawn the same way
+  (markers at their x/y), as no map with both exists yet.
 - Hovering a log row doesn't pan the map. If the matching mark is outside the zoomed view, you won't
   see it.

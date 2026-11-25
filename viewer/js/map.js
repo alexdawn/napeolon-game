@@ -5,6 +5,8 @@ import { stepsLabel, markLabel } from './trail.js';
 import { seatColor, regionColor } from './colors.js';
 import { PanZoom, screenScale } from './panzoom.js';
 import { medianNearest } from './shapes.js';
+import { SeaLayer } from './seamap.js';
+import { hasSeas } from './naval.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 function el(name, attrs = {}, parent) {
@@ -73,6 +75,7 @@ export class MapView {
     mk('ah-open', 'M1,1 L9,5 L1,9', 'ah-open');
     mk('ah-bar', 'M5,0 L5,10', 'ah-bar', 5);
     mk('ah-move', 'M0,0 L10,5 L0,10 z', 'ah-move');
+    if (hasSeas(map)) mk('ah-sea', 'M0,0 L10,5 L0,10 z', 'ah-sea');
 
     const vp = el('g', { class: 'viewport' }, svg);
     this.viewport = vp;
@@ -134,6 +137,10 @@ export class MapView {
       g.addEventListener('click', () => this.onTerritoryClick && this.onTerritoryClick(t.id));
       this.nodes.set(t.id, { g, body, count, nameG, t });
     }
+    // Naval maps: sea zones, coast links and ship badges (seamap.js).
+    this.seas = hasSeas(map)
+      ? new SeaLayer(map, vp, { edgesBefore: gEdges, nodesBefore: gNodes, badgesBefore: this.gArrows, namesParent: this.gNames }, this.r, this.nameFont)
+      : null;
 
     this.container.appendChild(svg);
     this.tip = hel('div', 'map-tip', this.container);
@@ -172,9 +179,9 @@ export class MapView {
     const hide = () => { tip.hidden = true; this.tipId = null; };
     this.svg.addEventListener('pointermove', (e) => {
       if (e.pointerType === 'touch' || this.svg.classList.contains('panning')) { hide(); return; }
-      const target = e.target.closest?.('.shape, .terr');
+      const target = e.target.closest?.('.shape, .terr, .sea-zone, .ship-stack');
       if (!target) { hide(); return; }
-      const id = Number(target.dataset.id);
+      const id = target.dataset.sea !== undefined ? `sea:${target.dataset.sea}` : Number(target.dataset.id);
       if (id !== this.tipId) { this.tipId = id; this.fillTip(id); }
       tip.hidden = false;
       const rect = this.container.getBoundingClientRect();
@@ -187,6 +194,7 @@ export class MapView {
   }
 
   fillTip(id) {
+    if (typeof id === 'string' && id.startsWith('sea:')) { this.seas?.fillTip(this.tip, Number(id.slice(4)), this.namer); return; }
     const n = this.nodes.get(id);
     if (!n || !this.state) return;
     const reg = this.map._regionById?.get(n.t.region);
@@ -218,6 +226,7 @@ export class MapView {
       n.g.setAttribute('transform', `translate(${n.t.x} ${n.t.y}) scale(${ns.toFixed(4)})`);
       n.nameG.setAttribute('transform', `translate(${n.t.x} ${(n.t.y + this.effR + 2 / (ppu * k)).toFixed(2)}) scale(${nl.toFixed(4)})`);
     }
+    this.seas?.onZoom(ns, nl, this.effR, 1 / (ppu * k));
     for (const r of this.regionLabels) r.g.setAttribute('transform', `translate(${r.x} ${r.y}) scale(${rl.toFixed(4)})`);
     // Names would collide when territories are close on screen: show them only when there is room.
     this.svg.classList.toggle('names-hidden', Boolean(this.shapeInfo) && this.spacing * ppu * k < 58);
@@ -243,6 +252,7 @@ export class MapView {
       n.g.classList.toggle('eliminated-owner', owner >= 0 && state.alive[owner] === false);
     }
     this.lastOwner = Int32Array.from(state.owner);
+    this.seas?.render(state);
     if (this.tipId != null && !this.tip.hidden) this.fillTip(this.tipId);
   }
 
@@ -271,7 +281,7 @@ export class MapView {
 
   drawMark(m, extraClass) {
     const r = this.effR ?? this.r;
-    const pos = (id) => this.nodes.get(id)?.t;
+    const pos = (id, sea = false) => (sea ? this.seas?.pos(id) : this.nodes.get(id)?.t);
     const cls = `mark mark-${m.type} state-${m.state}${m.outcome ? ' outcome-' + m.outcome : ''}${extraClass ? ' ' + extraClass : ''}`;
     const groups = {
       under: el('g', { class: cls, opacity: m.emphasis.toFixed(2) }, this.gUnder),
@@ -288,12 +298,19 @@ export class MapView {
       el('circle', { cx: t.x, cy: t.y, r: r * 1.75, class: 'tr-glow' }, groups.under);
       el('circle', { cx: t.x, cy: t.y, r: r * 1.25, class: 'tr-ring' }, groups.under);
       this.pill(groups.label, t.x + r * 0.45, t.y - r - this.pillFont * this.ls * 0.75, steps, label, 'start');
+    } else if (m.zone !== undefined) {
+      // Naval point marks at a sea zone (build, sea_battle).
+      const z = pos(m.zone, true);
+      if (!z) return;
+      el('circle', { cx: z.x, cy: z.y, r: r * 1.6, class: 'tr-glow' }, groups.under);
+      el('circle', { cx: z.x, cy: z.y, r: r * 1.15, class: `tr-ring${m.type === 'sea_battle' ? ' sea-battle' : ''}` }, groups.under);
+      this.pill(groups.label, z.x + r * 0.45, z.y + r + this.pillFont * this.ls * 0.75, steps, label, 'start');
     } else {
-      const a = pos(m.from), b = pos(m.to);
+      const a = pos(m.from, m.fromSea), b = pos(m.to, m.toSea);
       if (!a || !b || a === b) return;
-      if (m.type === 'attack') {
+      if (m.toSea) { /* no territory overlay for a sea target */ } else if (m.type === 'attack' || m.type === 'landing') {
         this.shapeOverlay(groups.under, m.to, m.conquered ? 'conquered' : 'target');
-        if (m.state === 'current') this.shapeOverlay(groups.under, m.from, 'source');
+        if (m.state === 'current' && !m.fromSea) this.shapeOverlay(groups.under, m.from, 'source');
       } else this.shapeOverlay(groups.under, m.to, 'moved');
       const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
       const ux = dx / d, uy = dy / d;
@@ -303,10 +320,11 @@ export class MapView {
       const bend = 0.13 + 0.16 * (m.slot || 0);
       const mx = (sx + ex) / 2 - uy * d * bend, my = (sy + ey) / 2 + ux * d * bend;
       let head = 'ah-move';
-      if (m.type === 'attack') head = m.outcome === 'conquered' ? 'ah-fill' : m.outcome === 'repelled' ? 'ah-bar' : 'ah-open';
+      if (m.type === 'sail') head = 'ah-sea';
+      if (m.type === 'attack' || m.type === 'landing') head = m.outcome === 'conquered' ? 'ah-fill' : m.outcome === 'repelled' ? 'ah-bar' : 'ah-open';
       el('path', { d: `M${sx},${sy} Q${mx},${my} ${ex},${ey}`, class: 'tr-arrow-halo' }, groups.arrow);
       el('path', { d: `M${sx},${sy} Q${mx},${my} ${ex},${ey}`, class: 'tr-arrow', 'marker-end': `url(#${head})` }, groups.arrow);
-      if (m.type === 'attack' && m.conquered) el('circle', { cx: b.x, cy: b.y, r: r * 1.3, class: 'tr-ring conquered' }, groups.under);
+      if ((m.type === 'attack' || m.type === 'landing') && m.conquered) el('circle', { cx: b.x, cy: b.y, r: r * 1.3, class: 'tr-ring conquered' }, groups.under);
       if (m.state === 'current') el('circle', { cx: a.x, cy: a.y, r: r * 1.25, class: 'tr-ring source' }, groups.under);
       // Label at the curve's midpoint (quadratic Bézier at t = 0.5).
       this.pill(groups.label, 0.25 * sx + 0.5 * mx + 0.25 * ex, 0.25 * sy + 0.5 * my + 0.25 * ey, steps, label, 'middle');
