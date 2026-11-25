@@ -11,6 +11,30 @@ use serde::{Deserialize, Serialize};
 
 pub type MarshalId = u8;
 
+/// What happened to a marshal whose army was destroyed (battle ruleset).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fate {
+    Captured,
+    Killed,
+}
+
+/// An army battle in progress (battle ruleset): the armies on each side with the units they
+/// still have in the battle. The defenders on the target territory itself are its whole
+/// total (`armies[to]`); `defenders` lists armies that joined from neighbouring territories.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArmyBattle {
+    pub from: TerritoryId,
+    pub to: TerritoryId,
+    pub defender: PlayerId,
+    /// (marshal, its territory, units in the battle); the first is the army that attacked.
+    pub attackers: Vec<(MarshalId, TerritoryId, u32)>,
+    pub defenders: Vec<(MarshalId, TerritoryId, u32)>,
+    /// The defending marshal credited with a defensive win.
+    pub defending_marshal: Option<MarshalId>,
+    pub rounds: u32,
+}
+
 /// A marshal's two skills, levelled by battles won.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

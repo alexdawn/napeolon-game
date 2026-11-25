@@ -56,6 +56,55 @@ pub struct RulesConfig {
     /// serialised configs when default.
     #[serde(skip_serializing_if = "MarshalRules::is_default")]
     pub marshals: MarshalRules,
+    /// Army battles fought in rounds, with joining armies and retreats (Napoleonic ruleset,
+    /// step 3; needs marshals). Off by default, and left out of serialised configs when
+    /// default.
+    #[serde(skip_serializing_if = "BattleRules::is_default")]
+    pub battles: BattleRules,
+}
+
+/// Battle rules (`docs/rules-napoleonic.md`, "Battles").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BattleRules {
+    pub enabled: bool,
+    /// Friendly armies next to the battle join it automatically (marching to the guns).
+    pub join: bool,
+    /// Dice rolls per round; the attacker decides to continue or retreat after each round.
+    pub rolls_per_round: u32,
+    /// The defending armies retreat when their chance of holding drops below this.
+    pub defender_retreat_p: f64,
+    /// A retreating side first takes a free round: up to 3 dice, each hitting on this or more.
+    pub free_hit: u8,
+    /// Pursuit: dice for this share of the winner's army units (rounded up), each hitting on
+    /// `pursuit_hit` or more. Stands in for cavalry until unit types exist (step 4).
+    pub pursuit_share: f64,
+    pub pursuit_hit: u8,
+    /// A marshal whose army is destroyed is killed on a d6 roll of this or less (and returns
+    /// after twice `marshals.return_turns`), otherwise captured (returns after
+    /// `return_turns`).
+    pub killed_on: u8,
+}
+
+impl Default for BattleRules {
+    fn default() -> Self {
+        BattleRules {
+            enabled: false,
+            join: true,
+            rolls_per_round: 3,
+            defender_retreat_p: 0.2,
+            free_hit: 4,
+            pursuit_share: 0.25,
+            pursuit_hit: 5,
+            killed_on: 2,
+        }
+    }
+}
+
+impl BattleRules {
+    pub fn is_default(&self) -> bool {
+        *self == BattleRules::default()
+    }
 }
 
 /// Marshal rules (`docs/rules-napoleonic.md`, "Forces" and "Experience").
@@ -204,6 +253,7 @@ impl Default for RulesConfig {
             naval: NavalRules::default(),
             forage: ForageRules::default(),
             marshals: MarshalRules::default(),
+            battles: BattleRules::default(),
         }
     }
 }

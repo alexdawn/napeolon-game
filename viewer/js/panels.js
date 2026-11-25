@@ -222,8 +222,11 @@ function eventText(e, namer) {
     case 'army_battle': return `Army battle: ${e.attacker != null ? `army ${e.attacker}` : 'garrison'} vs ${e.defender != null ? `army ${e.defender}` : 'garrison'}, ${e.attacker_won ? 'attacker won' : 'defender held'}`;
     case 'marshal_victory': return `${player(e.player)}'s marshal ${e.marshal} won a battle`;
     case 'marshal_level': return `${player(e.player)}'s marshal ${e.marshal} rose to ${e.skill} ${e.level}`;
-    case 'marshal_lost': return `${player(e.player)}'s marshal ${e.marshal} was lost at ${terr(e.territory)}`;
+    case 'marshal_lost': return `${player(e.player)}'s marshal ${e.marshal} was ${e.fate ?? 'lost'} at ${terr(e.territory)}`;
     case 'marshal_placed': return `${player(e.player)}'s marshal ${e.marshal} took the field at ${terr(e.territory)} with ${e.units}`;
+    case 'army_losses': return `${player(e.player)}'s army ${e.marshal} lost ${e.count} on ${terr(e.territory)} (joined the battle)`;
+    case 'pursuit': return `${player(e.player)} lost ${e.count} retreating from ${terr(e.territory)}${e.pursuit ? ` (${e.pursuit} to pursuit)` : ''}`;
+    case 'retreat': return `${player(e.player)} retreated${e.attacker ? ' from the attack on' : ' from'} ${terr(e.territory)}${e.to != null ? ` to ${terr(e.to)}` : ''}`;
     case 'reinforcements_lost': return `${player(e.player)} could not muster ${e.count} reinforcements`;
     case 'attrition': return `${player(e.player)} lost ${e.count} to attrition on ${terr(e.territory)}`;
     case 'cards_traded': return `${player(e.player)} traded ${Array.isArray(e.cards) ? e.cards.map((c) => c.kind + (c.territory != null ? ` (${terr(c.territory)})` : '')).join(', ') : 'cards'} for ${e.armies} armies`;

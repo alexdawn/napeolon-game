@@ -188,7 +188,11 @@ export function applyEvent(state, ev, warn = defaultWarn) {
     case 'army_battle': case 'marshal_victory': case 'marshal_level': case 'marshal_lost': case 'marshal_placed':
       applyArmyEvent(state, ev);
       break;
-    case 'reinforcements_lost':
+    case 'reinforcements_lost': case 'retreat':
+      break;
+    case 'army_losses': case 'pursuit':
+      if (inRange(state, ev.territory)) state.armies[ev.territory] -= num(ev.count);
+      if (ev.kind === 'army_losses') { const m = state.marshals?.get(ev.marshal); if (m) m.units = Math.max(0, m.units - num(ev.count)); }
       break;
     case 'attrition':
       if (inRange(state, ev.territory)) state.armies[ev.territory] -= num(ev.count);

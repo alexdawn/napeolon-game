@@ -2,7 +2,7 @@
 
 use crate::cards::Card;
 use crate::map::{SeaId, TerritoryId};
-use crate::marshal::{MarshalId, Skill};
+use crate::marshal::{Fate, MarshalId, Skill};
 use crate::naval::{ShipId, ShipKind};
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +34,11 @@ pub enum Action {
     MarchArmy { marshal: MarshalId, to: TerritoryId },
     /// Spend a level won in battle on one of the marshal's skills.
     LevelUp { marshal: MarshalId, skill: Skill },
+    // Battle ruleset (army battles fought in rounds).
+    /// Fight another round of the current army battle.
+    ContinueBattle,
+    /// Retreat from the current army battle (taking a free round of hits and pursuit).
+    RetreatBattle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +79,23 @@ pub enum Event {
     MarshalLevel { player: PlayerId, marshal: MarshalId, skill: Skill, level: u8 },
     /// A marshal was lost (army destroyed, or its territory taken); its units there are gone
     /// with the territory or the battle.
-    MarshalLost { player: PlayerId, marshal: MarshalId, territory: TerritoryId },
+    MarshalLost {
+        player: PlayerId,
+        marshal: MarshalId,
+        territory: TerritoryId,
+        /// Battle ruleset: captured or killed (on a roll) when its army was destroyed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fate: Option<Fate>,
+    },
+    /// Battle ruleset: losses of an army that joined a battle from its own territory
+    /// (`armies[territory] -= count`).
+    ArmyLosses { player: PlayerId, marshal: MarshalId, territory: TerritoryId, count: u32 },
+    /// Battle ruleset: losses of a retreating side (free round plus pursuit;
+    /// `armies[territory] -= count`). `pursuit` of them came from the pursuit dice.
+    Pursuit { player: PlayerId, territory: TerritoryId, count: u32, pursuit: u32 },
+    /// Battle ruleset: a side retreated from the battle at `territory`; defending armies there
+    /// withdraw to `to` (with `army_moved`), attackers stay where they attacked from.
+    Retreat { player: PlayerId, territory: TerritoryId, attacker: bool, to: Option<TerritoryId> },
     /// A lost marshal returned, with an empty army (also used for the initial placement).
     MarshalPlaced { player: PlayerId, marshal: MarshalId, territory: TerritoryId, units: u32 },
     /// Reinforcements that could not be mustered anywhere (no garrison or army room).

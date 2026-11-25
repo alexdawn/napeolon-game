@@ -224,6 +224,11 @@ impl Agent for HahnAgent {
             let d = s.armies[to as usize];
             (att > 0 && (!high || att > d)).then(|| att as f64 - d as f64)
         };
+        // Battle ruleset: High Chance retreats once it no longer outnumbers the defenders;
+        // Full Force and Random fight on.
+        if let Some(b) = crate::marshal_util::battle_action(s, legal, move |a, d| high && a <= d) {
+            return Decision::new(b);
+        }
         if let Some(l) = crate::marshal_util::level_up(s, legal, rule) {
             return Decision::new(l);
         }

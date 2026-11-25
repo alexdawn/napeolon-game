@@ -69,6 +69,9 @@ impl Agent for AggressiveAgent {
         let rule = |s: &GameState, att: u32, to: TerritoryId| {
             (att > s.armies[to as usize]).then(|| att as f64 / s.armies[to as usize] as f64)
         };
+        if let Some(b) = marshal_util::battle_action(s, legal, |a, d| a * 2 < d) {
+            return Decision::new(b);
+        }
         if let Some(l) = marshal_util::level_up(s, legal, rule) {
             return Decision::new(l);
         }

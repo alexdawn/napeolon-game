@@ -93,7 +93,10 @@ fn replay_and_check(log: &[u8], map: &Map) {
                             armies[u("to")] += u("count") as i64;
                         }
                         "army_battle" | "marshal_victory" | "marshal_level" | "marshal_lost" | "marshal_placed"
-                        | "reinforcements_lost" => {}
+                        | "reinforcements_lost" | "retreat" => {}
+                        "army_losses" | "pursuit" => {
+                            armies[u("territory")] -= u("count") as i64;
+                        }
                         "attrition" => {
                             assert_eq!(owner[u("territory")], u("player"));
                             armies[u("territory")] -= u("count") as i64;
@@ -552,5 +555,58 @@ fn every_main_agent_marches_its_armies() {
     }
     for (i, n) in marched.iter().enumerate() {
         assert!(*n > 0, "{} never marched", lineup[i]);
+    }
+}
+
+/// Battle ruleset: the main agents (and random/MCTS) play legal games with army battles in
+/// rounds, joining armies and retreats; no territory is ever emptied outside an occupation,
+/// logs replay to the engine's totals, and battles, retreats and pursuit all happen.
+#[test]
+fn battle_games_keep_invariants_and_replay() {
+    use engine::{GameState, RngDice};
+    let mut seen = std::collections::HashSet::new();
+    for seed in 0..8u64 {
+        let rules = RulesConfig {
+            forage: engine::rules::ForageRules { enabled: seed % 2 == 0, ..Default::default() },
+            marshals: engine::rules::MarshalRules { enabled: true, ..Default::default() },
+            battles: engine::rules::BattleRules { enabled: true, ..Default::default() },
+            ..Default::default()
+        };
+        let lineup: Vec<&str> = if seed < 6 {
+            let l = ["greedy", "wolf", "hahn", "aggressive"];
+            (0..4).map(|i| l[(i + seed as usize) % 4]).collect()
+        } else {
+            vec!["random", "greedy", "mcts:iterations=20,selection=puct,rollout_policy=greedy", "passive"]
+        };
+        // Step the game directly to check the invariant after every action.
+        let (mut a, _) = agents(&lineup);
+        let mut s = GameState::new(twin_seas(), Arc::new(rules.clone()), 4, seed);
+        let mut dice = RngDice::for_game(seed);
+        for (i, ag) in a.iter_mut().enumerate() {
+            ag.new_game(i as u8, &s, seed * 31 + i as u64);
+        }
+        let ctx = ai::ActContext::default();
+        let mut ev = Vec::new();
+        while !s.is_over() && s.turn < 400 {
+            let legal = s.legal_actions();
+            let act = a[s.current as usize].act(s.observe(s.current), &legal, &ctx).action;
+            ev.clear();
+            s.apply(act, &mut dice, &mut ev).unwrap();
+            for e in &ev {
+                seen.insert(serde_json::to_value(e).unwrap()["kind"].as_str().unwrap().to_string());
+            }
+            if !matches!(s.phase, engine::Phase::Occupy { .. }) {
+                assert!(s.armies.iter().all(|&x| x >= 1), "seed {seed}: a territory emptied after {act:?}: {ev:?}");
+            }
+        }
+        // And the logged version replays.
+        let (mut a, labels) = agents(&lineup);
+        let ms = MatchSpec { map: twin_seas(), map_file: None, rules: Arc::new(rules), seed };
+        let mut buf = Vec::new();
+        play_match(&ms, &mut a, &labels, Some(&mut buf), false).unwrap();
+        replay_and_check(&buf, &twin_seas());
+    }
+    for k in ["army_battle", "retreat", "pursuit", "army_losses", "marshal_lost"] {
+        assert!(seen.contains(k), "{k} never happened: {seen:?}");
     }
 }

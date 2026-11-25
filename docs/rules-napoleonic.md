@@ -211,6 +211,19 @@ It's a real decision for the AI, with long-term consequences: which theatre the 
   - MCTS keeps only the marches greedy finds useful and greedy's level choice in its coarse action set; its rollouts and priors are greedy's.
   - passive and random don't use marshals deliberately, but play legal games.
 
+## Battles: implemented (step 3)
+
+`RulesConfig.battles` (off by default, needs marshals; omitted from serialised configs when default). Choices made for the first version:
+
+- **Army battles in rounds.** An army's attack (`march_army` into an enemy territory) is fought in rounds of `rolls_per_round` (3) dice rolls. After each round the attacker decides: `continue_battle` or `retreat_battle` (a `battle` phase between them). Garrison attacks (`attack`, `blitz`) stay skirmishes fought to the end.
+- **Marching to the guns, automatic.** When the battle starts, the attacker's other armies next to the target join it, and so do the defender's armies next to it. Everything the armies of one territory commit together leaves at least one unit at home. Joining doesn't use movement. Defender losses fall on the joined armies first (the field army covering the territory) and on the target itself only once they are gone, so the target empties only when every defender has fallen. Attacker losses fall on the largest contribution first. If the attacker wins, every surviving attacking army moves in.
+- **Retreat costs a free round and pursuit.** A retreating side first takes up to 3 dice from the winner, each hitting on 4+, plus pursuit dice for a quarter of the winner's army units (rounded up), each hitting on 5+. Cavalry doesn't exist until step 4, so the pursuit share stands in for it; with unit types, pursuit should come from the cavalry.
+- **The defender's retreat is a standing rule**, so play stays in strict turn order: its armies withdraw when their chance of holding (battle odds, fighting on to the end) drops below `defender_retreat_p` (0.2). Armies on the target withdraw to the defender's adjacent territory with the most units (with no such territory they fight on); joined armies just stop fighting. A garrison on the target fights on alone.
+- **The attacker's retreat is the agent's decision.** Attackers retreat to where they came from (they never left). greedy retreats when P(win) drops below `retreat_p` (0.3, a personality knob); hahn with High Chance once it no longer outnumbers the defenders (Full Force and Random fight on); aggressive only when outnumbered two to one; wolf below P(win) 0.35. The odds are the existing battle-odds table for fighting on to the end; they ignore later retreats (a simulation with retreat policies is the refinement).
+- **A marshal whose army is destroyed** is killed on a d6 roll of 1–2 (returns after twice the step-2 wait) or captured on 3–6 (the step-2 return rule). `marshal_lost` then carries `fate`.
+- **Experience:** a won army battle gives the attacking lead marshal a level; a battle the attacker loses or retreats from gives the defending marshal one.
+- **Logs:** actions `continue_battle`, `retreat_battle`; events `army_losses` (a joined army's losses at its own territory), `pursuit` (losses of a retreating side, with how many came from pursuit dice), `retreat`; each round's `battle` event carries the losses on the attacker's origin and the target. See `docs/log-format.md`.
+
 ## Mercenaries
 
 Like ronin: hired troops with **no army limit** that **last one turn** and then leave (or desert to the highest bidder).
@@ -261,7 +274,7 @@ Builds on `docs/rules-naval.md`:
 Each step is a flag, measured on its own before the next:
 1. ~~**Forage limits and attrition**, with Risk units and combat. Tests supply alone; armies should spread out.~~ Done (2026-11-24): stacks stay small and stalemates mostly end; see `docs/notes.md`.
 2. **Marshals:** armies, command limits, garrisons, movement by experience. First version done (2026-11-24, `RulesConfig.marshals`); see "Marshals: implemented (step 2)" below and `docs/notes.md`.
-3. **Battles:** marching to the guns, retreat with a free round of hits, pursuit.
+3. **Battles:** marching to the guns, retreat with a free round of hits, pursuit. First version done (2026-11-25, `RulesConfig.battles`); see "Battles: implemented (step 3)" below and `docs/notes.md`.
 4. **Unit types and the army sheet** (rows, elites), A&A combat.
 5. **Cities, capital, treasury.**
 6. **Mercenaries** (sealed bids) and **blockade**.

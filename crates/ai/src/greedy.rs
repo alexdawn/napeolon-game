@@ -58,6 +58,9 @@ pub struct GreedyConfig {
     /// Armies a landing target is assumed to gain per turn waited.
     #[serde(skip_serializing_if = "is_one")]
     pub defender_growth: f64,
+    /// Battle ruleset: retreat from an army battle when P(win) drops below this.
+    #[serde(skip_serializing_if = "is_default_retreat")]
+    pub retreat_p: f64,
     /// Forage ruleset: weight on the attrition a placement would cause (priced at `loss_cost`
     /// per army over `FORAGE_TURNS` turns). Only matters when forage is on.
     #[serde(skip_serializing_if = "is_one")]
@@ -89,6 +92,10 @@ fn is_default_commit_turns(x: &u32) -> bool {
 fn is_true(x: &bool) -> bool {
     *x
 }
+const RETREAT_P: f64 = 0.3;
+fn is_default_retreat(x: &f64) -> bool {
+    *x == RETREAT_P
+}
 fn is_one(x: &f64) -> bool {
     *x == 1.0
 }
@@ -113,6 +120,7 @@ impl Default for GreedyConfig {
             naval_discount: NAVAL_DISCOUNT,
             defender_growth: 1.0,
             forage_weight: 1.0,
+            retreat_p: RETREAT_P,
             commit_bonus: COMMIT_BONUS,
             commit_slack: COMMIT_SLACK,
             commit_turns: COMMIT_TURNS,
@@ -552,6 +560,10 @@ impl GreedyAgent {
                 Choice::Fixed(Action::Occupy { count: self.occupy_count(s, from, to, min) })
             }
             Phase::Fortify => Choice::Scored(self.fortify_candidates(s, explain)),
+            Phase::Battle => Choice::Fixed(
+                crate::marshal_util::battle_action(s, legal, crate::marshal_util::retreat_below(self.cfg.retreat_p))
+                    .unwrap_or(legal[0]),
+            ),
             Phase::GameOver => Choice::Fixed(legal[0]),
         }
     }
@@ -632,6 +644,10 @@ impl GreedyAgent {
                     }
                 }
                 Action::LevelUp { .. } => self.level_score(s, legal, &a),
+                Action::ContinueBattle | Action::RetreatBattle => {
+                    let pick = crate::marshal_util::battle_action(s, legal, crate::marshal_util::retreat_below(self.cfg.retreat_p));
+                    if pick == Some(a) { 1.0 } else { IGNORED_SCORE }
+                }
                 Action::EndAttack | Action::EndTurn => 0.0,
                 Action::Occupy { count } => match s.phase {
                     Phase::Occupy { from, to, min } => {

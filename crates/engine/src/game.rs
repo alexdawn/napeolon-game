@@ -5,16 +5,22 @@
 //! clone the state and simulate with its own dice.
 
 use crate::action::{Action, EndReason, Event, EventSink, PlaceSource, PlayerId};
-use crate::battle::Dice;
+use crate::battle::{BattleOdds, Dice};
 use crate::cards::{self, Card, CardBonus};
 use crate::map::{Map, SeaId, TerritoryId};
-use crate::marshal::{Marshal, MarshalId, Skill};
+use crate::marshal::{ArmyBattle, Fate, Marshal, MarshalId, Skill};
 use crate::naval::{Ship, ShipId, ShipKind};
 use crate::rng::{streams, Rng};
 use crate::rules::{AttritionTiming, FortifyMode, RulesConfig, SetupMode};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
+
+/// Battle odds used by the engine's own policies (defender retreats).
+fn battle_odds() -> &'static BattleOdds {
+    static O: std::sync::OnceLock<BattleOdds> = std::sync::OnceLock::new();
+    O.get_or_init(|| BattleOdds::new(60))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,6 +33,9 @@ pub enum Phase {
     ForcedTrade,
     PlaceAfterTrade,
     Fortify,
+    /// Battle ruleset: an army battle is under way (`GameState::battle`); the attacker
+    /// continues or retreats.
+    Battle,
     GameOver,
 }
 
@@ -40,6 +49,7 @@ impl Phase {
             Phase::ForcedTrade => "forced_trade",
             Phase::PlaceAfterTrade => "place_after_trade",
             Phase::Fortify => "fortify",
+            Phase::Battle => "battle",
             Phase::GameOver => "game_over",
         }
     }
@@ -111,6 +121,8 @@ pub struct GameState {
     /// Territories taken by a garrison this turn (marshal ruleset): their units already made
     /// their one step, so they can't attack or fortify again this turn.
     pub fresh: Vec<bool>,
+    /// The army battle in progress (battle ruleset), during `Phase::Battle`.
+    pub battle: Option<ArmyBattle>,
 }
 
 /// Read-only view given to agents. For now it shows the whole state; it exists so hidden
@@ -179,6 +191,7 @@ impl GameState {
             next_ship_id: 0,
             marshals: Vec::new(),
             fresh: vec![false; n],
+            battle: None,
         };
 
         match s.rules.setup {
@@ -303,6 +316,10 @@ impl GameState {
         let p = self.current;
         match self.phase {
             Phase::GameOver => {}
+            Phase::Battle => {
+                out.push(Action::ContinueBattle);
+                out.push(Action::RetreatBattle);
+            }
             Phase::SetupPlace => {
                 for t in self.owned_by(p) {
                     out.push(Action::Place { territory: t, count: 1 });
@@ -708,6 +725,7 @@ impl GameState {
                 if ok { Ok(()) } else { err("territories not connected") }
             }
             (Phase::Fortify, Action::EndTurn) => Ok(()),
+            (Phase::Battle, Action::ContinueBattle | Action::RetreatBattle) if self.battle.is_some() => Ok(()),
             (Phase::Attack, Action::MarchArmy { marshal, to }) if self.marshals_on() => {
                 let Some(m) = self.marshals.get(marshal as usize).filter(|m| m.owner == p) else {
                     return err("not your marshal");
@@ -885,6 +903,8 @@ impl GameState {
             }
             (_, Action::Unload { ship, to }) => self.unload(ship, to, dice, sink),
             (_, Action::MarchArmy { marshal, to }) => self.march(marshal, to, dice, sink),
+            (_, Action::ContinueBattle) => self.fight_round(dice, sink),
+            (_, Action::RetreatBattle) => self.attacker_retreats(dice, sink),
             (_, Action::LevelUp { marshal, skill }) => {
                 let m = &mut self.marshals[marshal as usize];
                 m.pending -= 1;
@@ -1445,7 +1465,12 @@ impl GameState {
     }
 
     fn lose_marshal<S: EventSink>(&mut self, id: MarshalId, sink: &mut S) {
-        let away = self.rules.marshals.return_turns.max(1);
+        self.lose_marshal_as(id, None, sink);
+    }
+
+    fn lose_marshal_as<S: EventSink>(&mut self, id: MarshalId, fate: Option<Fate>, sink: &mut S) {
+        let base = self.rules.marshals.return_turns.max(1);
+        let away = if fate == Some(Fate::Killed) { base.saturating_mul(2) } else { base };
         let m = &mut self.marshals[id as usize];
         let Some(t) = m.territory.take() else { return };
         m.units = 0;
@@ -1453,7 +1478,17 @@ impl GameState {
         m.moves_left = 0;
         m.away = away;
         let (player, marshal) = (m.owner, m.id);
-        sink.emit(|| Event::MarshalLost { player, marshal, territory: t });
+        sink.emit(|| Event::MarshalLost { player, marshal, territory: t, fate });
+    }
+
+    /// Battle ruleset: a marshal whose army was destroyed is killed or captured on a roll.
+    fn lose_in_battle<D: Dice + ?Sized, S: EventSink>(&mut self, id: MarshalId, dice: &mut D, sink: &mut S) {
+        if self.marshals[id as usize].territory.is_none() {
+            return;
+        }
+        let roll = dice.below(6) as u8 + 1;
+        let fate = if roll <= self.rules.battles.killed_on { Fate::Killed } else { Fate::Captured };
+        self.lose_marshal_as(id, Some(fate), sink);
     }
 
     fn award_win<S: EventSink>(&mut self, id: MarshalId, sink: &mut S) {
@@ -1482,6 +1517,10 @@ impl GameState {
             m.territory = Some(to);
             m.moves_left -= 1;
             sink.emit(|| Event::ArmyMoved { player: p, marshal: id, from, to, count: movers });
+            return;
+        }
+        if self.battles_on() {
+            self.start_battle(id, to, dice, sink);
             return;
         }
         let defender = self.defending_marshal(to);
@@ -1518,6 +1557,348 @@ impl GameState {
         } else if self.hands[p as usize].len() >= self.rules.elimination_trade_hand {
             self.phase = Phase::ForcedTrade;
         }
+    }
+
+    // ------------------------------------------------------------------ battles
+
+    pub fn battles_on(&self) -> bool {
+        self.rules.battles.enabled && self.marshals_on()
+    }
+
+    /// Units still fighting on each side of the current battle: (attackers, defenders).
+    pub fn battle_strength(&self) -> (u32, u32) {
+        let Some(b) = &self.battle else { return (0, 0) };
+        let a = b.attackers.iter().map(|x| x.2).sum();
+        let d = self.armies[b.to as usize] + b.defenders.iter().map(|x| x.2).sum::<u32>();
+        (a, d)
+    }
+
+    /// Start an army battle: army `id` attacks `to`; with joining on, the attacker's other
+    /// armies next to `to` and the defender's armies next to `to` join (each keeping one unit
+    /// at home if nothing else holds it). The first round is fought at once.
+    fn start_battle<D: Dice + ?Sized, S: EventSink>(&mut self, id: MarshalId, to: TerritoryId, dice: &mut D, sink: &mut S) {
+        let p = self.current;
+        let from = self.marshals[id as usize].territory.expect("checked");
+        let defender = self.owner[to as usize];
+        // Every territory an army leaves keeps at least one unit: what all the armies from one
+        // territory commit together is at most its total minus one.
+        let mut budget: std::collections::HashMap<TerritoryId, u32> = std::collections::HashMap::new();
+        let mut commit = |s: &GameState, t: TerritoryId, units: u32| -> u32 {
+            let left = budget.entry(t).or_insert(s.armies[t as usize].saturating_sub(1));
+            let c = units.min(*left);
+            *left -= c;
+            c
+        };
+        let lead = commit(self, from, self.marshals[id as usize].units);
+        let mut attackers = vec![(id, from, lead)];
+        let mut defenders = Vec::new();
+        if self.rules.battles.join {
+            for m in &self.marshals {
+                let Some(t) = m.territory else { continue };
+                if t == to || m.id == id || !self.map.adjacent(t, to) {
+                    continue;
+                }
+                if m.owner != p && m.owner != defender {
+                    continue;
+                }
+                let c = commit(self, t, m.units);
+                if c == 0 {
+                    continue;
+                }
+                if m.owner == p {
+                    attackers.push((m.id, t, c));
+                } else if m.owner == defender {
+                    defenders.push((m.id, t, c));
+                }
+            }
+        }
+        let defending_marshal = self.defending_marshal(to).or_else(|| defenders.iter().max_by_key(|x| (x.2, std::cmp::Reverse(x.0))).map(|x| x.0));
+        self.marshals[id as usize].moves_left = 0;
+        self.battle = Some(ArmyBattle { from, to, defender, attackers, defenders, defending_marshal, rounds: 0 });
+        self.phase = Phase::Battle;
+        self.fight_round(dice, sink);
+    }
+
+    /// Take `n` losses off a list of contributions, one at a time from the largest.
+    fn allocate(counts: &[u32], n: u32) -> Vec<u32> {
+        let mut left = counts.to_vec();
+        let mut loss = vec![0u32; counts.len()];
+        for _ in 0..n {
+            let Some(i) = (0..left.len()).filter(|&i| left[i] > 0).max_by_key(|&i| (left[i], std::cmp::Reverse(i))) else { break };
+            left[i] -= 1;
+            loss[i] += 1;
+        }
+        loss
+    }
+
+    /// Apply losses to the attacking armies (`loss[i]` for `attackers[i]`), emitting `battle`
+    /// for the lead army's territory and `army_losses` for joined ones. Returns the lead's.
+    fn hit_attackers<S: EventSink>(&mut self, loss: &[u32], sink: &mut S) -> u32 {
+        let p = self.current;
+        let b = self.battle.as_mut().expect("in battle");
+        let mut lead = 0;
+        for (i, x) in b.attackers.iter_mut().enumerate() {
+            let l = loss[i];
+            if l == 0 {
+                continue;
+            }
+            x.2 -= l;
+            self.armies[x.1 as usize] -= l;
+            self.marshals[x.0 as usize].units -= l;
+            if i == 0 {
+                lead = l;
+            } else {
+                let (marshal, territory) = (x.0, x.1);
+                sink.emit(|| Event::ArmyLosses { player: p, marshal, territory, count: l });
+            }
+        }
+        lead
+    }
+
+    /// Apply defender losses: `home` on the target territory (garrison first, then its armies),
+    /// `loss[i]` on joined `defenders[i]`.
+    fn hit_defenders<S: EventSink>(&mut self, home: u32, loss: &[u32], sink: &mut S) {
+        let b = self.battle.as_mut().expect("in battle");
+        let to = b.to;
+        let owner = b.defender;
+        for (i, x) in b.defenders.iter_mut().enumerate() {
+            let l = loss[i];
+            if l == 0 {
+                continue;
+            }
+            x.2 -= l;
+            self.armies[x.1 as usize] -= l;
+            self.marshals[x.0 as usize].units -= l;
+            let (marshal, territory) = (x.0, x.1);
+            sink.emit(|| Event::ArmyLosses { player: owner, marshal, territory, count: l });
+        }
+        self.armies[to as usize] -= home;
+        self.fix_units(to);
+    }
+
+    /// One round of the current battle (up to `rolls_per_round` rolls), then the outcome: a
+    /// side is gone, or the defenders may retreat, or the attacker decides next.
+    fn fight_round<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
+        let (from, to) = {
+            let b = self.battle.as_mut().expect("in battle");
+            b.rounds += 1;
+            (b.from, b.to)
+        };
+        let (mut lead_loss, mut home_loss, mut rolls) = (0, 0, 0);
+        for _ in 0..self.rules.battles.rolls_per_round.max(1) {
+            let (a, d) = self.battle_strength();
+            if a == 0 || d == 0 {
+                break;
+            }
+            let (al, dl) = dice.roll(a.min(3) as u8, d.min(2) as u8);
+            rolls += 1;
+            let b = self.battle.as_ref().unwrap();
+            let att: Vec<u32> = b.attackers.iter().map(|x| x.2).collect();
+            lead_loss += self.hit_attackers(&Self::allocate(&att, al as u32), sink);
+            // Defender losses fall on the joined armies first (the field army covering the
+            // territory), and on the territory itself only once they are gone: the target
+            // empties only when every defender has fallen.
+            let b = self.battle.as_ref().unwrap();
+            let joined: Vec<u32> = b.defenders.iter().map(|x| x.2).collect();
+            let on_joined = (dl as u32).min(joined.iter().sum());
+            let loss = Self::allocate(&joined, on_joined);
+            let home = dl as u32 - on_joined;
+            home_loss += home;
+            self.hit_defenders(home, &loss, sink);
+        }
+        sink.emit(|| Event::Battle { from, to, attacker_losses: lead_loss, defender_losses: home_loss, rolls });
+        self.after_round(dice, sink);
+    }
+
+    fn after_round<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
+        let (a, d) = self.battle_strength();
+        if d == 0 {
+            self.attacker_wins(dice, sink);
+        } else if a == 0 {
+            self.attacker_loses(dice, sink);
+        } else {
+            self.maybe_defender_retreats(dice, sink);
+        }
+    }
+
+    /// Hits on a retreating side: a free round (up to 3 dice hitting on `free_hit`) plus
+    /// pursuit dice for `pursuit_share` of the winner's army units (hitting on `pursuit_hit`).
+    fn retreat_hits<D: Dice + ?Sized>(&self, winner_units: u32, winner_army_units: u32, dice: &mut D) -> (u32, u32) {
+        let r = &self.rules.battles;
+        let roll = |dice: &mut D, n: u32, hit: u8| (0..n).filter(|_| dice.below(6) as u8 + 1 >= hit).count() as u32;
+        let free = roll(dice, winner_units.min(3), r.free_hit);
+        let pursuers = (winner_army_units as f64 * r.pursuit_share).ceil() as u32;
+        let pursuit = roll(dice, pursuers, r.pursuit_hit);
+        (free, pursuit)
+    }
+
+    /// Defending armies (on the target and joined) withdraw when their chance of holding drops
+    /// below `defender_retreat_p`. A garrison on the target fights on alone.
+    fn maybe_defender_retreats<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
+        let b = self.battle.clone().expect("in battle");
+        let (a, d) = self.battle_strength();
+        let home_army = self.army_units_at(b.to);
+        let joined: u32 = b.defenders.iter().map(|x| x.2).sum();
+        if home_army + joined == 0 || 1.0 - battle_odds().p_win(a, d) >= self.rules.battles.defender_retreat_p {
+            return;
+        }
+        // Where the armies on the target go: the defender's adjacent territory with most units.
+        let refuge = self
+            .map
+            .neighbours(b.to)
+            .iter()
+            .copied()
+            .filter(|&t| self.owner[t as usize] == b.defender)
+            .max_by_key(|&t| (self.armies[t as usize], std::cmp::Reverse(t)));
+        let leaving_home = if refuge.is_some() { home_army } else { 0 };
+        if leaving_home + joined == 0 {
+            return;
+        }
+        let attacker_army_units = a;
+        let (free, pursuit) = self.retreat_hits(a, attacker_army_units, dice);
+        // Spread the hits over the retreating armies (home armies as one, joined ones).
+        let mut parts = vec![leaving_home];
+        parts.extend(b.defenders.iter().map(|x| x.2));
+        let loss = Self::allocate(&parts, free + pursuit);
+        let total: u32 = loss.iter().sum();
+        let pursuit_part = pursuit.min(total);
+        // Home armies: losses come out of the armies there (not the garrison).
+        if loss[0] > 0 {
+            let mut left = loss[0];
+            for m in self.marshals.iter_mut().filter(|m| m.territory == Some(b.to)) {
+                let cut = left.min(m.units);
+                m.units -= cut;
+                left -= cut;
+            }
+            self.armies[b.to as usize] -= loss[0];
+            let (player, territory, count) = (b.defender, b.to, loss[0]);
+            sink.emit(|| Event::Pursuit { player, territory, count, pursuit: pursuit_part.min(count) });
+        }
+        for (i, x) in b.defenders.iter().enumerate() {
+            let l = loss[i + 1];
+            if l > 0 {
+                self.armies[x.1 as usize] -= l;
+                self.marshals[x.0 as usize].units -= l;
+                let (player, territory) = (b.defender, x.1);
+                sink.emit(|| Event::Pursuit { player, territory, count: l, pursuit: 0 });
+            }
+        }
+        // Armies on the target move to the refuge; joined armies just withdraw.
+        let home_ids: Vec<MarshalId> = self.marshals.iter().filter(|m| m.territory == Some(b.to)).map(|m| m.id).collect();
+        for id in home_ids {
+            let units = self.marshals[id as usize].units;
+            match refuge {
+                Some(r) => {
+                    self.armies[b.to as usize] -= units;
+                    self.armies[r as usize] += units;
+                    self.marshals[id as usize].territory = Some(r);
+                    let player = b.defender;
+                    sink.emit(|| Event::ArmyMoved { player, marshal: id, from: b.to, to: r, count: units });
+                }
+                None if units == 0 => self.lose_in_battle(id, dice, sink),
+                None => {}
+            }
+        }
+        for x in &b.defenders {
+            if self.marshals[x.0 as usize].units == 0 {
+                self.lose_in_battle(x.0, dice, sink);
+            }
+        }
+        let (player, territory) = (b.defender, b.to);
+        sink.emit(|| Event::Retreat { player, territory, attacker: false, to: refuge });
+        if let Some(bb) = self.battle.as_mut() {
+            bb.defenders.clear();
+        }
+        if self.armies[b.to as usize] == 0 {
+            self.attacker_wins(dice, sink);
+        }
+    }
+
+    fn attacker_wins<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
+        let p = self.current;
+        let b = self.battle.take().expect("in battle");
+        let lead = b.attackers[0].0;
+        sink.emit(|| Event::ArmyBattle { attacker: Some(lead), defender: b.defending_marshal, attacker_won: true });
+        for x in &b.defenders {
+            if self.marshals[x.0 as usize].units == 0 {
+                self.lose_in_battle(x.0, dice, sink);
+            }
+        }
+        // Defending marshals on the target lost their armies there.
+        let caught: Vec<MarshalId> = self.marshals.iter().filter(|m| m.territory == Some(b.to)).map(|m| m.id).collect();
+        for id in caught {
+            self.lose_in_battle(id, dice, sink);
+        }
+        sink.emit(|| Event::Conquered { player: p, from: b.from, to: b.to, previous_owner: b.defender });
+        let over = self.take_territory(b.to, sink);
+        for &(id, t, n) in &b.attackers {
+            if n == 0 {
+                if self.marshals[id as usize].units == 0 {
+                    self.lose_in_battle(id, dice, sink);
+                }
+                continue;
+            }
+            self.armies[t as usize] -= n;
+            self.armies[b.to as usize] += n;
+            let m = &mut self.marshals[id as usize];
+            m.units = n;
+            m.territory = Some(b.to);
+            m.moves_left = 0;
+            sink.emit(|| Event::ArmyMoved { player: p, marshal: id, from: t, to: b.to, count: n });
+        }
+        self.award_win(lead, sink);
+        if over {
+            self.finish(EndReason::Conquest, sink);
+        } else {
+            self.phase = if self.hands[p as usize].len() >= self.rules.elimination_trade_hand { Phase::ForcedTrade } else { Phase::Attack };
+        }
+    }
+
+    fn end_battle_defended<D: Dice + ?Sized, S: EventSink>(&mut self, b: ArmyBattle, dice: &mut D, sink: &mut S) {
+        sink.emit(|| Event::ArmyBattle { attacker: Some(b.attackers[0].0), defender: b.defending_marshal, attacker_won: false });
+        for &(id, _, _) in &b.attackers {
+            if self.marshals[id as usize].units == 0 {
+                self.lose_in_battle(id, dice, sink);
+            }
+        }
+        if let Some(d) = b.defending_marshal {
+            if self.marshals[d as usize].territory.is_some() {
+                self.award_win(d, sink);
+            }
+        }
+        self.phase = Phase::Attack;
+    }
+
+    fn attacker_loses<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
+        let b = self.battle.take().expect("in battle");
+        self.end_battle_defended(b, dice, sink);
+    }
+
+    /// `RetreatBattle`: the attacking armies stay where they attacked from, after a free round
+    /// of hits and pursuit by the defending armies.
+    fn attacker_retreats<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
+        let p = self.current;
+        let (_, d) = self.battle_strength();
+        let b = self.battle.clone().expect("in battle");
+        let defender_armies = self.army_units_at(b.to) + b.defenders.iter().map(|x| x.2).sum::<u32>();
+        let (free, pursuit) = self.retreat_hits(d, defender_armies, dice);
+        let att: Vec<u32> = b.attackers.iter().map(|x| x.2).collect();
+        let loss = Self::allocate(&att, free + pursuit);
+        let mut pursuit_left = pursuit.min(loss.iter().sum());
+        for (i, &(id, t, _)) in b.attackers.iter().enumerate() {
+            let l = loss[i];
+            if l == 0 {
+                continue;
+            }
+            self.armies[t as usize] -= l;
+            self.marshals[id as usize].units -= l;
+            let pu = pursuit_left.min(l);
+            pursuit_left -= pu;
+            sink.emit(|| Event::Pursuit { player: p, territory: t, count: l, pursuit: pu });
+        }
+        sink.emit(|| Event::Retreat { player: p, territory: b.to, attacker: true, to: None });
+        self.battle = None;
+        self.end_battle_defended(b, dice, sink);
     }
 
     fn finish<S: EventSink>(&mut self, reason: EndReason, sink: &mut S) {

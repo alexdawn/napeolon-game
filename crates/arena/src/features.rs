@@ -96,7 +96,11 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
             s.armies[*from as usize] -= count;
             s.armies[*to as usize] += count;
         }
-        Event::ArmyBattle { .. }
+        // Battle ruleset: losses away from the battle's two territories.
+        Event::ArmyLosses { territory, count, .. } | Event::Pursuit { territory, count, .. } => {
+            s.armies[*territory as usize] -= count;
+        }
+        Event::Retreat { .. } | Event::ArmyBattle { .. }
         | Event::MarshalVictory { .. }
         | Event::MarshalLevel { .. }
         | Event::MarshalLost { .. }

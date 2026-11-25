@@ -215,7 +215,7 @@ fn a_destroyed_army_loses_its_marshal_who_returns_later() {
     let mut ev = Vec::new();
     s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut Fixed(false), &mut ev).unwrap();
     assert_eq!(s.marshals[0].territory, None);
-    assert!(ev.contains(&Event::MarshalLost { player: 0, marshal: 0, territory: a }));
+    assert!(ev.contains(&Event::MarshalLost { player: 0, marshal: 0, territory: a, fate: None }));
     assert_eq!(s.marshals[3].wins, 1, "the defending marshal won");
     assert!(s.armies[a as usize] >= 1, "one unit stayed behind to hold the territory");
     // Back after `return_turns` of its owner's turns, on the owner's largest territory.
@@ -297,4 +297,155 @@ fn random_games_keep_marshal_invariants() {
         }
         assert!(marches > 0);
     }
+}
+
+/// Random play with army battles (marshals, forage, joining, retreats): the same invariants.
+#[test]
+fn random_battle_games_keep_invariants() {
+    for seed in 0..40 {
+        let rules = RulesConfig {
+            forage: ForageRules { enabled: seed % 2 == 0, ..Default::default() },
+            marshals: MarshalRules { enabled: true, ..Default::default() },
+            battles: engine::rules::BattleRules { enabled: true, ..Default::default() },
+            ..Default::default()
+        };
+        let mut s = GameState::new(twin_seas(), Arc::new(rules), 4, seed);
+        let mut dice = RngDice::for_game(seed);
+        let mut r = Rng::new(seed);
+        while !s.is_over() && s.turn < 300 {
+            let legal = s.legal_actions();
+            let a = *r.choose(&legal).unwrap();
+            let mut ev = Vec::new();
+            s.apply(a, &mut dice, &mut ev).unwrap();
+            for t in 0..s.map.num_territories() as u16 {
+                assert!(s.army_units_at(t) <= s.armies[t as usize], "seed {seed}: army units within totals after {a:?} {ev:?}");
+                if !matches!(s.phase, Phase::Occupy { .. }) {
+                    assert!(s.armies[t as usize] >= 1, "seed {seed}: territory {t} empty after {a:?}: {ev:?}");
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- battles (step 3)
+
+fn battles_on(mut s: GameState) -> GameState {
+    let mut r = (*s.rules).clone();
+    r.battles = engine::rules::BattleRules { enabled: true, ..Default::default() };
+    s.rules = Arc::new(r);
+    s
+}
+
+#[test]
+fn army_battles_are_fought_in_rounds_until_a_side_falls() {
+    let s0 = GameState::new(twin_seas(), Arc::new(on()), 2, 1);
+    let (a, b) = neighbours(&s0);
+    let mut s = battles_on(duel(a, b));
+    s.armies[a as usize] = 11;
+    s.marshals[0].units = 10;
+    s.armies[b as usize] = 8; // garrison only (player 1's armies stand on b with 0 units)
+    let mut dice = Fixed(true);
+    let mut ev = Vec::new();
+    s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut dice, &mut ev).unwrap();
+    // One round = 3 rolls; the attacker wins each (2 defender losses): 8 -> 2.
+    assert_eq!(s.phase, Phase::Battle);
+    assert_eq!(s.battle_strength(), (10, 2));
+    assert_eq!(s.legal_actions(), vec![Action::ContinueBattle, Action::RetreatBattle]);
+    ev.clear();
+    s.apply(Action::ContinueBattle, &mut dice, &mut ev).unwrap();
+    assert_eq!(s.owner[b as usize], 0);
+    assert_eq!(s.marshals[0].territory, Some(b));
+    assert_eq!(s.marshals[0].units, 10);
+    assert!(s.battle.is_none());
+    assert!(ev.iter().any(|e| matches!(e, Event::ArmyBattle { attacker: Some(0), attacker_won: true, .. })));
+}
+
+#[test]
+fn an_attacker_can_retreat_and_keeps_its_army_home() {
+    let s0 = GameState::new(twin_seas(), Arc::new(on()), 2, 1);
+    let (a, b) = neighbours(&s0);
+    let mut s = battles_on(duel(a, b));
+    s.armies[a as usize] = 11;
+    s.marshals[0].units = 10;
+    s.armies[b as usize] = 20;
+    let mut dice = Fixed(false);
+    s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut dice, &mut ()).unwrap();
+    assert_eq!(s.battle_strength(), (4, 20), "3 rolls, 2 attacker losses each");
+    let mut ev = Vec::new();
+    s.apply(Action::RetreatBattle, &mut dice, &mut ev).unwrap();
+    assert_eq!(s.phase, Phase::Attack);
+    assert_eq!(s.marshals[0].territory, Some(a));
+    assert_eq!(s.marshals[0].units, 4, "these dice never hit in the free round or pursuit");
+    assert_eq!(s.marshals[0].moves_left, 0);
+    assert!(ev.iter().any(|e| matches!(e, Event::Retreat { attacker: true, .. })));
+    assert!(ev.iter().any(|e| matches!(e, Event::ArmyBattle { attacker_won: false, .. })));
+}
+
+#[test]
+fn armies_next_to_the_battle_join_it() {
+    let s0 = GameState::new(twin_seas(), Arc::new(on()), 2, 1);
+    let (a, b) = neighbours(&s0);
+    let mut s = battles_on(duel(a, b));
+    // Another army of player 0 next to b (not on a), and a defending army of player 1 next to b.
+    let c = s.map.neighbours(b).iter().copied().find(|&t| t != a && s.owner[t as usize] == 0).unwrap();
+    let d = s.map.neighbours(b).iter().copied().find(|&t| t != a && t != c).unwrap();
+    s.owner[d as usize] = 1;
+    s.territory_count = vec![s.territory_count[0] - 1, s.territory_count[1] + 1];
+    s.armies[a as usize] = 6;
+    s.marshals[0].units = 5;
+    s.armies[c as usize] = 6;
+    s.marshals[1].territory = Some(c);
+    s.marshals[1].units = 5;
+    s.armies[d as usize] = 4;
+    s.marshals[4].territory = Some(d); // player 1's second marshal
+    s.marshals[4].units = 3;
+    s.armies[b as usize] = 3;
+    let mut dice = Fixed(true);
+    s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut dice, &mut ()).unwrap();
+    // 10 attackers (5 + 5) against 3 on b plus 3 joined from d. Losses fall on the joined army
+    // first: after one round (6 defender losses) both are gone and b falls.
+    assert_eq!(s.owner[b as usize], 0);
+    assert_eq!(s.marshals[0].territory, Some(b));
+    assert_eq!(s.marshals[1].territory, Some(b), "the joined army moves in too");
+    assert_eq!(s.armies[c as usize], 1, "it left one unit behind");
+    assert_eq!(s.marshals[4].territory, None, "the joined defending army was destroyed");
+    assert!(s.armies[d as usize] >= 1);
+}
+
+#[test]
+fn defenders_retreat_when_the_battle_is_lost() {
+    let s0 = GameState::new(twin_seas(), Arc::new(on()), 2, 1);
+    let (a, b) = neighbours(&s0);
+    let mut s = battles_on(duel(a, b));
+    // Player 1 owns a refuge next to b.
+    let r = s.map.neighbours(b).iter().copied().find(|&t| t != a).unwrap();
+    s.owner[r as usize] = 1;
+    s.territory_count = vec![s.territory_count[0] - 1, s.territory_count[1] + 1];
+    s.armies[a as usize] = 19;
+    s.marshals[0].units = 18;
+    s.armies[b as usize] = 9;
+    s.marshals[3].units = 8; // garrison 1 on b
+    let mut dice = Fixed(true);
+    let mut ev = Vec::new();
+    s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut dice, &mut ev).unwrap();
+    // After a round b holds 3 (garrison gone, army 3): holding chance is tiny, so the army
+    // withdraws to the refuge and b, now empty, falls.
+    assert_eq!(s.marshals[3].territory, Some(r));
+    assert!(ev.iter().any(|e| matches!(e, Event::Retreat { attacker: false, to: Some(t), .. } if *t == r)));
+    assert_eq!(s.owner[b as usize], 0);
+}
+
+#[test]
+fn a_destroyed_army_loses_its_marshal_killed_or_captured() {
+    let s0 = GameState::new(twin_seas(), Arc::new(on()), 2, 1);
+    let (a, b) = neighbours(&s0);
+    let mut s = battles_on(duel(a, b));
+    s.armies[a as usize] = 3;
+    s.marshals[0].units = 2;
+    s.armies[b as usize] = 20;
+    let mut ev = Vec::new();
+    // These dice roll 1 for the fate: killed (returns after twice the usual wait).
+    s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut Fixed(false), &mut ev).unwrap();
+    assert!(ev.contains(&Event::MarshalLost { player: 0, marshal: 0, territory: a, fate: Some(Fate::Killed) }));
+    assert_eq!(s.marshals[0].away, 2 * s.rules.marshals.return_turns);
 }
