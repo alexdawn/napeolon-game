@@ -1,0 +1,13 @@
+[package]
+name = "play"
+description = "Local server for human play (hot seat and against AIs) in the browser"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+engine = { path = "../engine" }
+ai = { path = "../ai" }
+arena = { path = "../arena" }
+serde.workspace = true
+serde_json.workspace = true
