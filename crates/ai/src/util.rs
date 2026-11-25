@@ -69,6 +69,8 @@ pub fn fmt_action(s: &GameState, a: &Action) -> String {
         Action::Load { ship, from, count } => format!("load {count} from {} onto ship {ship}", n(from)),
         Action::MoveShip { ship, to } => format!("move ship {ship} to {}", s.map.sea_name(*to)),
         Action::Unload { ship, to } => format!("unload ship {ship} on {}", n(to)),
+        Action::MarchArmy { marshal, to } => format!("march army {marshal} to {}", n(to)),
+        Action::LevelUp { marshal, skill } => format!("level marshal {marshal} in {skill:?}"),
     }
 }
 

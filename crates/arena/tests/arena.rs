@@ -87,6 +87,17 @@ fn replay_and_check(log: &[u8], map: &Map) {
                             armies[u("from")] -= u("count") as i64;
                             armies[u("to")] += u("count") as i64;
                         }
+                        "army_moved" => {
+                            assert_eq!(owner[u("to")], u("player"));
+                            armies[u("from")] -= u("count") as i64;
+                            armies[u("to")] += u("count") as i64;
+                        }
+                        "army_battle" | "marshal_victory" | "marshal_level" | "marshal_lost" | "marshal_placed"
+                        | "reinforcements_lost" => {}
+                        "attrition" => {
+                            assert_eq!(owner[u("territory")], u("player"));
+                            armies[u("territory")] -= u("count") as i64;
+                        }
                         "ship_built" => {
                             assert!(ships.insert(u("ship"), (u("player"), u("zone"), 0)).is_none());
                         }
@@ -446,4 +457,100 @@ fn mcts_tree_reuse_is_deterministic_and_reuses() {
     let a = strip(log_game(twin_seas(), &specs, 8));
     assert_eq!(a, strip(log_game(twin_seas(), &specs, 8)));
     assert!(a.contains("\"reused_visits\""), "some decision should reuse the previous tree");
+}
+
+/// Forage ruleset: logs with attrition events replay to the engine's state, and the feature
+/// dump replays them too.
+#[test]
+fn forage_games_replay() {
+    let map_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/twin-seas.json");
+    use engine::rules::AttritionTiming::*;
+    let mut attrition = 0;
+    for seed in 0..6 {
+        let timing = [StartOfTurn, EndOfTurn, EndOfRound][seed as usize % 3];
+        let forage = engine::rules::ForageRules { enabled: true, winter_every: 4, attrition_timing: timing, ..Default::default() };
+        let lineup = if seed < 3 { ["greedy", "aggressive", "hahn", "wolf"] } else { ["greedy", "mcts:iterations=20,selection=puct,rollout_policy=greedy", "aggressive", "greedy"] };
+        let (mut a, labels) = agents(&lineup);
+        let rules = RulesConfig { forage: forage.clone(), ..Default::default() };
+        let ms = MatchSpec { map: twin_seas(), map_file: Some(map_path.into()), rules: Arc::new(rules), seed };
+        let mut buf = Vec::new();
+        play_match(&ms, &mut a, &labels, Some(&mut buf), true).unwrap();
+        let text = std::str::from_utf8(&buf).unwrap();
+        attrition += text.matches("\"attrition\"").count();
+        replay_and_check(&buf, &twin_seas());
+        arena::features::rows_from_log(text, "forage", 2).unwrap();
+    }
+    assert!(attrition > 0, "aggressive stacking should cause attrition");
+}
+
+/// Marshal ruleset: every agent kind plays legal games (with and without forage, on a land map
+/// and the Europe map), logs replay to the engine's totals, the setup and turn_end lines carry
+/// marshal snapshots, and greedy marches and levels its armies.
+#[test]
+fn marshal_games_replay() {
+    let maps = [
+        (twin_seas(), concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/twin-seas.json")),
+        (
+            Arc::new(Map::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/europe-napoleonic.json"))).unwrap()),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/europe-napoleonic.json"),
+        ),
+    ];
+    let mut text_all = String::new();
+    for seed in 0..6u64 {
+        let (map, path) = &maps[seed as usize % 2];
+        let rules = RulesConfig {
+            forage: engine::rules::ForageRules { enabled: seed % 3 != 0, ..Default::default() },
+            marshals: engine::rules::MarshalRules { enabled: true, ..Default::default() },
+            ..Default::default()
+        };
+        let lineup = if seed < 4 {
+            ["greedy", "wolf", "hahn", "aggressive"]
+        } else {
+            ["random", "passive", "greedy", "mcts:iterations=20,selection=puct,rollout_policy=greedy"]
+        };
+        let (mut a, labels) = agents(&lineup);
+        let ms = MatchSpec { map: map.clone(), map_file: Some((*path).into()), rules: Arc::new(rules), seed };
+        let mut buf = Vec::new();
+        play_match(&ms, &mut a, &labels, Some(&mut buf), true).unwrap();
+        replay_and_check(&buf, map);
+        let text = String::from_utf8(buf).unwrap();
+        arena::features::rows_from_log(&text, "marshals", 2).unwrap();
+        let setup: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(setup["marshals"].as_array().unwrap().len(), 12);
+        text_all.push_str(&text);
+    }
+    for k in ["\"kind\":\"march_army\"", "\"kind\":\"level_up\"", "\"kind\":\"army_battle\"", "\"marshals\":["] {
+        assert!(text_all.contains(k), "{k} never appears");
+    }
+}
+
+/// With marshals on, hahn, wolf and aggressive use their armies too (marshal_util), not only
+/// greedy.
+#[test]
+fn every_main_agent_marches_its_armies() {
+    let lineup = ["hahn", "wolf", "aggressive", "greedy"];
+    let mut marched = [0u32; 4];
+    for seed in 0..4u64 {
+        let rules = RulesConfig {
+            forage: engine::rules::ForageRules { enabled: seed % 2 == 0, ..Default::default() },
+            marshals: engine::rules::MarshalRules { enabled: true, ..Default::default() },
+            ..Default::default()
+        };
+        // Rotate seats so each agent plays every seat.
+        let specs: Vec<&str> = (0..4).map(|i| lineup[(i + seed as usize) % 4]).collect();
+        let (mut a, labels) = agents(&specs);
+        let ms = MatchSpec { map: twin_seas(), map_file: None, rules: Arc::new(rules), seed };
+        let mut buf = Vec::new();
+        play_match(&ms, &mut a, &labels, Some(&mut buf), false).unwrap();
+        for l in std::str::from_utf8(&buf).unwrap().lines() {
+            let v: Value = serde_json::from_str(l).unwrap();
+            if v["type"] == "action" && v["action"]["kind"] == "march_army" {
+                let seat = v["player"].as_u64().unwrap() as usize;
+                marched[(seat + seed as usize) % 4] += 1;
+            }
+        }
+    }
+    for (i, n) in marched.iter().enumerate() {
+        assert!(*n > 0, "{} never marched", lineup[i]);
+    }
 }

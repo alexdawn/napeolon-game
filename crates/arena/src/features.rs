@@ -88,6 +88,18 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
             s.territory_count[*player as usize] += 1;
             s.territory_count[*previous_owner as usize] -= 1;
         }
+        Event::Attrition { territory, count, .. } => s.armies[*territory as usize] -= count,
+        // Marshal ruleset: armies are an overlay on the totals; only their moves change totals.
+        Event::ArmyMoved { from, to, count, .. } => {
+            s.armies[*from as usize] -= count;
+            s.armies[*to as usize] += count;
+        }
+        Event::ArmyBattle { .. }
+        | Event::MarshalVictory { .. }
+        | Event::MarshalLevel { .. }
+        | Event::MarshalLost { .. }
+        | Event::MarshalPlaced { .. }
+        | Event::ReinforcementsLost { .. } => {}
         Event::Moved { from, to, count, .. } => {
             s.armies[*from as usize] -= count;
             s.armies[*to as usize] += count;
@@ -177,6 +189,8 @@ pub fn rows_from_log(text: &str, label: &str, every: u32) -> Result<GameRows, St
     s.hands = vec![Vec::new(); np];
     s.trades = 0;
     s.ships.clear();
+    // Marshals aren't rebuilt (features use territory totals only).
+    s.marshals.clear();
 
     // (turn, round, alive count, per-player features) awaiting the result.
     let mut snaps: Vec<(u32, u32, usize, Vec<[f64; NUM]>)> = Vec::new();

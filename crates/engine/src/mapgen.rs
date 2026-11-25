@@ -147,6 +147,7 @@ pub fn generate(cfg: &MapGenConfig, seed: u64) -> Result<Map, MapError> {
             region: region[i] as u16,
             x: pts[i].0.round(),
             y: pts[i].1.round(),
+            forage: None,
         })
         .collect();
     let adjacency = edges.iter().map(|&(a, b, _)| [a as TerritoryId, b as TerritoryId]).collect();

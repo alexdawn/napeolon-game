@@ -73,6 +73,85 @@ Supply is a **count per territory**, not a supply-line search:
 - **Winter** (optional, every 4th round): limits are halved, so campaigning seasons end.
 - **Sieges:** see Fortresses.
 
+**Implemented (step 1, `RulesConfig.forage`, off by default):**
+- **Limit:** a territory's map `forage` value if it has one, otherwise `base + floor(bonus_scale × region bonus / region size)` with `base` 3 and `bonus_scale` 2 (a territory in a rich region, big bonus for its size, feeds more). On the generic maps the region term is almost always 1, so the limit is 4 nearly everywhere. The Napoleonic Europe map has hand-set values (below).
+- **Attrition:** `ceil(excess / divisor)` (`divisor` 4), never below 1 army, logged as an `attrition` event.
+- **Timing** (`attrition_timing`), default `start_of_turn`:
+  - `start_of_turn`: paid at the start of the owner's turn, before income. Stacks held through the opponents' turns pay; placing and attacking in the same turn is free, so a player can concentrate to fight but not sit on a concentration. Each player is charged at the same point of their own turn, so no seat is favoured.
+  - `end_of_turn`: paid after attacking and fortifying. Also seat-neutral, but leftover placements pay at once, before they could ever defend.
+  - `end_of_round`: a supply phase after the last seat, for everyone at once. Thematic, but seat-unfair with our fixed turn order: the last seat's fresh placements pay immediately, while the first seat's had a whole round to be used or moved. It stays as a low-priority option. It only becomes reasonable if turn order varies per round (for example, a future bid for turn order, as in Shogun), because then no seat is always last. (In the short check the seat differences stayed within noise; see `docs/notes.md`.)
+- **Decision (2026-11-24):** `start_of_turn` is the rule: attrition at the start of the owner's next turn, before reinforcements.
+- **Winter:** `winter_every` rounds (0 = off) multiply limits by `winter_factor` (0.5), map values included.
+- Marshal trains, cities and depots wait for steps 2 and 5. Results: `docs/notes.md`, "Napoleonic step 1: forage" and its follow-up.
+
+**Napoleonic Europe forage values.** Set by hand from three things, judged for c. 1800: climate and growing season, population density (an army foraged off peasants' stores, so people meant food), and arable land against mountain, forest, marsh and steppe. Sources are general historical geography rather than data: the well-known contrasts of the period (Flanders, Lombardy and the Paris basin as Europe's granaries and densest countryside; the Spanish meseta where "large armies starve, small ones are beaten"; the Polish and Lithuanian mud and forest of 1806-07 and 1812; Alpine, Balkan and Scandinavian uplands), checked against modern arable-land and 1800 population-density maps from memory. Treat them as a plausible first pass, not as measured data.
+
+The scale matches the default formula so the rules stay comparable: on this map the formula gives 3–4 (mean 3.8, total 233); the hand values run 2–7 (mean 4.1, total 253). 7 is the richest farmland of the period, 2 is land where large armies starve. They live in `tools/mapbuild/configs.py` (`EU_FORAGE`, with a reason each), and the builder writes them into the map.
+
+| territory | forage | reason |
+|---|---|---|
+| Ireland | 5 | densely peopled (about 5 million), potatoes and grain; wet |
+| Northern England | 5 | dense, industrialising towns; upland pasture in the Pennines |
+| Scotland | 3 | Lowlands farmed, Highlands thinly peopled on poor soils |
+| Southern England | 7 | the richest farmland and densest countryside of the isles, London market |
+| Wales | 3 | upland pasture, thin population |
+| Andalusia | 4 | fertile Guadalquivir valley, but dry hot summers |
+| Aragon and Catalonia | 4 | Catalonia rich and populous, Aragon arid |
+| León and Galicia | 3 | poor uplands; Galicia crowded but subsistence farming |
+| Morocco | 3 | semi-arid, little surplus within reach of an army |
+| New Castile | 2 | the meseta: dry, empty and poor, where large armies starve |
+| Portugal | 4 | coastal farming and the Lisbon region; poor interior |
+| Aquitaine | 5 | Garonne valley grain and wine |
+| Brittany and Normandy | 6 | Normandy's rich pasture and grain (Brittany poorer) |
+| Burgundy and Lyonnais | 6 | Saône valley grain and wine, dense |
+| Champagne and Lorraine | 6 | open grain plains, the invasion route into France |
+| Languedoc | 4 | dry Mediterranean, vines more than grain |
+| Provence and Corsica | 3 | dry and mountainous |
+| Île-de-France and Picardy | 7 | the Paris basin, France's richest grain land |
+| Baden and the Palatinate | 6 | upper Rhine valley, dense and fertile |
+| Bavaria | 5 | Danube farmland |
+| Brabant and Flanders | 7 | the most densely peopled and intensively farmed land in Europe |
+| Holland | 6 | very dense and rich, if food-importing |
+| Switzerland | 3 | the Alps: little grain, narrow valleys |
+| Westphalia and Hanover | 5 | mixed farming; heath and moor in the north |
+| Brandenburg | 4 | sandy soils, the 'sandbox of the Holy Roman Empire' |
+| East Prussia | 4 | grain exporter, but sparsely peopled |
+| Pomerania and Posen | 4 | grain plains, thin settlement |
+| Saxony | 6 | dense, fertile and industrious |
+| Silesia | 5 | dense, fertile Oder valley |
+| Warsaw | 3 | poor peasantry, bad roads, mud; the hungry winter campaign of 1806-07 |
+| Austria | 5 | Danube valley and Vienna |
+| Bohemia | 6 | fertile and dense |
+| Hungary | 5 | the great plain's grain, but sparse |
+| Illyria | 3 | karst uplands |
+| Transylvania | 3 | uplands and forest |
+| Lombardy-Venetia | 7 | the irrigated Po valley, Italy's richest land |
+| Naples | 5 | fertile Campania, poor interior |
+| Papal States | 4 | Apennines, with fertile Romagna |
+| Piedmont | 5 | upper Po valley, Alpine fringe |
+| Sardinia | 2 | poor and malarial |
+| Sicily | 4 | grain island, large estates |
+| Tuscany | 5 | intensively farmed hills |
+| Denmark | 5 | grain and cattle |
+| Finland | 2 | forest and lakes, thinly peopled, short summers |
+| Norway | 2 | mountains and fjords, imported grain |
+| Sweden | 3 | thin settlement outside the south |
+| Crimea and the Steppe | 3 | steppe, newly settled |
+| Ingria | 3 | St Petersburg on forest and marsh, poor soils |
+| Kyiv and Volhynia | 4 | black earth, but sparsely peopled |
+| Lithuania | 3 | forest and poor roads; the starving advance of 1812 |
+| Livonia | 3 | forest and marsh, grain exported through Riga |
+| Muscovy | 4 | the populous core, on poor soils with long winters |
+| White Russia | 3 | forest and marsh |
+| Albania and Epirus | 2 | mountains, subsistence farming |
+| Anatolia | 3 | dry plateau, coastal plains far apart |
+| Greece | 3 | rocky, little grain |
+| Macedonia | 3 | uplands and coastal plains |
+| Moldavia | 4 | grain lands |
+| Rumelia | 4 | Thracian plains, Istanbul |
+| Serbia | 3 | forested uplands |
+| Wallachia | 4 | Danube plain grain |
+
 Garrisons are capped at 6 anyway, so forage mainly bites armies and stacks of armies. The effect: a big army must keep moving into fresh territory or sit near its depots, and two marshals can't share a territory for long. Deep offensives slow as they outrun their bases, as in Russia 1812.
 
 ## Marching to the guns
@@ -104,7 +183,33 @@ As in Shogun, marshals earn movement by winning battles (skirmishes don't count)
 | 6–8 | 3 |
 | 9+ | 4 (cap) |
 
-A veteran marshal is an asset worth protecting, and a reason to risk a battle. Optionally, every 3 wins also adds +1 to his army's forage train or one more unit of command.
+A veteran marshal is an asset worth protecting, and a reason to risk a battle.
+
+**Two skills.** A marshal has two skills that grow with victories: **movement** (1 to 4, as in the table) and **supply** (his forage train, the extra armies his territory feeds, say +4 rising by +2 a level to +10). Each battle won earns a level, and the player **chooses which skill** it goes to (the table above then counts levels in movement, not battles). This gives two kinds of veteran:
+- **Fast raiders** (movement): reach, strike deep, march to the guns from further away, but must keep moving or starve.
+- **Heavy armies** (supply): slow, but can sit on a front, hold a big concentration, or besiege a fortress without bleeding.
+
+It's a real decision for the AI, with long-term consequences: which theatre the marshal serves, what the opponents' marshals are, and whether the war ahead is one of manoeuvre or of sieges. It suits the plan's operation and theatre ideas (a heavy marshal anchors a theatre; a fast one is the reserve the coordinator sends where it's needed).
+
+## Marshals: implemented (step 2)
+
+`RulesConfig.marshals` (off by default; omitted from serialised configs when default). Choices made for the first version:
+
+- **Armies are an overlay on territory totals.** `armies[t]` still counts every unit on a territory (so battles, stats, features and replays keep working); each marshal leads `units` of them, and the rest are the territory's garrison.
+- **Start:** each player's 3 marshals stand on their 3 largest territories, leading all units there but one (up to 18). Movement 1, supply 0.
+- **Caps:** an army holds at most 18 units (rows and elites wait for step 4). A garrison may not be *raised* above 6 (placement, occupation, fortify); a garrison that starts above 6 isn't cut.
+- **Mustering:** a placement fills the territory's garrison up to 6, then its armies up to 18. What doesn't fit spills to the nearest own territories with room (breadth first over the map), and what fits nowhere is lost (`reinforcements_lost`). Card territory bonuses go only into the card's territory, as far as it has room. Spilling keeps agents that place whole pools legal.
+- **Garrisons** attack (`attack`/`blitz`) and fortify only with garrison units, keeping one back unless an army with units holds the territory. They move one step a turn: a territory a garrison took this turn can't attack or fortify again that turn, fortify is to an adjacent territory only, and occupying moves at most 6 (asking for more is clamped, so agents unaware of the caps stay legal).
+- **Armies** (`march_army`) march to an adjacent territory, up to their movement skill a turn. Into an own territory it is a move; into an enemy one an attack with every unit, fought to the end (retreat comes in step 3), which ends the army's turn. If the army is the only thing holding its territory, one unit stays behind. A win moves all survivors in.
+- **Experience:** a battle won by an army, attacking or defending (a defending army wins when the attack fails), gives its marshal one level to spend (`level_up`, any time in the owner's turn): movement 1 to 4, or supply 0 to 3 (train 4 + 2 per level, so +4 to +10). Levels beyond both maxima are not banked.
+- **Forage:** each marshal's train adds to the forage limit of the territory it stands on.
+- **Lost marshals (minimal version):** a marshal is lost when its attacking army is destroyed or its territory is taken. It returns after 3 of its owner's turns, with an empty army, on the owner's largest territory, keeping its skills. A player who is eliminated loses its marshals for good.
+- **Logs:** new actions `march_army`, `level_up`; events `army_moved` (changes totals), `army_battle` (after the `battle` an army took part in), `marshal_victory`, `marshal_level`, `marshal_lost`, `marshal_placed`, `reinforcements_lost`; the setup and `turn_end` lines carry a `marshals` snapshot (see `docs/log-format.md`).
+- **Agents:**
+  - greedy marches armies towards the best target they can take at its attack threshold, attacks with them, and levels supply when its army's territory is over the forage limit, movement when the nearest target is out of reach. Under forage it musters only what a territory (with trains) can feed, and a starving army with nothing in reach marches to fresh territory (the train moves with it).
+  - hahn, wolf and aggressive use armies through `crates/ai/src/marshal_util.rs`, our extension (their sources predate marshals): an army attacks by the agent's own rule (hahn's High Chance: more attackers than defenders, any target for Full Force and Random; aggressive's outnumbering rule, best odds first; wolf: P(win) at least 0.5, preferring its target continent), otherwise marches one step towards the nearest such target or out of starvation; levels by the same simple rule; placements clamped to the muster and forage room.
+  - MCTS keeps only the marches greedy finds useful and greedy's level choice in its coarse action set; its rollouts and priors are greedy's.
+  - passive and random don't use marshals deliberately, but play legal games.
 
 ## Mercenaries
 
@@ -154,8 +259,8 @@ Builds on `docs/rules-naval.md`:
 ## Staging
 
 Each step is a flag, measured on its own before the next:
-1. **Forage limits and attrition**, with Risk units and combat. Tests supply alone; armies should spread out.
-2. **Marshals:** armies, command limits, garrisons, movement by experience.
+1. ~~**Forage limits and attrition**, with Risk units and combat. Tests supply alone; armies should spread out.~~ Done (2026-11-24): stacks stay small and stalemates mostly end; see `docs/notes.md`.
+2. **Marshals:** armies, command limits, garrisons, movement by experience. First version done (2026-11-24, `RulesConfig.marshals`); see "Marshals: implemented (step 2)" below and `docs/notes.md`.
 3. **Battles:** marching to the guns, retreat with a free round of hits, pursuit.
 4. **Unit types and the army sheet** (rows, elites), A&A combat.
 5. **Cities, capital, treasury.**

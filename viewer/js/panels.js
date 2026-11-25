@@ -218,6 +218,14 @@ function eventText(e, namer) {
     case 'battle': return `Battle ${terr(e.from)} → ${terr(e.to)}: attacker lost ${e.attacker_losses}, defender lost ${e.defender_losses}${e.rolls != null ? ` in ${e.rolls} roll${e.rolls === 1 ? '' : 's'}` : ''}`;
     case 'conquered': return `${player(e.player)} conquered ${terr(e.to)} from ${player(e.previous_owner)}`;
     case 'moved': return `${player(e.player)} moved ${e.count} ${terr(e.from)} → ${terr(e.to)}`;
+    case 'army_moved': return `${player(e.player)}'s army ${e.marshal} marched ${e.count} ${terr(e.from)} → ${terr(e.to)}`;
+    case 'army_battle': return `Army battle: ${e.attacker != null ? `army ${e.attacker}` : 'garrison'} vs ${e.defender != null ? `army ${e.defender}` : 'garrison'}, ${e.attacker_won ? 'attacker won' : 'defender held'}`;
+    case 'marshal_victory': return `${player(e.player)}'s marshal ${e.marshal} won a battle`;
+    case 'marshal_level': return `${player(e.player)}'s marshal ${e.marshal} rose to ${e.skill} ${e.level}`;
+    case 'marshal_lost': return `${player(e.player)}'s marshal ${e.marshal} was lost at ${terr(e.territory)}`;
+    case 'marshal_placed': return `${player(e.player)}'s marshal ${e.marshal} took the field at ${terr(e.territory)} with ${e.units}`;
+    case 'reinforcements_lost': return `${player(e.player)} could not muster ${e.count} reinforcements`;
+    case 'attrition': return `${player(e.player)} lost ${e.count} to attrition on ${terr(e.territory)}`;
     case 'cards_traded': return `${player(e.player)} traded ${Array.isArray(e.cards) ? e.cards.map((c) => c.kind + (c.territory != null ? ` (${terr(c.territory)})` : '')).join(', ') : 'cards'} for ${e.armies} armies`;
     case 'card_drawn': return `${player(e.player)} drew a card${e.card ? `: ${e.card.kind}${e.card.territory != null ? ` (${terr(e.card.territory)})` : ''}` : ''}`;
     case 'eliminated': return `${player(e.player)} eliminated by ${player(e.by)}${e.cards_taken != null ? `, ${Array.isArray(e.cards_taken) ? e.cards_taken.length : e.cards_taken} cards taken` : ''}`;

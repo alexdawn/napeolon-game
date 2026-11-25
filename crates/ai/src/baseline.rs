@@ -1,9 +1,10 @@
 //! Baseline agents (ported in spirit from the old python repo). They are reference points for
 //! ratings and give the benchmarks something cheap to play.
 
+use crate::marshal_util;
 use crate::util::{best_trade, is_border, threat};
 use crate::{ActContext, Agent, Decision};
-use engine::{Action, GameState, Observation, Phase, PlayerId, Rng};
+use engine::{Action, GameState, Observation, Phase, PlayerId, Rng, TerritoryId};
 
 /// Uniform over the canonical legal actions.
 #[derive(Default)]
@@ -64,6 +65,18 @@ impl Agent for AggressiveAgent {
         if let Some(t) = best_trade(s, legal) {
             return Decision::new(t);
         }
+        // Marshal ruleset (our extension): armies attack what aggressive would, best odds first.
+        let rule = |s: &GameState, att: u32, to: TerritoryId| {
+            (att > s.armies[to as usize]).then(|| att as f64 / s.armies[to as usize] as f64)
+        };
+        if let Some(l) = marshal_util::level_up(s, legal, rule) {
+            return Decision::new(l);
+        }
+        if s.phase == Phase::Attack {
+            if let Some(a) = marshal_util::army_action(s, legal, rule) {
+                return Decision::new(a);
+            }
+        }
         let a = match s.phase {
             Phase::SetupPlace | Phase::Reinforce | Phase::PlaceAfterTrade => {
                 // Border territories; with none (possible on maps with seas), all of them.
@@ -73,7 +86,7 @@ impl Agent for AggressiveAgent {
                     .filter(|&t| !any_border || is_border(s, t))
                     .max_by_key(|&t| (s.armies[t as usize], std::cmp::Reverse(t)))
                     .unwrap();
-                let count = if s.phase == Phase::SetupPlace { 1 } else { s.pool };
+                let count = if s.phase == Phase::SetupPlace { 1 } else { marshal_util::place_count(s, t, s.pool) };
                 Action::Place { territory: t, count }
             }
             Phase::Attack => legal

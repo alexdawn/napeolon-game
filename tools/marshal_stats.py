@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Battles and army sizes from game logs, for the marshal ruleset (docs/rules-napoleonic.md).
+
+Usage: tools/marshal_stats.py runs/x/logs/*.jsonl
+
+Per run: games, mean player-turns, turn-limit share, battles per game split into army vs
+army, army vs garrison (either side) and garrison skirmishes (no army involved), the share of
+battles won by the attacker in each class, the mean largest stack (any territory), the mean
+size of fielded armies at turn ends, marshals lost per game and levels taken by skill.
+"""
+import json
+import sys
+from collections import Counter, defaultdict
+
+acc = defaultdict(float)
+skills = Counter()
+for path in sys.argv[1:]:
+    with open(path) as fh:
+        lines = [json.loads(l) for l in fh]
+    if not lines or lines[-1].get("type") != "result":
+        continue
+    acc["games"] += 1
+    acc["turns"] += lines[-1]["turns"]
+    acc["turn_limit"] += lines[-1]["reason"] == "turn_limit"
+    armies = list(lines[1]["armies"])
+    for l in lines:
+        if l["type"] == "action":
+            ev = l["events"]
+            for i, e in enumerate(ev):
+                k = e["kind"]
+                if k == "battle":
+                    nxt = ev[i + 1] if i + 1 < len(ev) else {}
+                    if nxt.get("kind") == "army_battle":
+                        cls = "army_army" if nxt["attacker"] is not None and nxt["defender"] is not None else "army_garrison"
+                        acc[cls] += 1
+                        acc[cls + "_won"] += nxt["attacker_won"]
+                    else:
+                        acc["skirmish"] += 1
+                        won = any(x["kind"] == "conquered" and x["to"] == e["to"] for x in ev[i + 1:])
+                        acc["skirmish_won"] += won
+                elif k == "marshal_lost":
+                    acc["lost"] += 1
+                elif k == "marshal_level":
+                    skills[e["skill"]] += 1
+                # totals for the largest stack
+                if k == "placed":
+                    armies[e["territory"]] += e["count"]
+                elif k == "battle":
+                    armies[e["from"]] -= e["attacker_losses"]
+                    armies[e["to"]] -= e["defender_losses"]
+                elif k in ("moved", "army_moved"):
+                    armies[e["from"]] -= e["count"]
+                    armies[e["to"]] += e["count"]
+                elif k == "attrition":
+                    armies[e["territory"]] -= e["count"]
+        elif l["type"] == "turn_end":
+            acc["snaps"] += 1
+            acc["max_stack"] += max(armies)
+            fielded = [m["units"] for m in l.get("marshals", []) if m["territory"] is not None]
+            if fielded:
+                acc["army_size"] += sum(fielded) / len(fielded)
+                acc["army_snaps"] += 1
+
+g = acc["games"]
+pct = lambda k: f"{acc[k + '_won'] / acc[k]:.0%}" if acc[k] else "-"
+print(f"games {int(g)}  turns {acc['turns'] / g:.0f}  turn-limit {acc['turn_limit'] / g:.0%}  "
+      f"battles/game: army-army {acc['army_army'] / g:.1f} ({pct('army_army')} attacker wins), "
+      f"army-garrison {acc['army_garrison'] / g:.1f} ({pct('army_garrison')}), "
+      f"skirmish {acc['skirmish'] / g:.1f} ({pct('skirmish')})")
+print(f"  mean largest stack {acc['max_stack'] / max(acc['snaps'], 1):.1f}  "
+      f"mean fielded army {acc['army_size'] / max(acc['army_snaps'], 1):.1f}  "
+      f"marshals lost/game {acc['lost'] / g:.1f}  levels: {dict(skills)}")

@@ -84,8 +84,12 @@ pub fn play_match(
         let (version, ruleset) = if spec.map.has_seas() { (2, "naval") } else { (1, "risk") };
         write_line(w, &json!({"type": "header", "version": version, "ruleset": ruleset, "map_id": spec.map.def.id,
             "map_file": spec.map_file, "seed": spec.seed, "rules": *spec.rules, "players": players}))?;
-        write_line(w, &json!({"type": "setup", "owner": state.owner, "armies": state.armies,
-            "current": state.current, "phase": state.phase.name()}))?;
+        let mut setup = json!({"type": "setup", "owner": state.owner, "armies": state.armies,
+            "current": state.current, "phase": state.phase.name()});
+        if !state.marshals.is_empty() {
+            setup["marshals"] = json!(state.marshals);
+        }
+        write_line(w, &setup)?;
     }
 
     let ctx = ActContext { trace: trace && log.is_some(), ..Default::default() };
@@ -121,9 +125,13 @@ pub fn play_match(
                 && (state.turn != turn || state.is_over());
             if turn_ended {
                 let st = state.stats();
-                write_line(w, &json!({"type": "turn_end", "turn": turn, "round": round, "player": seat,
+                let mut end = json!({"type": "turn_end", "turn": turn, "round": round, "player": seat,
                     "territories": st.territories, "armies": st.armies, "cards": st.cards,
-                    "income": st.income, "alive": st.alive}))?;
+                    "income": st.income, "alive": st.alive});
+                if !state.marshals.is_empty() {
+                    end["marshals"] = json!(state.marshals);
+                }
+                write_line(w, &end)?;
             }
         }
         decisions += 1;

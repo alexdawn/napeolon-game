@@ -1,0 +1,151 @@
+//! Marshal heuristics for `greedy` (Napoleonic ruleset, step 2): armies march towards the best
+//! target they can take, attack it, and spend their levels by a simple rule.
+//!
+//! - **Targets:** an enemy territory the army can take at `attack_threshold` with its attacking
+//!   units, valued by greedy's blitz score.
+//! - **Attack** (`MarchArmy` into an enemy territory): scored like a blitz with the army's units.
+//! - **Move** (`MarchArmy` into an own territory): the gain in the best discounted target value,
+//!   `max over targets of score * MARCH_DISCOUNT^steps`, where steps counts marches through own
+//!   territories to a territory next to the target; minus the attrition the move causes.
+//! - **Levels** are spent at once: supply when the army's territory is over its forage limit,
+//!   movement when the nearest target is beyond this turn's reach, otherwise movement until it
+//!   is maxed, then supply.
+//!
+//! All of this only runs with the marshal ruleset on.
+
+use crate::greedy::{GreedyAgent, IGNORED_SCORE};
+use engine::{Action, GameState, MarshalId, Skill, TerritoryId};
+
+/// Discount per march to a target.
+const MARCH_DISCOUNT: f64 = 0.8;
+/// Score of the level greedy picks (above everything, so levels are spent first).
+pub const LEVEL_SCORE: f64 = 1000.0;
+/// Marches searched for targets.
+const MAX_STEPS: u32 = 6;
+
+impl GreedyAgent {
+    /// Best discounted target value for an army of `attackers` standing on `at`, and the steps
+    /// to its nearest target (`u32::MAX` if none within reach).
+    fn march_value(&self, s: &GameState, at: TerritoryId, attackers: u32) -> (f64, u32) {
+        if attackers == 0 {
+            return (0.0, u32::MAX);
+        }
+        let me = s.current;
+        let n = s.map.num_territories();
+        // Steps from `at` through own territories (BFS).
+        let mut dist = vec![u32::MAX; n];
+        dist[at as usize] = 0;
+        let mut queue = vec![at];
+        let mut i = 0;
+        while i < queue.len() {
+            let t = queue[i];
+            i += 1;
+            if dist[t as usize] >= MAX_STEPS {
+                continue;
+            }
+            for &m in s.map.neighbours(t) {
+                if s.owner[m as usize] == me && dist[m as usize] == u32::MAX {
+                    dist[m as usize] = dist[t as usize] + 1;
+                    queue.push(m);
+                }
+            }
+        }
+        let (mut best, mut nearest) = (0.0f64, u32::MAX);
+        for e in 0..n {
+            if s.owner[e] == me {
+                continue;
+            }
+            let steps = s.map.neighbours(e as TerritoryId).iter().map(|&m| dist[m as usize]).min().unwrap_or(u32::MAX);
+            if steps == u32::MAX {
+                continue;
+            }
+            let (score, p) = self.blitz_score(s, attackers, e as TerritoryId, None);
+            if p < self.cfg.attack_threshold || score <= 0.0 {
+                continue;
+            }
+            best = best.max(score * MARCH_DISCOUNT.powi(steps as i32));
+            nearest = nearest.min(steps);
+        }
+        (best, nearest)
+    }
+
+    /// Score of a `MarchArmy`, or `None` if greedy wouldn't play it.
+    pub(crate) fn march_score(&self, s: &GameState, marshal: MarshalId, to: TerritoryId) -> Option<f64> {
+        let m = s.marshals.get(marshal as usize)?;
+        let from = m.territory?;
+        let attackers = s.march_attackers(marshal);
+        if s.owner[to as usize] != s.current {
+            let (score, p) = self.blitz_score(s, attackers, to, None);
+            return (p >= self.cfg.attack_threshold && score > 0.0).then_some(score);
+        }
+        let (here, _) = self.march_value(s, from, attackers);
+        let (there, _) = self.march_value(s, to, attackers);
+        // Attrition at the destination (the army and its train arrive) against relief at the
+        // origin: a starving army with nothing in reach still moves to fresh territory.
+        let gain = there - here - self.cfg.loss_cost * crate::marshal_util::march_attrition_delta(s, marshal, to) as f64;
+        (gain > 1e-9).then_some(gain)
+    }
+
+    /// The level-up greedy plays now, if any (the first marshal with a level to spend).
+    pub(crate) fn best_level_up(&self, s: &GameState, legal: &[Action]) -> Option<Action> {
+        if !s.marshals_on() {
+            return None;
+        }
+        let r = &s.rules.marshals;
+        let m = s.marshals.iter().find(|m| {
+            m.owner == s.current && m.pending > 0 && m.territory.is_some() && (m.movement < r.movement_max || m.supply < r.supply_max)
+        })?;
+        let t = m.territory?;
+        let can_move = m.movement < r.movement_max;
+        let can_supply = m.supply < r.supply_max;
+        let starving = s.rules.forage.enabled && s.armies[t as usize] > s.forage_limit(t);
+        let (_, nearest) = self.march_value(s, t, s.march_attackers(m.id));
+        let far = nearest != u32::MAX && nearest > m.movement as u32;
+        let skill = if starving && can_supply {
+            Skill::Supply
+        } else if (far || !can_supply) && can_move {
+            Skill::Movement
+        } else if can_supply {
+            Skill::Supply
+        } else {
+            Skill::Movement
+        };
+        let a = Action::LevelUp { marshal: m.id, skill };
+        legal.contains(&a).then_some(a)
+    }
+
+    /// Score of a `LevelUp`: `LEVEL_SCORE` for greedy's pick, else ignored.
+    pub(crate) fn level_score(&self, s: &GameState, legal: &[Action], a: &Action) -> f64 {
+        if self.best_level_up(s, legal) == Some(*a) {
+            LEVEL_SCORE
+        } else {
+            IGNORED_SCORE
+        }
+    }
+
+    /// Fortify under the marshal ruleset: free garrison units one step, from the territory with
+    /// the most free units and no enemy neighbour (or else the most), to the adjacent own
+    /// territory with garrison room and the highest threat ratio.
+    pub(crate) fn marshal_fortify(&self, s: &GameState) -> Option<Action> {
+        let me = s.current;
+        let ratio = |t: TerritoryId| crate::util::threat(s, t) as f64 / s.armies[t as usize].max(1) as f64;
+        let from = s
+            .owned_by(me)
+            .filter(|&t| s.attack_units(t) > 0)
+            .max_by_key(|&t| (!crate::util::is_border(s, t), s.attack_units(t), std::cmp::Reverse(t)))?;
+        let to = s
+            .map
+            .neighbours(from)
+            .iter()
+            .copied()
+            .filter(|&t| s.owner[t as usize] == me && s.fortify_max(from, t) > 0 && crate::util::is_border(s, t))
+            .max_by(|&a, &b| ratio(a).total_cmp(&ratio(b)).then(b.cmp(&a)))?;
+        if crate::util::is_border(s, from) && ratio(from) >= ratio(to) {
+            return None;
+        }
+        let a = Action::Fortify { from, to, count: s.fortify_max(from, to) };
+        s.check(&a).ok()?;
+        Some(a)
+    }
+
+}

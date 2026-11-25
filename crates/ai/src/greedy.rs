@@ -23,6 +23,8 @@ pub(crate) fn odds() -> &'static BattleOdds {
 pub const IGNORED_SCORE: f64 = -1.0;
 /// Score given by `score_actions` to the best card trade (greedy always trades when it can).
 pub const TRADE_SCORE: f64 = 10.0;
+/// Turns of attrition a placement is charged for under the forage ruleset.
+pub const FORAGE_TURNS: f64 = 2.0;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -56,6 +58,10 @@ pub struct GreedyConfig {
     /// Armies a landing target is assumed to gain per turn waited.
     #[serde(skip_serializing_if = "is_one")]
     pub defender_growth: f64,
+    /// Forage ruleset: weight on the attrition a placement would cause (priced at `loss_cost`
+    /// per army over `FORAGE_TURNS` turns). Only matters when forage is on.
+    #[serde(skip_serializing_if = "is_one")]
+    pub forage_weight: f64,
     /// Bonus (fraction of the target's value) for a transport group's committed target.
     #[serde(skip_serializing_if = "is_default_commit_bonus")]
     pub commit_bonus: f64,
@@ -106,6 +112,7 @@ impl Default for GreedyConfig {
             naval_weight: 1.0,
             naval_discount: NAVAL_DISCOUNT,
             defender_growth: 1.0,
+            forage_weight: 1.0,
             commit_bonus: COMMIT_BONUS,
             commit_slack: COMMIT_SLACK,
             commit_turns: COMMIT_TURNS,
@@ -205,7 +212,7 @@ impl GreedyAgent {
     /// Score and P(win) of a blitz action, with an optional note.
     fn scored_blitz(&self, s: &GameState, from: TerritoryId, to: TerritoryId, explain: bool) -> (f64, f64, Option<String>) {
         let mut why = explain.then(Vec::new);
-        let (score, p) = self.blitz_score(s, s.armies[from as usize] - 1, to, why.as_mut());
+        let (score, p) = self.blitz_score(s, s.attack_units(from), to, why.as_mut());
         let note = why.map(|w| format!("P(win)={p:.2} {}", w.join(", ")));
         (score, p, note)
     }
@@ -222,6 +229,10 @@ impl GreedyAgent {
                 Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. } => {
                     let score = self.naval_score(s, view.as_ref()?, a)?;
                     Some(Scored::new(*a, score, explain.then(|| "naval".into())))
+                }
+                Action::MarchArmy { marshal, to } => {
+                    let score = self.march_score(s, marshal, to)?;
+                    Some(Scored::new(*a, score, explain.then(|| "army".into())))
                 }
                 _ => None,
             })
@@ -242,6 +253,28 @@ impl GreedyAgent {
     /// Placement score for putting `count` armies on border territory `t` (plus, on maps
     /// with seas, the plan value they add to transports waiting to load there).
     fn placement_score(&self, s: &GameState, v: Option<&NavalView>, t: TerritoryId, count: u32) -> (f64, f64, f64) {
+        if s.rules.forage.enabled {
+            return self.forage_placement_score(s, v, t, count);
+        }
+        self.placement_score_abs(s, v, t, count)
+    }
+
+    /// Placement score under forage limits: the *gain* from placing (better attack from here,
+    /// defence only for armies within the territory's forage room), minus the attrition the
+    /// extra armies cause. Absolute stack scores would keep piling onto a saturated border; with
+    /// gains, a full border loses to an interior territory with room.
+    fn forage_placement_score(&self, s: &GameState, v: Option<&NavalView>, t: TerritoryId, count: u32) -> (f64, f64, f64) {
+        let (with, attack, pressure) = self.placement_score_abs(s, v, t, count);
+        let (without, attack0, _) = self.placement_score_abs(s, v, t, 0);
+        let room = s.forage_limit(t).saturating_sub(s.armies[t as usize]);
+        let defended = if count > 0 { room.min(count) as f64 / count as f64 } else { 0.0 };
+        // `with - without` holds the attack gain and the attrition penalty; pressure cancels out
+        // there, so add it back for the armies the territory can feed.
+        let score = with - without + self.cfg.defence_weight * pressure * defended;
+        (score, attack - attack0, pressure)
+    }
+
+    fn placement_score_abs(&self, s: &GameState, v: Option<&NavalView>, t: TerritoryId, count: u32) -> (f64, f64, f64) {
         let me = s.current;
         let a = s.armies[t as usize] + count;
         let best_attack = s
@@ -254,14 +287,95 @@ impl GreedyAgent {
         let thr = threat(s, t) as f64;
         let pressure = (thr / (s.armies[t as usize] as f64 + 1.0)).min(3.0);
         let staging = if v.is_some() { self.staging_bonus(s, v, t, count) } else { 0.0 };
-        (best_attack + self.cfg.defence_weight * pressure + staging, best_attack, pressure)
+        let mut score = best_attack + self.cfg.defence_weight * pressure + staging;
+        if s.rules.forage.enabled {
+            // Attrition is paid after our own attacks (at the end of this turn, or the start of
+            // the next): armies an attack from here will move out don't stay to starve. Charge
+            // only the stack expected to remain.
+            let stays = |stack: u32| self.standing_after_attack(s, t, stack);
+            let extra = s.attrition_for(t, stays(a)).saturating_sub(s.attrition_for(t, stays(s.armies[t as usize])));
+            score -= self.cfg.forage_weight * FORAGE_TURNS * self.cfg.loss_cost * extra as f64;
+        }
+        (score, best_attack, pressure)
+    }
+
+    /// Armies expected to remain on `t` (holding `stack`) after greedy's attack from it: if
+    /// some enemy neighbour can be taken at `attack_threshold`, the armies that attack (all
+    /// but one, as a blitz does) leave with probability P(win); otherwise all stay.
+    fn standing_after_attack(&self, s: &GameState, t: TerritoryId, stack: u32) -> u32 {
+        let me = s.current;
+        let attackers = stack.saturating_sub(1);
+        let p = s
+            .map
+            .neighbours(t)
+            .iter()
+            .filter(|&&n| s.owner[n as usize] != me)
+            .map(|&n| odds().p_win(attackers, s.armies[n as usize]))
+            .fold(0.0, f64::max);
+        if attackers == 0 || p < self.cfg.attack_threshold {
+            return stack;
+        }
+        (stack as f64 - p * attackers as f64).round().max(1.0) as u32
+    }
+
+    /// Armies greedy places on `t` from a pool of `pool`: all of them, except under forage
+    /// limits, where it places what is useful there and decides again with the rest. Useful is
+    /// the larger of the territory's forage headroom and the armies its easiest attack needs to
+    /// reach `attack_threshold` (attacking armies leave on a conquest, so they don't stay to
+    /// starve), at least 1.
+    pub fn place_count(&self, s: &GameState, t: TerritoryId, pool: u32) -> u32 {
+        if s.phase == Phase::SetupPlace {
+            return pool;
+        }
+        // Marshal ruleset: no more than the territory can muster.
+        let room = s.muster_room(t);
+        if !s.rules.forage.enabled {
+            return pool.min(room).max(1);
+        }
+        let me = s.current;
+        let here = s.armies[t as usize];
+        let headroom = s.forage_limit(t).saturating_sub(here);
+        if s.marshals_on() {
+            // Garrison attacks use at most the garrison cap, so units beyond the territory's
+            // forage (trains included) would only starve in an army: muster what it can feed.
+            return headroom.clamp(1, pool).min(room.max(1));
+        }
+        let need = s
+            .map
+            .neighbours(t)
+            .iter()
+            .filter(|&&n| s.owner[n as usize] != me)
+            .filter_map(|&n| {
+                let d = s.armies[n as usize];
+                // Smallest stack (fighting armies + 1 left behind) reaching the threshold.
+                (1..=here + pool).find(|&a| odds().p_win(a, d) >= self.cfg.attack_threshold).map(|a| (a + 1).saturating_sub(here))
+            })
+            .filter(|&k| k <= pool)
+            .min()
+            .unwrap_or(0);
+        headroom.max(need).clamp(1, pool).min(room.max(1))
     }
 
     /// Territories greedy places on: borders, or all of them if none borders an enemy.
     fn placement_targets<'a>(&self, s: &'a GameState) -> impl Iterator<Item = TerritoryId> + 'a {
         let me = s.current;
-        let any_border = s.owned_by(me).any(|t| is_border(s, t));
-        s.owned_by(me).filter(move |&t| !any_border || is_border(s, t))
+        // Under forage limits a big pool may not fit on the borders: interior territories with
+        // room are candidates too (they score only by the attrition they avoid).
+        let any_border = !s.rules.forage.enabled && s.owned_by(me).any(|t| is_border(s, t));
+        // Marshal ruleset: only territories with room to muster: borders with room, else any
+        // territory with room, else (nothing has room; the units are lost) the usual set.
+        let room = |t: TerritoryId| !s.marshals_on() || s.muster_room(t) > 0;
+        let border_room = any_border && s.owned_by(me).any(|t| is_border(s, t) && room(t));
+        let any_room = s.owned_by(me).any(room);
+        s.owned_by(me).filter(move |&t| {
+            if border_room {
+                is_border(s, t) && room(t)
+            } else if any_room {
+                room(t)
+            } else {
+                !any_border || is_border(s, t)
+            }
+        })
     }
 
     /// Best placement score for `count` armies (`count` may be 0: the stacks as they are).
@@ -301,6 +415,7 @@ impl GreedyAgent {
         let mut out: Vec<Scored> = self
             .placement_targets(s)
             .map(|t| {
+                let count = self.place_count(s, t, count);
                 let (score, best_attack, pressure) = self.placement_score(s, view.as_ref(), t, count);
                 Scored::new(
                     Action::Place { territory: t, count },
@@ -334,7 +449,8 @@ impl GreedyAgent {
     }
 
     fn occupy_count(&self, s: &GameState, from: TerritoryId, to: TerritoryId, min: u32) -> u32 {
-        let max = s.armies[from as usize] - 1;
+        let max = s.occupy_max(from);
+        let min = min.min(max);
         let tf = threat(s, from) as f64;
         let tt = threat(s, to) as f64;
         if tf == 0.0 {
@@ -347,6 +463,12 @@ impl GreedyAgent {
     }
 
     fn fortify_action(&self, s: &GameState) -> Option<Action> {
+        if s.marshals_on() {
+            return self.marshal_fortify(s);
+        }
+        if s.rules.forage.enabled {
+            return self.forage_fortify(s);
+        }
         let me = s.current;
         // Biggest interior stack -> connected border with the highest threat ratio.
         let from = s
@@ -367,6 +489,40 @@ impl GreedyAgent {
         Some(action)
     }
 
+    /// Fortify under forage limits: relieve the territory furthest over its limit, moving the
+    /// excess to the connected territory with the most room (borders first, then by threat
+    /// ratio). With no excess anywhere, the usual interior-to-border move, but no more than the
+    /// destination can feed.
+    fn forage_fortify(&self, s: &GameState) -> Option<Action> {
+        let me = s.current;
+        let comp = s.owned_components(me);
+        let room = |t: TerritoryId| s.forage_limit(t).saturating_sub(s.armies[t as usize]);
+        let ratio = |t: TerritoryId| threat(s, t) as f64 / s.armies[t as usize] as f64;
+        let excess = |t: TerritoryId| s.armies[t as usize].saturating_sub(s.forage_limit(t));
+        let best_dest = |from: TerritoryId, border_only: bool| {
+            s.owned_by(me)
+                .filter(|&t| t != from && comp[t as usize] == comp[from as usize] && room(t) > 0)
+                .filter(|&t| !border_only || is_border(s, t))
+                .max_by(|&a, &b| {
+                    (is_border(s, a), room(a)).cmp(&(is_border(s, b), room(b))).then(ratio(a).total_cmp(&ratio(b)))
+                })
+        };
+        let action = if let Some(from) = s.owned_by(me).filter(|&t| excess(t) > 0).max_by_key(|&t| (excess(t), t)) {
+            let to = best_dest(from, false)?;
+            let count = excess(from).min(room(to)).min(s.armies[from as usize] - 1).max(1);
+            Action::Fortify { from, to, count }
+        } else {
+            let from = s
+                .owned_by(me)
+                .filter(|&t| !is_border(s, t) && s.armies[t as usize] > 1)
+                .max_by_key(|&t| s.armies[t as usize])?;
+            let to = best_dest(from, true)?;
+            Action::Fortify { from, to, count: (s.armies[from as usize] - 1).min(room(to)) }
+        };
+        s.check(&action).ok()?;
+        Some(action)
+    }
+
     fn fortify_candidates(&self, s: &GameState, explain: bool) -> Vec<Scored> {
         let mut cands: Vec<Scored> = self
             .fortify_action(s)
@@ -378,6 +534,10 @@ impl GreedyAgent {
     }
 
     fn decide(&self, s: &GameState, legal: &[Action], explain: bool) -> Choice {
+        // Marshal ruleset: levels won are spent first.
+        if let Some(l) = self.best_level_up(s, legal) {
+            return Choice::Fixed(l);
+        }
         match s.phase {
             Phase::Reinforce | Phase::ForcedTrade => {
                 if let Some(t) = best_trade(s, legal) {
@@ -415,8 +575,10 @@ impl GreedyAgent {
             _ => None,
         };
         let fortify = if s.phase == Phase::Fortify { self.fortify_action(s) } else { None };
-        // As in `placement_candidates`: border territories, or all of them if none borders.
+        // As in `placement_targets`: border territories, or all of them if none borders (or
+        // under forage limits).
         let any_border = matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade)
+            && !s.rules.forage.enabled
             && s.owned_by(s.current).any(|t| is_border(s, t));
         let view = self.naval_view(s);
         let builds = match s.phase {
@@ -437,14 +599,18 @@ impl GreedyAgent {
                 Action::Place { territory, count } => {
                     if s.phase == Phase::SetupPlace {
                         self.setup_score(s, territory).0
-                    } else if count == s.pool && (!any_border || is_border(s, territory)) && trade.is_none() {
+                    } else if count == self.place_count(s, territory, s.pool)
+                        && (!any_border || is_border(s, territory))
+                        && trade.is_none()
+                        && self.placement_targets(s).any(|t| t == territory)
+                    {
                         self.placement_score(s, view.as_ref(), territory, count).0
                     } else {
                         IGNORED_SCORE
                     }
                 }
                 Action::Blitz { from, to } => {
-                    let (score, p) = self.blitz_score(s, s.armies[from as usize] - 1, to, None);
+                    let (score, p) = self.blitz_score(s, s.attack_units(from), to, None);
                     if p >= self.cfg.attack_threshold {
                         score
                     } else {
@@ -458,12 +624,20 @@ impl GreedyAgent {
                     .filter(|_| s.phase == Phase::Attack)
                     .and_then(|v| self.naval_score(s, v, &a))
                     .unwrap_or(IGNORED_SCORE),
+                Action::MarchArmy { marshal, to } => {
+                    if s.phase == Phase::Attack {
+                        self.march_score(s, marshal, to).unwrap_or(IGNORED_SCORE)
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
+                Action::LevelUp { .. } => self.level_score(s, legal, &a),
                 Action::EndAttack | Action::EndTurn => 0.0,
                 Action::Occupy { count } => match s.phase {
                     Phase::Occupy { from, to, min } => {
                         // 1 for greedy's count, falling linearly to 0 across the allowed range.
                         let want = self.occupy_count(s, from, to, min) as f64;
-                        let span = (s.armies[from as usize] - 1).saturating_sub(min).max(1) as f64;
+                        let span = s.occupy_max(from).saturating_sub(min).max(1) as f64;
                         1.0 - (count as f64 - want).abs() / span
                     }
                     _ => IGNORED_SCORE,
@@ -578,5 +752,79 @@ mod tests {
             }
         }
         assert!(checked_scores > 500);
+    }
+
+    /// With marshals (and forage) on, greedy's choice scores highest in `score_actions`
+    /// whenever it is in the legal list, and it marches and levels its armies.
+    #[test]
+    fn greedy_policy_is_consistent_with_marshals() {
+        let map = Arc::new(generate(&MapGenConfig::default(), 3).unwrap());
+        let g = GreedyAgent::new(GreedyConfig::default());
+        let mut scores = Vec::new();
+        let (mut marches, mut levels) = (0, 0);
+        for seed in 0..4 {
+            let rules = RulesConfig {
+                forage: engine::rules::ForageRules { enabled: seed % 2 == 0, ..Default::default() },
+                marshals: engine::rules::MarshalRules { enabled: true, ..Default::default() },
+                ..Default::default()
+            };
+            let mut s = GameState::new(map.clone(), Arc::new(rules), 4, seed);
+            let mut dice = RngDice::for_game(seed);
+            while !s.is_over() && s.turn < 150 {
+                let legal = s.legal_actions();
+                let a = g.choose(&s, &legal);
+                g.score_actions(&s, &legal, &mut scores);
+                if let Some(i) = legal.iter().position(|l| *l == a) {
+                    let top = scores.iter().map(|x| x.1).fold(f64::MIN, f64::max);
+                    assert_eq!(scores[i].1, top, "greedy's choice {a:?} should score highest in {:?}", s.phase);
+                }
+                marches += matches!(a, Action::MarchArmy { .. }) as u32;
+                levels += matches!(a, Action::LevelUp { .. }) as u32;
+                s.apply(a, &mut dice, &mut ()).unwrap();
+            }
+        }
+        assert!(marches > 0 && levels > 0, "marches {marches}, levels {levels}");
+    }
+
+    /// Under forage limits greedy splits its pool (part on one territory, then decides again),
+    /// every placement is legal, and it scores its own choice highest; with forage off it
+    /// always places the whole pool.
+    #[test]
+    fn greedy_splits_the_pool_under_forage() {
+        let map = Arc::new(generate(&MapGenConfig::default(), 2).unwrap());
+        let g = GreedyAgent::new(GreedyConfig::default());
+        let mut scores = Vec::new();
+        for forage in [false, true] {
+            let rules = RulesConfig {
+                card_bonus: engine::cards::CardBonus::Escalating,
+                forage: engine::rules::ForageRules { enabled: forage, ..Default::default() },
+                ..Default::default()
+            };
+            let (mut split, mut places) = (0, 0);
+            for seed in 0..4 {
+                let mut s = GameState::new(map.clone(), Arc::new(rules.clone()), 4, seed);
+                let mut dice = RngDice::for_game(seed);
+                while !s.is_over() && s.turn < 120 {
+                    let legal = s.legal_actions();
+                    let a = g.choose(&s, &legal);
+                    if let Action::Place { territory, count } = a {
+                        if matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) {
+                            places += 1;
+                            split += (count < s.pool) as u32;
+                            g.score_actions(&s, &[a], &mut scores);
+                            assert!(scores[0].1 > IGNORED_SCORE, "greedy scores its own placement");
+                            let _ = territory;
+                        }
+                    }
+                    s.check(&a).unwrap();
+                    s.apply(a, &mut dice, &mut ()).unwrap();
+                }
+            }
+            if forage {
+                assert!(split > 0 && split < places, "split {split} of {places}");
+            } else {
+                assert_eq!(split, 0);
+            }
+        }
     }
 }

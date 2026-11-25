@@ -358,9 +358,26 @@ impl MctsAgent {
                 Action::EndAttack | Action::EndTurn | Action::Occupy { .. } => true,
                 // Naval actions are kept unfiltered for now.
                 Action::Build { .. } | Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. } => true,
+                // Marshal actions: marches greedy finds useful (attacks it would make, steps
+                // towards targets or out of starvation), and the level greedy would take.
+                Action::MarchArmy { marshal, to } => self.greedy.march_score(s, marshal, to).is_some(),
+                Action::LevelUp { .. } => self.greedy.best_level_up(s, scratch) == Some(a),
             };
             if keep {
                 out.push(a);
+            }
+        }
+        // Forage limits: also offer greedy's split placement (part of the pool, decided again
+        // with the rest) on each border territory.
+        if s.rules.forage.enabled && matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) && trade.is_none() {
+            for t in s.owned_by(s.current).filter(|&t| is_border(s, t)) {
+                let count = self.greedy.place_count(s, t, s.pool);
+                if count < s.pool && count > 0 {
+                    let a = Action::Place { territory: t, count };
+                    if !out.contains(&a) {
+                        out.push(a);
+                    }
+                }
             }
         }
         if out.is_empty() {

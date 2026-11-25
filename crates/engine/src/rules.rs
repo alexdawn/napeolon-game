@@ -48,6 +48,116 @@ pub struct RulesConfig {
     /// of log headers) when default.
     #[serde(skip_serializing_if = "NavalRules::is_default")]
     pub naval: NavalRules,
+    /// Forage limits and attrition (Napoleonic ruleset, step 1). Off by default, and left out
+    /// of serialised configs (and so of log headers) when default.
+    #[serde(skip_serializing_if = "ForageRules::is_default")]
+    pub forage: ForageRules,
+    /// Marshals and armies (Napoleonic ruleset, step 2). Off by default, and left out of
+    /// serialised configs when default.
+    #[serde(skip_serializing_if = "MarshalRules::is_default")]
+    pub marshals: MarshalRules,
+}
+
+/// Marshal rules (`docs/rules-napoleonic.md`, "Forces" and "Experience").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MarshalRules {
+    pub enabled: bool,
+    /// Marshals per player.
+    pub per_player: u8,
+    /// Units an army may hold (3 rows of 6).
+    pub army_cap: u32,
+    /// Garrison units a territory may hold (units not in an army).
+    pub garrison_cap: u32,
+    /// Forage train of a marshal at supply level 0, and its growth per level.
+    pub train_base: u32,
+    pub train_step: u32,
+    /// Highest supply level (train_base + train_step * supply_max), and highest movement.
+    pub supply_max: u8,
+    pub movement_max: u8,
+    /// Owner's turns before a lost marshal returns (with an empty army) at the owner's
+    /// largest territory.
+    pub return_turns: u8,
+}
+
+impl Default for MarshalRules {
+    fn default() -> Self {
+        MarshalRules {
+            enabled: false,
+            per_player: 3,
+            army_cap: 18,
+            garrison_cap: 6,
+            train_base: 4,
+            train_step: 2,
+            supply_max: 3,
+            movement_max: 4,
+            return_turns: 3,
+        }
+    }
+}
+
+impl MarshalRules {
+    pub fn is_default(&self) -> bool {
+        *self == MarshalRules::default()
+    }
+}
+
+/// Forage limits (`docs/rules-napoleonic.md`, "Supply: forage limits"). Each territory feeds its
+/// map `forage` value, or by default `base + floor(bonus_scale * region bonus / region size)`
+/// armies (a territory in a rich region, big bonus for its size, feeds more). A territory over
+/// its limit loses `ceil(excess / divisor)` armies, never going below 1, when
+/// `attrition_timing` says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ForageRules {
+    pub enabled: bool,
+    /// Armies any territory feeds.
+    pub base: u32,
+    /// Weight on the territory's share of its region bonus.
+    pub bonus_scale: f64,
+    /// Excess armies per army lost to attrition (rounded up).
+    pub divisor: u32,
+    /// Winter every this many rounds (0 = never): limits are multiplied by `winter_factor`
+    /// (rounded down, at least 1) during that round.
+    pub winter_every: u32,
+    pub winter_factor: f64,
+    /// When attrition is applied.
+    pub attrition_timing: AttritionTiming,
+}
+
+/// When forage attrition is paid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttritionTiming {
+    /// At the start of the owner's turn, before income: stacks held through the opponents'
+    /// turns pay, while placing and attacking in the same turn is free (concentrate to fight).
+    StartOfTurn,
+    /// At the end of the owner's turn, after attacking and fortifying.
+    EndOfTurn,
+    /// After the last seat's turn, for every player at once (a supply phase). Seat-unfair:
+    /// the last seat's fresh placements pay at once, the first seat's had a whole round to
+    /// be used.
+    EndOfRound,
+}
+
+impl Default for ForageRules {
+    fn default() -> Self {
+        ForageRules {
+            enabled: false,
+            base: 3,
+            bonus_scale: 2.0,
+            divisor: 4,
+            winter_every: 0,
+            winter_factor: 0.5,
+            attrition_timing: AttritionTiming::StartOfTurn,
+        }
+    }
+}
+
+impl ForageRules {
+    pub fn is_default(&self) -> bool {
+        *self == ForageRules::default()
+    }
 }
 
 /// Naval ruleset parameters (`docs/rules-naval.md`).
@@ -92,6 +202,8 @@ impl Default for RulesConfig {
             elimination_trade_hand: 6,
             max_rounds: 200,
             naval: NavalRules::default(),
+            forage: ForageRules::default(),
+            marshals: MarshalRules::default(),
         }
     }
 }

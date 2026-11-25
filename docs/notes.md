@@ -312,3 +312,164 @@ The refit turns the loss to Wolf into a small win and widens the margin over gre
 
 - **v2 only helps without rollouts.** At the default rollout length, v2 and v1 tie, so the 4-turn greedy rollouts wash out the difference between the two evaluations. The v2 gain shows only at `rollout_turns=0` (vs Wolf 0.443 → 0.520, vs greedy 0.556 → 0.588), which makes the evaluation the thing to improve if shorter rollouts are the goal.
 - **More iterations now help.** 2,000 iterations beat 500 by 0.595 (about 4.5 SE), where with the share-based evaluation more iterations made no difference or hurt (run C). This completes the success criteria from plan.md's evaluation section, except shorter rollouts at equal strength.
+
+## Napoleonic step 1: forage (2026-11-24)
+
+Branch `napoleonic`. Rules in `docs/rules-napoleonic.md` ("Supply: forage limits", implemented paragraph).
+
+**Built.**
+- `RulesConfig.forage` (`enabled`, `base` 3, `bonus_scale` 2, `divisor` 4, `winter_every` 0, `winter_factor` 0.5). Left out of serialised configs when default, so existing logs are unchanged (golden and logs-identical tests pass).
+- `GameState::forage_limit(t)` and `attrition_for(t, armies)`. Attrition at the end of the owner's turn, emitted as an `attrition` event (log format, `arena features` replay, arena replay test and the viewer all handle it).
+- Agents: greedy charges a placement the attrition it would add over 2 turns, at `loss_cost` per army (`forage_weight`), and its fortify relieves the territory furthest over its limit first, never overfilling the destination. Wolf subtracts next turn's attrition in its evaluation (`w_attrition`). Hahn (a faithful port) and aggressive ignore forage.
+- `tools/forage_stats.py`: largest stack, armies over the limit, spread, and attrition against combat losses.
+
+**Experiment.** Greedy, aggressive, hahn and wolf in every game; twin-seas, gen-1-42 and japan-provinces; 30 deals (360 games) per row. Attrition at the end of the owner's turn and greedy placing whole pools (the first version; see the follow-up below).
+
+| run | turns | turn limit | mean largest stack (median game) | armies over limit | attrition / combat losses per game |
+|---|---|---|---|---|---|
+| fixed cards, forage off | 89 | 2% | 434 (6.5) | 23% | 0 / 689 |
+| fixed, forage on | 84 | 0% | 12.6 (5.0) | 8% | 101 / 681 |
+| fixed, on + winter every 4 | 89 | 0% | 12.2 (5.0) | 9% | 121 / 703 |
+| fixed, tight (base 2, divisor 2) | 89 | 0% | 6.5 (4.2) | 5% | 126 / 698 |
+| escalating cards, forage off | 104 | 8% | 1,095 (11.8) | 50% | 0 / 3,121 |
+| escalating, forage on | 74 | 1% | 31.4 (9.8) | 19% | 518 / 1,165 |
+
+"Armies over limit" uses the default limits for the forage-off runs too, so the rows compare.
+
+Scores (fixed cards, off → on): aggressive 0.650 → 0.596, wolf 0.516 → 0.508, greedy 0.444 → 0.477, hahn 0.391 → 0.419. Aggressive, which ignores forage, takes nearly all the attrition (91 armies per game; greedy 4, hahn 2, wolf 4). With escalating cards, card trades drop big piles that greedy's penalty doesn't stop (attrition per game: aggressive 159, greedy 156, wolf 128, hahn 75).
+
+**Conclusions.**
+- It does what it was meant to: the runaway stacks of long games are gone (mean largest stack 434 → 13, and 1,095 → 31 with escalating cards), armies spread out, and stalemates mostly end (turn-limit games 8% → 1% with escalating cards, games 30% shorter). In short decisive games (fixed cards) the typical game barely changes: the median game's largest stack only falls from 6.5 to 5.
+- Ignoring forage costs: aggressive loses its lead and the forage-aware agents gain, so the rule rewards spreading out as intended.
+- Winter changes little at these settings; the tight variant halves stacks again without lengthening games.
+- Greedy's placement penalty is weak against big card trades. A placement that splits a large pool over several territories (not one Place of the whole pool) would fix most of it.
+
+**Open questions for step 2 (marshals).**
+- Forage with marshals: the train (+4) only where a marshal stands makes armies the one way to concentrate, but with no marshals yet, every concentration bleeds. Should step 2 come with the forage defaults loosened (base 3 assumes garrison-sized stacks)?
+- Placement granularity: agents place the whole pool at once; with forage (and later a 6-unit garrison cap) a "split the pool" placement action or macro is needed.
+- Per-territory forage values on real maps (Napoleonic Europe), instead of the region-bonus proxy.
+- Turn order for attrition: end of the owner's turn means a player can overstack, attack, and only pay for what is left. Intended ("concentrate for battle"), but worth confirming once marshals exist.
+
+### Follow-up: pool splitting, attrition timing, Europe values (2026-11-24)
+
+**Pool splitting.** Under forage, greedy places part of its pool and decides again with the rest (`GreedyAgent::place_count`): on each territory, the larger of its forage headroom and the armies its easiest attack needs to reach `attack_threshold` (attacking armies leave on a conquest). With forage off it still places the whole pool (golden test). MCTS's coarse action set also offers greedy's split placement on each border territory when forage is on.
+
+Same fields, maps and seeds as above, escalating cards, attrition at end of turn (so only the splitting changed):
+
+| | greedy attrition / game | greedy score | all attrition / game | mean largest stack | turns |
+|---|---|---|---|---|---|
+| whole pool (before) | 156 | 0.481 | 518 | 31.4 | 74 |
+| split pool | **75** | **0.534** (now first) | 270 | 19.7 | 67 |
+
+**Attrition timing** (`attrition_timing`; escalating cards unless noted; seat scores are mean score by seat, 1 first to 0 last; 360 games each, so a seat's standard error is about 0.02):
+
+| timing | turns | turn limit | mean largest stack | attrition / combat per game | greedy attrition | seat scores (0, 1, 2, 3) |
+|---|---|---|---|---|---|---|
+| forage off | 104 | 8% | 1,095 | 0 / 3,121 | 0 | .475 .517 .514 .494 |
+| end_of_turn | 67 | 0% | 19.7 | 270 / 1,128 | 75 | .518 .491 .478 .514 |
+| **start_of_turn** (default) | 73 | 1% | 35.2 | 402 / 1,206 | 179 | .471 .528 .496 .505 |
+| end_of_round | 74 | 1% | 36.9 | 557 / 1,292 | 211 | .496 .489 .483 .531 |
+| start_of_turn, fixed cards | 88 | 0% | 11.1 | 76 / 704 | 5 | .494 .529 .499 .478 |
+
+- **Seat fairness:** no timing shows a seat effect beyond the forage-off baseline's own spread (all within about ±0.03, 1.5 SE). The end_of_round unfairness (last seat pays for fresh placements at once) doesn't show in these fields; the last seat even scored best. It still stays a low-priority option, reasonable only with a varying turn order.
+- **start_of_turn** lets a concentration placed and used in the same turn go free. Stacks are larger (35 vs 20) and attrition higher than end_of_turn, since what's left after attacking has the opponents' turns to be reduced or not, and pays only then.
+- Greedy pays more under start_of_turn (179 vs 75 per game), and its score drops back to mid-field. A likely reason: opponents now attack before paying, so greedy faces bigger enemy stacks, and its "armies the easiest attack needs" grows with them. Greedy's placement penalty charges attrition as if paid right after its own turn; a timing-aware penalty (charge only what will still stand at the start of its next turn, after its own attacks) is the next fix.
+
+**Europe forage values** (hand-set, `docs/rules-napoleonic.md`) against the formula on the same map; forage on, start_of_turn, escalating cards, 40 deals (160 games):
+
+| map values | turns | turn limit | mean largest stack | attrition / combat per game | where attrition falls (top 3) |
+|---|---|---|---|---|---|
+| formula | 123 | 8% | 64.6 | 1,429 / 2,094 | Aragon and Catalonia 36%, Aquitaine 11%, Languedoc 11% |
+| hand-set | 116 | 5% | 55.4 | 1,184 / 2,138 | Aquitaine 15%, Languedoc 14%, Aragon and Catalonia 13% |
+
+Most attrition comes from the stand-off across the Pyrenees, the map's main chokepoint into Iberia. With hand values the dry south (Aragon 4, Languedoc 4) shares it with Aquitaine (5) instead of Aragon (formula 4, but the single gate) taking a third. Greedy still loses 633 armies a game to attrition on this map (its "attack need" against big stacks across a chokepoint keeps growing), which is the same timing-aware placement fix as above.
+
+### Follow-up: greedy placement under start-of-turn attrition (2026-11-24)
+
+Three changes to greedy's forage placement, all forage-only (land and forage-off logs unchanged):
+- The attrition charge counts only armies expected to remain after greedy's own attack from the territory (`standing_after_attack`): armies that attack leave with probability P(win).
+- Interior territories are placement candidates too (before, only borders), so a big pool can be spread where there is room.
+- Placements are compared by their **gain** (attack gain, defence only for armies within the forage room, minus attrition) rather than by the absolute stack score, which kept piling onto saturated borders.
+
+Escalating cards, start_of_turn attrition, same fields, maps and seeds as above (360 games):
+
+| version | greedy attrition / game | greedy wins | greedy score | all attrition / game | turns |
+|---|---|---|---|---|---|
+| before (pool splitting only) | 179 | 113 | 0.499 | 402 | 73 |
+| + attrition only on what stays | 150 | 115 | 0.514 | 355 | 72 |
+| + interior candidates (alone: no change) | 150 | 115 | 0.514 | 354 | 72 |
+| + gain-based placement scores | **55** | **136** (most) | 0.536 | 229 | 64 |
+
+`forage_weight` 3 or 6 instead of 1 changed little (158 and 126); the problem was the absolute scores, not the penalty size. With fixed cards greedy moves from 0.457 to 0.473 (aggressive 0.569 and wolf 0.576 lead that field).
+
+## Napoleonic step 2: marshals, first version (2026-11-24)
+
+Rules as implemented: `docs/rules-napoleonic.md`, "Marshals: implemented (step 2)". Tools: `tools/marshal_stats.py` (battles by class, army sizes, marshals lost, levels).
+
+**Experiment.** Forage on (start_of_turn), twin-seas, gen-1-42 and europe-napoleonic, 30 deals per row.
+
+| run | turns | turn limit | army-army / army-garrison / skirmish battles per game | mean largest stack | mean fielded army | attrition / combat per game | scores |
+|---|---|---|---|---|---|---|---|
+| mixed field, escalating, marshals off | 72 | 3% | 0 / 0 / 413 | 37.6 | - | 481 / 900 | greedy .574, wolf .566, aggressive .441, hahn .419 |
+| mixed field, escalating, marshals on | 212 | 19% | 4.8 / 57.7 / 298 | 30.1 | 10.5 | 2,643 / 1,264 | **greedy .922**, wolf .398, aggressive .393, hahn .287 |
+| mixed field, fixed, marshals off | 75 | 0% | 0 / 0 / 333 | 14.0 | - | 98 / 592 | wolf .589, aggressive .567, greedy .478, hahn .367 |
+| mixed field, fixed, marshals on | 193 | 14% | 2.8 / 44.3 / 319 | 19.5 | 6.2 | 1,252 / 1,044 | greedy .672, wolf .618, aggressive .419, hahn .292 |
+| greedy only, escalating, marshals off | 78 | 1% | 0 / 0 / 487 | 20.3 | - | 365 / 1,351 | |
+| greedy only, escalating, marshals on | 137 | 1% | 21.3 / 204 / 302 | 15.1 | 7.7 | 733 / 1,861 | |
+
+(Mixed field: greedy, aggressive, hahn and wolf in every game, 360 games; greedy only: greedy against greedy with attack threshold 0.7, 180 games. Attacker win rates with marshals on: army-army 76–93%, army-garrison 69–95%, skirmishes 70–85%.)
+
+**What it shows.**
+- **Two scales of war appear when everyone uses armies.** In the greedy-only field: about 21 army-against-army battles and 204 army-against-garrison battles a game alongside 302 garrison skirmishes, games about 75% longer (137 vs 78 turns) but still decisive (1% turn limit). Marshals are lost often (55 a game), mostly by having their territory taken.
+- **Agents that ignore marshals are crippled.** Hahn, wolf and aggressive never march, so their main force sits in immobile armies (their initial armies hold all but one unit of their biggest stacks, and mustering fills armies after the 6-unit garrison) and they can only attack with 6-unit garrisons. Greedy scores 0.922 against them (escalating) and 0.672 (fixed), and games drag on (19% and 14% at the turn limit).
+- **Attrition is too high.** Greedy loses 1,893 armies a game to attrition in the mixed field (733 a game in the greedy-only field, against 365 with marshals off): mustering fills armies on its territories beyond what they can feed, and an army only moves when a target is in reach. (The attrition counts are exact.)
+- Levels: supply slightly more often than movement (5,767 vs 4,958 in the greedy-only field), because armies are often over their limit.
+
+**What's left in step 2.**
+- Supply management in greedy: muster into an army only what its territory (with train) can feed; march idle starving armies towards space; split or merge armies.
+- A useful default for marshal-unaware agents (hahn, wolf, aggressive): an "auto-march" (e.g. the army follows the agent's own blitz choice), or let them start with garrisons only, so comparisons aren't one-sided.
+- MCTS: marshal actions are unfiltered in the coarse action set; no army-aware priors beyond greedy's.
+- Viewer: army markers (the snapshots are in the logs; events are handled for totals only).
+- Learned evaluation: features for armies (fielded units, marshal skills, armies in reach of capitals) and a refit on marshal games.
+- Return rule for lost marshals is the minimal one (3 turns, largest territory); capture/ransom and capitals wait for step 5.
+
+### Follow-up: every main agent uses its armies (2026-11-25)
+
+- **greedy supply management:** with marshals and forage, a placement musters only what the territory (with trains) can feed, since garrison attacks use at most 6 units and the rest would starve in an army. Army moves count the train moving with the marshal, so a starving army with nothing in reach marches to fresh territory.
+- **`marshal_util`** (our extension of the baseline agents): hahn, wolf and aggressive attack with armies by their own attack rules, march them towards their targets or out of starvation, spend levels by a simple rule, and keep placements within muster and forage room. See `docs/rules-napoleonic.md`.
+- **MCTS:** the coarse action set keeps only marches greedy finds useful and greedy's level choice.
+- `tools/forage_stats.py` now follows `army_moved` and counts marshals' trains (from the turn_end snapshots); before, its stack and over-limit columns were wrong for marshal runs. The attrition counts were always exact.
+
+Forage on (start_of_turn), twin-seas, gen-1-42 and europe-napoleonic, 30 deals (mixed field: greedy, aggressive, hahn, wolf in every game, 360 games; greedy only: 180 games). Scores are the arena's (turn-limit games by adjudication); "draw" scores turn-limit games as draws among survivors (`tools/rescore.py` on master).
+
+| run | turns | turn limit | army-army / army-garrison / skirmish per game | largest stack | over limit | attrition / combat per game | attrition by agent |
+|---|---|---|---|---|---|---|---|
+| escalating, marshals off | 72 | 3% | 0 / 0 / 413 | 37.6 | 20% | 481 / 900 | greedy 340, wolf 57, aggressive 60, hahn 25 |
+| escalating, marshals on, before | 212 | 19% | 4.8 / 58 / 298 | 30.1 | 26% | 2,643 / 1,264 | greedy 1,893, wolf 314, aggressive 257, hahn 179 |
+| escalating, marshals on, **now** | 116 | **0%** | 19.0 / 213 / 256 | 14.7 | 10% | 443 / 1,651 | greedy 137, wolf 104, aggressive 113, hahn 89 |
+| fixed, marshals off | 75 | 0% | 0 / 0 / 333 | 14.0 | 8% | 98 / 592 | greedy 29, wolf 8, aggressive 58, hahn 2 |
+| fixed, marshals on, before | 193 | 14% | 2.8 / 44 / 319 | 19.5 | 15% | 1,252 / 1,044 | greedy 725, wolf 152, aggressive 177, hahn 199 |
+| fixed, marshals on, **now** | 106 | **0%** | 13.2 / 118 / 215 | 11.2 | 4% | 80 / 823 | greedy 28, wolf 11, aggressive 25, hahn 16 |
+| greedy only, escalating, marshals off | 78 | 1% | 0 / 0 / 487 | 20.3 | 13% | 365 / 1,351 | |
+| greedy only, marshals on, before | 137 | 1% | 21 / 204 / 302 | 15.1 | 11% | 733 / 1,861 | |
+| greedy only, marshals on, **now** | 129 | 0% | 20 / 207 / 299 | 14.2 | 10% | 539 / 1,807 | greedy 251, greedy 0.7 288 |
+
+Scores (score / draw score are equal when no game hits the turn limit):
+
+| field | wolf | greedy | aggressive | hahn |
+|---|---|---|---|---|
+| escalating, marshals off | .566 / .571 | .574 / .569 | .441 / .441 | .419 / .419 |
+| escalating, marshals on, before | .398 | **.922** | .393 | .287 |
+| escalating, marshals on, now | .595 | .555 | .480 | .370 |
+| fixed, marshals off | .589 | .478 | .567 | .367 |
+| fixed, marshals on, before | .618 | .672 | .419 | .292 |
+| fixed, marshals on, now | .654 | .532 | .454 | .360 |
+
+**Conclusions.**
+- **No agent is crippled any more.** With escalating cards the score spread with marshals (.595 to .370) is close to marshals off (.574 to .419), down from greedy at .922 against everyone. With fixed cards wolf gains (.589 to .654) and aggressive loses (.567 to .454): its stack-the-biggest-border placement now has to fit muster and forage room, and armies reward wolf's target continent.
+- **Turn-limit games are gone** (0% in every marshal field, from 19% and 14%). Games are still longer than without marshals (116 vs 72 turns, escalating), with about 19 army-against-army and 213 army-against-garrison battles a game.
+- **Attrition is back near the marshals-off level** (443 vs 481 a game, escalating; 80 vs 98, fixed). Greedy's own attrition in the mixed field fell from 1,893 to 137 a game; in the greedy-only field from 733 to 539 (still above 365 without marshals).
+- Attackers win most army battles (about 90%): armies attack only at their agents' thresholds, and there is no retreat yet (step 3).
+
+**Still left in step 2:** army markers in the viewer; army features for the learned evaluation and a refit on marshal games; MCTS army priors beyond greedy's; a richer rule for lost marshals (capitals, step 5).
+

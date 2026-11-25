@@ -175,6 +175,16 @@ export function applyEvent(state, ev, warn = defaultWarn) {
       if (inRange(state, ev.from)) state.armies[ev.from] -= num(ev.count);
       if (inRange(state, ev.to)) state.armies[ev.to] += num(ev.count);
       break;
+    case 'army_moved':
+      if (inRange(state, ev.from)) state.armies[ev.from] -= num(ev.count);
+      if (inRange(state, ev.to)) state.armies[ev.to] += num(ev.count);
+      break;
+    case 'army_battle': case 'marshal_victory': case 'marshal_level': case 'marshal_lost':
+    case 'marshal_placed': case 'reinforcements_lost':
+      break;
+    case 'attrition':
+      if (inRange(state, ev.territory)) state.armies[ev.territory] -= num(ev.count);
+      break;
     case 'cards_traded':
       if (ensureSeat(state, ev.player)) state.cards[ev.player] = Math.max(0, state.cards[ev.player] - (Array.isArray(ev.cards) ? ev.cards.length : 3));
       break;
