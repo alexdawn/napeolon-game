@@ -137,3 +137,35 @@ Changes to the existing viewer code (small and backwards compatible):
 2. Should AIs keep seeing the human's cards, or should hidden hands be added to `Observation` now (which affects all agents and tournaments)?
 3. Should the human's games feed the learned-evaluation and opponent-model data, and if so, is a `runs/human/` convention enough?
 4. Is one human enough, or is hot-seat play (several human seats, one browser) wanted? It's cheap to add with this design, since every human seat gets its own `HumanAgent`.
+
+## Status (implemented on branch `human-player`)
+
+Decisions taken from the answers to the open questions: a local server (option A, no WASM yet); AIs keep seeing all hands; games are logged to `runs/human/<timestamp>.jsonl`; hot seat is supported (any number of human seats).
+
+### Done
+
+- **M1 `crates/play`** (no changes to `engine`, `ai` or `arena`; std-only, no new dependencies). `prompt.rs` turns the state into ranges (place 1..max, dice 1..max, occupy min..max, fortify 1..max, trade sets with their armies and territory bonus). `session.rs` runs `play_match` on a thread with one `HumanAgent` (and channel) per human seat. Every submitted action is checked with `GameState::check` in the agent, so illegal input never reaches `play_match`; the UI gets the error and the same prompt. Submissions with a stale `prompt_id` or for the wrong seat are refused. Log lines are teed to the file (flushed per line) and kept twice: as written, and redacted for the UI (`card_drawn.card` set to null, `decision` traces dropped). `api.rs`/`http.rs`: `GET /api/options`, `POST /api/validate` (agent spec via `AgentSpec::parse` + `build_agent`), `POST /api/validate_rules` (unknown keys rejected), `POST /api/new`, `POST /api/action` (returns once a human is prompted or the game ends), `GET /api/state?session&since[&wait]`, `POST /api/abandon`, plus static files from the repo root (path traversal refused; directory listings so the replay viewer can list `runs/`). Dropping a session ends its game thread cleanly.
+- **M2 viewer refactor**: `appendLines`/`emptyLog`/`Replay.append` in `log.js` (node test: incremental equals full rebuild at every position), `MapView.setInteractive({selectable, selected, targets})` and `clientPos`, clicks on shapes, `js/common.js` (map + shapes loading, chart legend), `ActionLog.refresh`. All additive; the replay viewer behaves as before.
+- **M3 `viewer/play.html`**: new-game form (map with naval maps marked unsupported, players 2–8, per-seat human name or AI preset + free-text spec validated live, MCTS think time, seed, card bonus / setup / fortify selects and a raw rules-JSON box, cover mode, settings remembered). `js/play/controller.js` is a pure state machine (prompt + clicks -> actions; never builds an action outside the prompt's ranges). Action bar per phase, count controls (stepper, slider, 1/all), attack popover with single-roll outcome odds per dice count and blitz P(win) and expected survivors (`js/play/odds.js`, a port of the engine's DP), occupy dialog, card panel with sets and the territory bonus, keyboard shortcuts.
+- **Hot seat**: whenever a new human turn starts (and before the first one), a full-screen "Start <name>'s turn" button in the seat colour covers the screen. The board stays visible behind it (slightly blurred); card faces are not rendered at all until the button is clicked (face-down backs, counts only for everyone else). "Hide cards" brings the cover back mid-turn. AI moves between two humans play back first, then the cover for the next human appears. Option "only when a different human is next" skips the cover when the same human plays again after AI turns.
+- **M4**: AI playback speed (1/s to instant, remembered) and Skip; history slider and steps (input pauses until "Back to live"); end screen with placements and a "Replay this game" link to the replay viewer on the full log; reloading the page resumes the game (while the server runs), with the cover shown again.
+- **Tests**: `cargo test -p play` (prompt ranges equal the rules over random games incl. fixed cards and manual setup; scripted humans play full games through the session API and over HTTP: 1 human vs AIs, 2 humans + AI, humans only; illegal, stale and wrong-seat submissions rejected; every prompt cross-checked against the state rebuilt from the log; log file equals the session's lines; redaction). `node --test viewer/test/` (controller, cover rule, odds, presets, append; with `PLAY_URL` also full games through the controller against the server). `tools/play_ui_check.py` plays three whole games through the DOM in headless Chrome (hot seat, card trades incl. forced, manual setup with playback at 30/s) and checks that no card face is ever shown under the cover.
+
+### Known limitations
+
+- **AIs see all hands**, including humans' (as they do against each other): `Observation` has no hidden information yet. The UI redacts card draws and AI decision traces during the game; the log on disk keeps everything.
+- **Naval maps** are refused (server and form) with a "not supported yet" message: no UI for build/load/move/unload.
+- **Setup placements** (manual setup rule) show the cover only before the first one: there are no cards to hide during setup, and covering every single placement would be tedious.
+- Sessions live in server memory only: restarting the server loses running games (their logs so far stay on disk). There is no resume from a log yet, although replaying the actions through the engine would make it easy.
+- The server has no authentication: it binds to 127.0.0.1 by default.
+- The trade value shown for escalating cards is the next trade's value at the time of the prompt.
+- No undo and no staged placements (each placement is sent at once).
+- If `--runs` points outside the repository, the "Replay this game" link can't reach the log.
+
+### Left / ideas
+
+- Hidden hands in `Observation` (affects all agents and tournaments: a separate decision).
+- Naval UI (ships on `seamap.js` from master, build/load/move/unload controls).
+- Resume a game from its log after a server restart; undo to the start of the turn.
+- Show AI decision summaries after the game (they are in the log; the replay viewer shows them).
+- WASM build behind the same `api.js` interface (M5).

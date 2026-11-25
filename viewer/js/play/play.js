@@ -229,20 +229,26 @@ function present() {
   }
   const p = g.prompt;
   if (p && !viewing() && needsCover({ prompt: p, revealedKey: g.revealedKey, revealedSeat: g.revealedSeat, mode: g.coverMode })) {
-    g.covered = true;
-    closePopover();
-    const btn = $('cover-btn');
-    btn.textContent = `Start ${seatName(p.seat)}'s turn`;
-    btn.style.color = seatColor(p.seat);
-    $('cover-note').textContent = g.humanSeats.size > 1
-      ? 'Pass the device. Cards stay hidden until this button is clicked.'
-      : 'Cards stay hidden until this button is clicked.';
-    $('cover').hidden = false;
-    btn.focus();
+    showCover(p);
   } else if (p) {
     reveal(p);
     return;
   }
+  render();
+}
+
+/** Show the full-screen "Start <name>'s turn" cover (cards are not rendered while it is up). */
+function showCover(p) {
+  g.covered = true;
+  closePopover();
+  const btn = $('cover-btn');
+  btn.textContent = `Start ${seatName(p.seat)}'s turn`;
+  btn.style.color = seatColor(p.seat);
+  $('cover-note').textContent = g.humanSeats.size > 1
+    ? 'Pass the device. Cards stay hidden until this button is clicked.'
+    : 'Cards stay hidden until this button is clicked.';
+  $('cover').hidden = false;
+  btn.focus();
   render();
 }
 
@@ -572,6 +578,10 @@ function renderHand() {
   }
   const revealed = !g.covered && g.revealedKey === turnKey(p);
   $('hand-title').textContent = `${seatName(p.seat)}'s cards`;
+  if (revealed && p.hand.length) {
+    sets.append(h('button', { class: 'btn small', type: 'button', title: 'Cover the screen again (e.g. before passing the device)',
+      onclick: () => showCover(p) }, 'Hide cards'));
+  }
   if (!revealed) {
     $('hand-note').textContent = 'hidden until the turn starts';
     if (!p.hand.length) hand.append(h('span', { class: 'empty-hand' }, 'No cards.'));

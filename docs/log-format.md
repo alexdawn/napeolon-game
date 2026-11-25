@@ -62,6 +62,8 @@ result
 
 `map_file` is relative to the repository root. A viewer should also let the user load the map by hand.
 
+Games played by people through `crates/play` (logged under `runs/human/`) use the same format. A human seat has `"agent": "human"`, `"config": {"name": "<name>"}` and `"name": "<name>#<seat>"`, and its actions have no `decision`.
+
 ### `setup`
 
 This is the state right after territories are dealt and before any decision.
