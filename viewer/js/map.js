@@ -95,7 +95,9 @@ export class MapView {
       for (const t of terrs) {
         const d = sh.paths.get(t.id);
         if (!d) continue;
-        this.shapeEls.set(t.id, el('path', { d, class: 'shape', 'data-id': t.id, 'fill-rule': 'evenodd' }, gShapes));
+        const shape = el('path', { d, class: 'shape', 'data-id': t.id, 'fill-rule': 'evenodd' }, gShapes);
+        shape.addEventListener('click', (e) => this.onTerritoryClick && this.onTerritoryClick(t.id, e));
+        this.shapeEls.set(t.id, shape);
       }
       if (sh.coast) el('path', { d: sh.coast, class: 'coast' }, gBorders);
       if (sh.regionBorders) el('path', { d: sh.regionBorders, class: 'region-border' }, gBorders);
@@ -134,7 +136,7 @@ export class MapView {
       const nameG = el('g', {}, this.gNames);
       const name = el('text', { x: 0, y: 0, class: 'name', style: `font-size:${this.nameFont}px` }, nameG);
       name.textContent = t.name ?? `#${t.id}`;
-      g.addEventListener('click', () => this.onTerritoryClick && this.onTerritoryClick(t.id));
+      g.addEventListener('click', (e) => this.onTerritoryClick && this.onTerritoryClick(t.id, e));
       this.nodes.set(t.id, { g, body, count, nameG, t });
     }
     // Naval maps: sea zones, coast links and ship badges (seamap.js).
@@ -149,6 +151,7 @@ export class MapView {
     this.panzoom = new PanZoom(svg, vp, () => this.onZoom());
     this.bindTooltip();
     this.onZoom();
+    if (this.interactive) this.setInteractive(this.interactive);
   }
 
   buildControls() {
@@ -254,6 +257,42 @@ export class MapView {
     this.lastOwner = Int32Array.from(state.owner);
     this.seas?.render(state);
     if (this.tipId != null && !this.tip.hidden) this.fillTip(this.tipId);
+  }
+
+  /**
+   * Highlight territories for interactive play: `selectable` ids can be clicked now, `selected`
+   * is the chosen one (or null), `targets` are valid second clicks. Everything else is dimmed.
+   * Pass null to switch the highlighting off. Kept across renderState calls.
+   */
+  setInteractive(opts) {
+    this.interactive = opts || null;
+    if (!this.svg) return;
+    const on = Boolean(opts);
+    const sel = new Set(opts?.selectable || []);
+    const tg = new Set(opts?.targets || []);
+    const chosen = opts?.selected ?? null;
+    this.svg.classList.toggle('interactive', on);
+    for (const [id, n] of this.nodes) {
+      const flags = {
+        selectable: on && sel.has(id) && id !== chosen,
+        selected: on && id === chosen,
+        target: on && tg.has(id),
+        dim: on && !sel.has(id) && !tg.has(id) && id !== chosen,
+      };
+      const shape = this.shapeEls.get(id);
+      for (const [k, v] of Object.entries(flags)) {
+        n.g.classList.toggle(k, v);
+        if (shape) shape.classList.toggle(k, v);
+      }
+    }
+  }
+
+  /** Screen position (client coordinates) of a territory's badge, for anchoring popovers. */
+  clientPos(id) {
+    const n = this.nodes.get(id);
+    if (!n) return null;
+    const r = n.body.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, r: r.width / 2 };
   }
 
   // ------------------------------------------------------------ trail

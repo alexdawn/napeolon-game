@@ -70,6 +70,12 @@ export class ActionLog {
     return this.texts[i] ?? (this.texts[i] = describeAction(this.actions[i], this.namer));
   }
 
+  /** The actions array grew (live play): show the new rows and keep the filters. */
+  refresh() {
+    this.texts.length = this.actions.length;
+    this.applyFilter();
+  }
+
   buildFilters(nSeats) {
     const f = this.filtersEl;
     f.textContent = '';

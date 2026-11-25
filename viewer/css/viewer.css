@@ -412,3 +412,14 @@ pre.raw { font-size: 11px; background: var(--surface-2); padding: 6px; border-ra
   background: rgb(0 0 0 / 35%); color: #fff; font-size: 20px; font-weight: 600;
 }
 .drop-overlay > div { border: 3px dashed #fff; border-radius: 16px; padding: 40px 60px; }
+
+/* Interactive play (MapView.setInteractive): clickable, selected and target territories. */
+.interactive .terr.dim { opacity: 0.55; }
+.interactive .terr.dim, .interactive .shape.dim { cursor: default; }
+.interactive .shape.dim { fill-opacity: calc(var(--shape-alpha) * 0.45); }
+.interactive .terr.selectable circle.body { stroke: var(--hl); stroke-width: 3; }
+.interactive .terr.selected circle.body { stroke: var(--hl); stroke-width: 6; }
+.interactive .terr.target circle.body { stroke: var(--hl); stroke-width: 4; stroke-dasharray: 4 3; }
+.interactive .shape.selectable:hover, .interactive .shape.target:hover { fill-opacity: calc(var(--shape-alpha) + 0.3); }
+.interactive .shape.selected { fill-opacity: calc(var(--shape-alpha) + 0.3); stroke: var(--hl); stroke-width: 2.5px; }
+.interactive .shape.target { stroke: var(--hl); stroke-width: 1.8px; stroke-dasharray: 5 3; }

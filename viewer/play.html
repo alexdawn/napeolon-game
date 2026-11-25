@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Play</title>
+  <link rel="stylesheet" href="css/viewer.css">
+  <link rel="stylesheet" href="css/play.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='4' cy='4' r='3' fill='%232a78d6'/%3E%3Ccircle cx='12' cy='6' r='3' fill='%23eb6834'/%3E%3Ccircle cx='7' cy='12' r='3' fill='%231baf7a'/%3E%3C/svg%3E">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Play</h1>
+      <span id="game-meta" class="meta"></span>
+    </div>
+    <div class="loaders">
+      <a id="replay-link" class="btn" href="index.html" target="_blank" rel="noopener" hidden>Open in replay viewer</a>
+      <button id="new-game-btn" class="btn" hidden>New game</button>
+    </div>
+  </header>
+
+  <div id="notice" class="notice" hidden></div>
+
+  <!-- New-game form -->
+  <section id="setup-screen" class="setup-screen" hidden>
+    <form id="new-game" class="card setup-card" autocomplete="off">
+      <h2>New game</h2>
+      <div class="form-grid">
+        <label for="f-map">Map</label>
+        <div><select id="f-map"></select><div id="f-map-note" class="field-note"></div></div>
+
+        <label for="f-players">Players</label>
+        <div><input id="f-players" type="number" min="2" max="8" value="3"></div>
+      </div>
+
+      <h3>Seats</h3>
+      <div id="f-seats" class="seats"></div>
+      <div class="form-grid">
+        <label for="f-time" title="Wall-clock cap per MCTS decision, so AI turns stay quick">MCTS think time</label>
+        <div><input id="f-time" type="number" min="10" max="10000" step="10" value="300"> ms per decision
+          <div class="field-note">Applies to the MCTS presets (as <code>time_ms=</code>).</div></div>
+      </div>
+
+      <h3>Rules</h3>
+      <div class="form-grid">
+        <label for="f-seed">Seed</label>
+        <div><input id="f-seed" type="text" inputmode="numeric" placeholder="random"></div>
+
+        <label for="f-cards">Card bonus</label>
+        <div><select id="f-cards">
+          <option value="escalating">Escalating (4, 6, 8, 10, 12, 15, +5…)</option>
+          <option value="fixed">Fixed (4 / 6 / 8, one of each 10)</option>
+        </select></div>
+
+        <label for="f-setup">Starting armies</label>
+        <div><select id="f-setup">
+          <option value="deal_and_random_place">Placed at random</option>
+          <option value="deal_and_place">Players place them, one at a time</option>
+        </select></div>
+
+        <label for="f-fortify">Fortify</label>
+        <div><select id="f-fortify">
+          <option value="connected">Along connected territories</option>
+          <option value="adjacent">Adjacent territories only</option>
+        </select></div>
+
+        <label for="f-rules">Advanced rules</label>
+        <div><textarea id="f-rules" rows="3" spellcheck="false" placeholder='{"max_rounds": 100, "card_territory_bonus": 2}'></textarea>
+          <div class="field-note">Rules JSON (see <code>RulesConfig</code>). Fields here override the choices above.</div>
+          <div id="f-rules-msg" class="field-msg"></div></div>
+
+        <label for="f-cover">Turn cover</label>
+        <div><select id="f-cover">
+          <option value="always">Before every human turn</option>
+          <option value="switch">Only when a different human is next</option>
+        </select>
+          <div class="field-note">The "Start &lt;name&gt;'s turn" screen hides cards while the device changes hands.</div></div>
+      </div>
+
+      <div id="f-error" class="form-error" hidden></div>
+      <div class="form-actions">
+        <button type="submit" id="f-start" class="btn primary">Start game</button>
+        <button type="button" id="f-cancel" class="btn" hidden>Back to the game</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- Game -->
+  <main id="game" class="layout play-layout" hidden>
+    <section class="col-main">
+      <div class="card map-card">
+        <div class="map-head">
+          <div id="status-line" class="status-line"></div>
+        </div>
+        <div id="turn-summary" class="turn-summary"></div>
+        <div id="map" class="map-wrap" aria-label="Map"></div>
+        <div id="popover" class="popover" hidden role="dialog" aria-label="Attack"></div>
+        <div id="action-bar" class="action-bar" aria-live="polite"></div>
+      </div>
+
+      <div class="card hand-card">
+        <div class="card-head">
+          <h2 id="hand-title">Cards</h2>
+          <span id="hand-note" class="muted small"></span>
+        </div>
+        <div id="hand" class="hand"></div>
+        <div id="trade-sets" class="trade-sets"></div>
+      </div>
+
+      <div class="card playback" id="playback">
+        <button class="icon-btn" data-act="back" title="Step back through history (←)">‹</button>
+        <button class="icon-btn" data-act="fwd" title="Step forward (→)">›</button>
+        <input type="range" class="tl-slider" data-role="slider" min="0" max="0" value="0" aria-label="History position">
+        <span class="tl-pos" data-role="pos"></span>
+        <button class="btn small" data-act="live" title="Back to the current position (L)">Live</button>
+        <label class="speed">AI moves
+          <select data-act="speed">
+            <option value="1">slow (1/s)</option>
+            <option value="3" selected>normal (3/s)</option>
+            <option value="8">fast (8/s)</option>
+            <option value="30">very fast (30/s)</option>
+            <option value="0">instant</option>
+          </select>
+        </label>
+        <button class="btn small" data-act="skip" title="Show the AI moves at once (S)">Skip</button>
+      </div>
+
+      <div class="card legends">
+        <div id="player-legend" class="player-legend"></div>
+        <div id="region-legend" class="region-legend"></div>
+      </div>
+    </section>
+
+    <aside class="col-side">
+      <div class="card log-card">
+        <div class="card-head">
+          <h2>Actions</h2>
+          <span id="log-count" class="muted small"></span>
+        </div>
+        <div class="filters" id="log-filters"></div>
+        <div id="action-log" class="action-log" tabindex="0" aria-label="Action list"></div>
+      </div>
+      <div class="card chart-card">
+        <div class="card-head">
+          <h2>Over time</h2>
+          <div class="seg" id="metric-toggle" role="radiogroup" aria-label="Chart metric">
+            <button data-metric="territories" class="on">Territories</button>
+            <button data-metric="armies">Armies</button>
+            <button data-metric="income">Income</button>
+            <button data-metric="cards">Cards</button>
+          </div>
+        </div>
+        <div id="chart" class="chart"></div>
+      </div>
+      <div class="card help-card">
+        <div class="card-head"><h2>Keys</h2></div>
+        <div class="muted small">Esc cancel · Enter confirm · E end phase · 1–3 roll dice · B blitz · S skip AI moves · L live · ← → history</div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Occupy / count dialog -->
+  <div id="modal" class="modal-back" hidden><div class="modal card" role="dialog" aria-modal="true"></div></div>
+
+  <!-- Hot-seat cover: hides the cards while the device changes hands -->
+  <div id="cover" class="cover" hidden>
+    <button id="cover-btn" class="cover-btn" type="button"></button>
+    <p id="cover-note" class="cover-note"></p>
+  </div>
+
+  <!-- End of game -->
+  <div id="end-screen" class="cover end-screen" hidden>
+    <div class="card end-card">
+      <h2 id="end-title"></h2>
+      <div id="end-detail" class="muted"></div>
+      <ol id="end-placements"></ol>
+      <div class="form-actions">
+        <a id="end-replay" class="btn primary" target="_blank" rel="noopener">Replay this game</a>
+        <button id="end-new" class="btn" type="button">New game</button>
+        <button id="end-close" class="btn" type="button">Look at the board</button>
+      </div>
+      <div id="end-log" class="muted small"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden role="alert"></div>
+
+  <script type="module" src="js/play/play.js"></script>
+</body>
+</html>

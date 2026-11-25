@@ -7,8 +7,7 @@ import { ActionLog, DecisionPanel, PlayerLegend, RegionLegend, ResultBanner, res
 import { seatColor } from './colors.js';
 import { turnGroups, buildTrail, summarizeTurn } from './trail.js';
 import { analyzeShapes, isShapesFile, shapesPathFor } from './shapes.js';
-
-const REPO_ROOT = new URL('../../', import.meta.url); // viewer/js/main.js -> repo root
+import { REPO_ROOT, fetchText, fillChartLegend } from './common.js';
 const $ = (id) => document.getElementById(id);
 
 const ui = {
@@ -210,12 +209,6 @@ function setWarnings(list) {
 }
 ui.warnBtn.addEventListener('click', () => { ui.warnPanel.hidden = !ui.warnPanel.hidden; });
 
-async function fetchText(url) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
-  return res.text();
-}
-
 function loadMapObject(obj, name, url = null) {
   if (!obj || !Array.isArray(obj.territories)) throw new Error(`${name} does not look like a map file (no territories array)`);
   if (isShapesFile(obj)) throw new Error(`${name} is a shapes file, not a map`);
@@ -328,15 +321,7 @@ function start(initialPos) {
   playerLegend.setPlayers(h, app.nSeats, app.namer);
   regionLegend.setMap(map);
   chart.setData(log.turnEnds, app.nSeats, app.namer);
-  chartLegend.textContent = '';
-  for (let s = 0; s < app.nSeats; s++) {
-    const item = document.createElement('span');
-    item.className = 'rg';
-    const sw = document.createElement('span');
-    Object.assign(sw.style, { display: 'inline-block', width: '14px', height: '3px', borderRadius: '2px', background: seatColor(s) });
-    item.append(sw, app.namer.player(s));
-    chartLegend.appendChild(item);
-  }
+  fillChartLegend(chartLegend, app.nSeats, app.namer);
   actionLog.setData(log.actions, app.namer, app.nSeats);
   resultBanner.set(log.result, app.namer);
   timeline.setLength(log.actions.length);

@@ -30,13 +30,27 @@ cargo run --release -p arena -- mapgen --territories 42 --regions 6 --seed 3 --o
 
 # Viewer:
 python3 -m http.server 8000   # then open http://localhost:8000/viewer/
+
+# Play (humans vs AIs, or several humans hot seat in one browser):
+cargo run --release -p play   # then open http://localhost:8077/  (options: --port, --host, --root, --runs)
+```
+
+**Playing.** The play server runs the engine and agents and serves the viewer. On the new-game screen, pick a map (land maps only for now), the number of players, and for each seat either a human (with a name) or an AI: a preset, or any arena spec such as `greedy:attack_threshold=0.7` (checked by the server as you type). MCTS presets take a think-time cap (`time_ms`) so AI turns stay quick. Set the seed and the rules (card bonus, starting armies, fortify, or raw rules JSON). Before each human turn a full-screen "Start <name>'s turn" button hides the cards until it is clicked, so several people can share one screen. On your turn, click territories: place (with a count; shift-click places 1), attack (a popover with 1–3 dice or blitz and the odds), occupy (a slider), fortify (a count), trade sets in the card panel, and end the phase with the buttons or `E`. AI moves play back on the board at the chosen speed (Skip shows them at once). Games are logged to `runs/human/<timestamp>.jsonl` in the normal log format, and the end screen links to the replay viewer. Known limits are listed in `docs/tasks/human-player.md`.
+
+```sh
+# Play-page tests: node tests, plus full games through the browser UI (needs google-chrome)
+node --test viewer/test/
+cargo run --release -p play -- --port 8077 &
+PLAY_URL=http://localhost:8077 node --test viewer/test/play.test.mjs
+python3 tools/play_ui_check.py --url http://localhost:8077
 ```
 
 Layout:
 - `crates/engine`: rules, maps, map generator, battle odds, RNG
 - `crates/ai`: agent interface and agents
 - `crates/arena`: runner, tournaments, CLI
-- `viewer/`: replay viewer
+- `crates/play`: local server for human play (`viewer/play.html`)
+- `viewer/`: replay viewer and play page
 - `maps/`: map files
 - `runs/`: output (git-ignored)
 

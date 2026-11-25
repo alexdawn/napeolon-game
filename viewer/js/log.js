@@ -94,6 +94,38 @@ export function parseLog(text, { onWarn = (m) => console.warn('[log] ' + m) } = 
   return out;
 }
 
+/**
+ * Append already-parsed line objects (e.g. from the play server) to a log, giving the same
+ * result as parsing the whole log at once. Built on parseLog. Returns the number of actions added.
+ */
+export function appendLines(log, objs, { onWarn = (m) => console.warn('[log] ' + m) } = {}) {
+  const chunk = parseLog(objs.map((o) => JSON.stringify(o)).join('\n'), {
+    onWarn: (m) => { if (!/^no (setup|header) line found/.test(m)) onWarn(m); },
+  });
+  const offset = log.actions.length;
+  if (chunk.header && !log.header) log.header = chunk.header;
+  if (chunk.setup && !log.setup) log.setup = chunk.setup;
+  if (chunk.result) log.result = chunk.result;
+  log.actions.push(...chunk.actions);
+  for (const te of chunk.turnEnds) {
+    // A turn_end at the start of the chunk belongs to the last action of an earlier chunk.
+    if (te._afterIndex === 0 && offset > 0) log.actions[offset - 1]._turnEnd = te;
+    te._afterIndex += offset;
+    log.turnEnds.push(te);
+  }
+  log.lineCount = (log.lineCount || 0) + chunk.lineCount;
+  for (const m of chunk.warnings) {
+    if (/^no (setup|header) line found/.test(m)) continue;
+    if (Array.isArray(log.warnings) && !log.warnings.includes(m)) log.warnings.push(m);
+  }
+  return chunk.actions.length;
+}
+
+/** An empty log, to be filled with appendLines. */
+export function emptyLog() {
+  return { header: null, setup: null, actions: [], turnEnds: [], result: null, warnings: [], lineCount: 0 };
+}
+
 /** Number of seats, inferred from the header or the data. */
 export function seatCount(log) {
   if (log.header && Array.isArray(log.header.players) && log.header.players.length) {
@@ -241,6 +273,23 @@ export class Replay {
   }
 
   get length() { return this.log.actions.length; }
+
+  /**
+   * Append parsed log lines (as the play server sends them) and extend the snapshots, giving
+   * the same states as rebuilding the replay from the whole log. The log must already have its
+   * setup line. Returns the number of actions added.
+   */
+  append(objs) {
+    const before = this.length;
+    appendLines(this.log, objs, { onWarn: (m) => this._warn('append:' + m, m) });
+    const s = this.finalState;
+    const acts = this.log.actions;
+    for (let i = before; i < acts.length; i++) {
+      applyAction(s, acts[i], this._warn);
+      if ((i + 1) % this.interval === 0) this.snapshots.push(cloneState(s));
+    }
+    return acts.length - before;
+  }
 
   /** State after `pos` actions. Returned object must be treated as read-only. */
   stateAt(pos) {
