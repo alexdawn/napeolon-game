@@ -41,8 +41,11 @@ pub const NAMES: [&str; NUM] = [
     "border_balance",
     "target_owned",
     "target_enemy",
+    "sea_threat",
+    "sea_control",
+    "sea_projection",
 ];
-pub const NUM: usize = 25;
+pub const NUM: usize = 28;
 
 /// P(win) at or above this counts as "can take it" for `vulnerable` and `attack_targets`.
 const TAKE_P: f64 = 0.5;
@@ -114,6 +117,13 @@ fn odds() -> &'static BattleOdds {
 /// - `target_owned`, `target_enemy`: Wolf's target continent for this player (the held or
 ///   bordered region with the best bonus per effort and entrance, see `wolf.rs`): the share of
 ///   it owned, and the enemy armies in it over all armies.
+///
+/// Sea features (`crate::sea`; all 0 on maps without seas, so fits from land maps still apply):
+/// - `sea_threat`: enemy armies that could land on this player's coasts (summed over coasts,
+///   discounted by fleet cover), over this player's armies, capped at 1.
+/// - `sea_control`: share of fleets that are this player's in the seas next to its coasts.
+/// - `sea_projection`: enemy coasts this player's loaded transports could land on next turn
+///   (P(win) >= 0.5 against the defence plus one), over the map's territory count.
 pub fn features(s: &GameState, out: &mut Vec<[f64; NUM]>) {
     let np = s.num_players as usize;
     let map = &*s.map;
@@ -230,6 +240,7 @@ pub fn features(s: &GameState, out: &mut Vec<[f64; NUM]>) {
     let alive: Vec<PlayerId> = (0..np as PlayerId).filter(|&p| s.alive[p as usize]).collect();
     let forced = s.rules.forced_trade_hand.max(1) as f64;
 
+    let sea = crate::sea::SeaMap::new(s);
     for &p in &alive {
         let pi = p as usize;
         let terr = s.territory_count[pi].max(1) as f64;
@@ -314,6 +325,12 @@ pub fn features(s: &GameState, out: &mut Vec<[f64; NUM]>) {
         f[22] = if fronts > 0 { balance / fronts as f64 } else { 0.0 };
         f[23] = target_owned;
         f[24] = target_enemy;
+        if let Some(sm) = &sea {
+            let thr: f64 = s.owned_by(p).map(|t| sm.threat_to(s, t, p)).sum();
+            f[25] = (thr / armies[pi].max(1) as f64).min(1.0);
+            f[26] = sm.control(s, p);
+            f[27] = sm.projection(s, p) as f64 / n as f64;
+        }
     }
 }
 
@@ -347,6 +364,9 @@ const BUILTIN: [f64; NUM] = [
     -0.23942, // border_balance
     0.27355, // target_owned
     -0.04957, // target_enemy
+    0.0, // sea_threat (not fitted yet)
+    0.0, // sea_control (not fitted yet)
+    0.0, // sea_projection (not fitted yet)
 ];
 
 /// `P(p wins) = softmax over living players of w · features(p)`.

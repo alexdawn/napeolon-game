@@ -16,7 +16,12 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const map = indexMap(JSON.parse(readFileSync(resolve(ROOT, 'maps/twin-seas-naval.json'), 'utf8')));
 const quiet = { onWarn: () => {} };
 const SAMPLES = readdirSync(resolve(ROOT, 'viewer/samples')).filter((f) => f.startsWith('naval-') && f.endsWith('.jsonl')).sort();
-const logs = SAMPLES.map((f) => ({ name: f, log: parseLog(readFileSync(resolve(ROOT, 'viewer/samples', f), 'utf8'), quiet) }));
+// Each sample is checked against its own map (from the header's map_file).
+const logs = SAMPLES.map((f) => {
+  const log = parseLog(readFileSync(resolve(ROOT, 'viewer/samples', f), 'utf8'), quiet);
+  const smap = indexMap(JSON.parse(readFileSync(resolve(ROOT, log.header.map_file), 'utf8')));
+  return { name: f, log, smap };
+});
 const namer = makeNamer(map, logs[0]?.log.header);
 const NAVAL_EVENTS = ['ship_built', 'loaded', 'ship_moved', 'naval_battle', 'ship_sunk', 'unloaded', 'landed'];
 
@@ -116,13 +121,13 @@ test('snapshot random access equals sequential replay, ships included', () => {
 });
 
 test('parse-time annotation gives ship kinds and zones', () => {
-  for (const { log } of logs) {
+  for (const { log, smap } of logs) {
     for (const a of log.actions) {
       if (Number.isInteger(a.action.ship)) assert.ok(['fleet', 'transport'].includes(a._shipKind), `seq ${a.seq}`);
       for (const e of a.events) {
         if (['loaded', 'unloaded', 'landed'].includes(e.kind)) {
           assert.ok(Number.isInteger(e._zone), `seq ${a.seq} ${e.kind} zone`);
-          assert.ok(map.coasts.some(([t, z]) => z === e._zone && t === (e.from ?? e.to)), `seq ${a.seq}: ${e.kind} across a coast`);
+          assert.ok(smap.coasts.some(([t, z]) => z === e._zone && t === (e.from ?? e.to)), `seq ${a.seq}: ${e.kind} across a coast`);
         }
         if (e.kind === 'ship_sunk') assert.ok(e._shipKind, `seq ${a.seq} sunk kind`);
       }
@@ -132,8 +137,8 @@ test('parse-time annotation gives ship kinds and zones', () => {
 
 test('naval actions read well in the action log', () => {
   const seen = new Map();
-  for (const { log } of logs) {
-    const nm = makeNamer(map, log.header);
+  for (const { log, smap } of logs) {
+    const nm = makeNamer(smap, log.header);
     for (const a of log.actions) {
       const t = describeAction(a, nm);
       assert.ok(!/undefined|\?|Sea \d|#\d+ ·|NaN/.test(t.replace(/(ship|transport|fleet) #\d+/g, '')), t);
@@ -259,8 +264,8 @@ test('unknown ships warn once and do not throw', () => {
 
 test('every naval event has a sentence for the decision panel', async () => {
   const { navalEventText } = await import('../js/naval.js');
-  for (const { log } of logs) {
-    const nm = makeNamer(map, log.header);
+  for (const { log, smap } of logs) {
+    const nm = makeNamer(smap, log.header);
     for (const a of log.actions) for (const e of a.events) {
       if (!NAVAL_EVENTS.includes(e.kind)) { assert.equal(navalEventText(e, nm), null); continue; }
       const t = navalEventText(e, nm);

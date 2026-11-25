@@ -52,14 +52,108 @@ What the commitments did (v6 → v9):
 
 **It still doesn't pay:** every variant is within noise of `naval=false` (0.45–0.50 ± 0.04), and 38 of 40 games hit the turn limit either way. On twin-seas-naval, sea power doesn't decide games for greedy, so this map measures mechanics, not strength.
 
+### Sea-aware heuristics (2026-11-25)
+
+Before this step, 300+ greedy games on twin-seas-naval had **no sea battles**. Greedy's border security counted only land neighbours, its transports valued only the one landing they planned, and its fleets never attacked defended seas. All of the following is behind `sea_terms` (default on; `greedy:sea_terms=false` is the earlier play, checked identical on the same seeds). It is all zero on maps without seas, so land-map logs are unchanged (golden tests pass).
+
+**Shared analysis (`crates/ai/src/sea.rs`).**
+- *Amphibious threat* to a coast:
+  - Enemy loaded transports that can reach one of its seas within a turn count their full cargo.
+  - Empty enemy transports next to their owner's coast with spare armies count what they could load, at half weight, if they can reach within two turns.
+  - Where we have fleets in that sea, the enemy must clear them first, so the cargo is scaled by the chance its fleets in reach win. Without enemy fleets in reach it is blocked entirely.
+- *Sea control:* our share of the fleets in the seas next to our coasts.
+- *Projection:* the enemy coasts our loaded transports could land on next turn with P(win) ≥ 0.5 against the defence plus one.
+- `chain_clear(k, d)`: the exact chance that `k` fleets entering a sea **one after another** sink `d` defenders. The engine fights each entering fleet at once, so a stack can only attack piecemeal. Greedy used to judge an attack by one fleet (plus any already there) against all the defenders, which never passed its threshold.
+
+**Greedy.**
+- *Sea-aware border security:* the amphibious threat (× `sea_threat_weight`, 1) is added to the land threat in placement pressure and in fortify targets. A coast facing at least one army of amphibious threat counts as a front for placement and fortify.
+- *Threat projection:* a loaded transport group is worth `projection_weight` (0.1) × the values of the best three enemy coasts it could land on next turn at the attack threshold (a fleet in being). This counts:
+  - in move scoring, which still moves only towards the group's target when it has one;
+  - in loading;
+  - in the stranded check, so cargo that threatens coasts stays at sea.
+
+  A group with no target may move to a sea that threatens more coasts, by a margin of 0.15, and only as a ship's first move of the turn.
+- *Fleets with a job* (`fleet_jobs`):
+  - Attacks on defended seas use `chain_clear` with every fleet that can still reach the sea this turn.
+  - Fleets hunt unescorted transports one more move away.
+  - They hold seas next to our coasts: half the placement-pressure relief the extra fleet gives those coasts counts for it.
+  - They avoid ending turns where stronger enemy fleets can strike (exposure: P(enemy wins) × our fleets' value).
+  - Fleet builds use the same holding, exposure, and the best loaded unescorted transport they could catch next turn.
+- *Commitments, fixed:*
+  - A transport that has already moved this turn steers by its own commitment, not by its current group's target. Groups change as ships move, and their targets with them, so ships shuttled between two seas every turn.
+  - Commitments are made with the same `can_unload` as the move logic. A mismatch committed ships to a target behind them, causing 758 reversals in one archipelago game.
+
+**Learned-evaluation features** (`ai::features`, now 28): `sea_threat` (enemy armies that could land on our coasts, over our armies, capped at 1), `sea_control`, and `sea_projection` (coasts our loaded transports threaten, over the map's territories). They're all 0 on land maps and have built-in weight 0 until a refit on naval games.
+
+**Archipelago map** (`arena mapgen --archipelago --islands N --per-island K`, `engine::mapgen::archipelago`):
+- Islands sit on a ring around an Inner Sea, with no land path between them.
+- Each island is one region (bonus about 0.6 × size), and has an inner sea joined to the Inner Sea and an outer sea on the outer ring.
+- A neighbour is one or two moves away along the ring, and the far side two moves through the Inner Sea.
+- `maps/archipelago-8x5-1.json` has 8 islands of 5 territories.
+- A new setup mode, `"setup": "deal_regions"`, deals whole regions. With 4 players everyone starts owning 2 islands, so every conquest needs ships.
+
+**Metrics:** `tools/naval_stats.py` has a new column, `proj/turn`: the enemy coasts within one turn's sailing of the player's loaded transports, averaged over its turns.
+
+**Results, twin-seas-naval** (2 vs 2, 40 deals = 80 games; score ± se, then draw score, decisive score (n decisive games), turn-limit games):
+
+| matchup | new greedy (sea terms) | old greedy (`sea_terms=false`) |
+|---|---|---|
+| vs each other | **0.533 ± .029**; draw 0.522; decisive 0.462 (26); 67/80 TL | 0.467 |
+| vs `naval=false` | 0.485 ± .030; 0.477; 0.571 (14); 73/80 TL | 0.473 ± .030; 0.467; 0.567 (20); 70/80 TL |
+| vs wolf | 0.433 ± .032; 0.462; 0.535 (48); 56/80 TL; wins 24–0 | 0.442 ± .032; 0.454; 0.545 (22); 69/80 TL; wins 11–0 |
+| vs hahn | 0.488 ± .029; 0.514; 0.591 (22); 69/80 TL | 0.515 ± .029; 0.535; 0.621 (22); 69/80 TL |
+
+Naval behaviour in the head-to-head:
+
+| | fleets | sea battles | landings (won) | home unloads | ships lost | cargo lost | reversals (same / next turn of loaded moves) | proj/turn |
+|---|---|---|---|---|---|---|---|---|
+| new | 592 | **127** | 769 (382) | 980 | 952 | 460 | 1 / 9 of 1,051 | **2.29** |
+| old | 452 | 0 | 617 (325) | 687 | 811 | 399 | 3 / 3 of 613 | 1.71 |
+
+Ablations (twin-seas-naval against old greedy, 40 deals; before the exposure and prey fixes, fleet jobs scored 0.465):
+
+| terms on | score |
+|---|---|
+| threat only | 0.515 |
+| projection only | 0.494 |
+| threat + projection | 0.515 |
+| fleet jobs only, after the fixes | 0.523 |
+| all | 0.533 |
+
+**Results, archipelago** (8x5, `deal_regions`, 20 deals = 40 games): **every game hits the turn limit in every matchup**, so honest draw scores are 0.500 for all. Placement scores (adjudicated, which penalise spending on ships):
+
+| matchup | new greedy | old greedy |
+|---|---|---|
+| vs each other | 0.317 | 0.683 |
+| vs `naval=false` | 0.204 | 0.237 |
+| vs wolf | 0.287 | 0.242 |
+| vs hahn | 0.188 | 0.213 |
+
+On the archipelago:
+- New greedy defends with fleets: in the head-to-head it builds 1,618, and old greedy loses 1,411 armies at sea against 327 of its own.
+- Its projection is 7.6 coasts a turn against 1.8.
+- No one takes an island: greedy-only games and games against wolf, hahn or `naval=false` all stall. Variants tried, all of which still stalled:
+  - transports carrying 4;
+  - fixed card values;
+  - the random deal, which puts land wars inside islands;
+  - `naval_weight` 2 and 4.
+
+**Conclusions.**
+- Sea battles now happen between competent agents (127 in 80 games, from 0).
+- Coasts are defended against what can actually land, and transports threaten more coasts.
+- On twin-seas-naval the new terms edge the old naval play head-to-head (0.533 ± .029, about 1.1 SE above parity) and win more decisive games against wolf (24 vs 11). Against non-naval opponents they're within noise.
+- The archipelago measures defence, not conquest. A one-turn greedy planner never musters a force that can take a defended island: a ship's value is the landing it enables next turn, capacity-2 transports, defenders growing every turn, and enemy fleets now sinking the transports. So **sea power still doesn't decide games with these agents**.
+
 **Next:**
-- A map where sea power decides games (an archipelago generator) to measure strength.
-- Commit the *loading* decision to the operation too: today loads are scored per sea, and the operation forms after the fact.
-- Count reversals per operation, so legitimate convergence isn't counted as churn.
+- Multi-turn invasion operations: muster on a staging coast over several turns, then build and load the transports for one decisive landing. Value transports over their lifetime, not one landing.
+- Refit the learned evaluation on naval games, so the sea features get weights, and try MCTS (with naval move filtering) on the archipelago.
+- Count reversals per operation.
 
 **Viewer:** naval logs replay in the viewer (`viewer/README.md`, "Naval games"): sea zones, coast links and sea lanes on the map, per-owner ship badges with cargo, ship moves and landings in the turn trail, and action-log text for every naval action and event. Demo games are in `viewer/samples/naval-*.jsonl`.
 
-**Not done yet:** naval move filtering for MCTS (it sees naval actions unfiltered, through rollouts that now use greedy's naval play), the archipelago generator, and sea zones for the real-geography maps.
+**Not done yet:** naval move filtering for MCTS (it sees naval actions unfiltered, through rollouts that now use greedy's naval play), and sea zones for the real-geography maps.
+
+**Viewer demo:** `viewer/samples/naval-archipelago-greedy-s4.jsonl`, four greedy players on the archipelago (7 sea battles, 22 landings). The viewer tests now check each sample against its own map.
 
 ---
 

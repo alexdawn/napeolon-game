@@ -473,3 +473,30 @@ Scores (score / draw score are equal when no game hits the turn limit):
 
 **Still left in step 2:** army markers in the viewer; army features for the learned evaluation and a refit on marshal games; MCTS army priors beyond greedy's; a richer rule for lost marshals (capitals, step 5).
 
+## Naval heuristics: sea-aware security, projection, fleet jobs, archipelago (2026-11-25)
+
+Design and full tables are in `docs/rules-naval.md` ("Sea-aware heuristics").
+
+**Added:**
+- `ai::sea`: amphibious threat to a coast (enemy loaded transports in reach, plus ready empties at half weight, discounted by our fleet cover via fleet odds), sea control, projection, and `chain_clear`: exact odds for fleets attacking one after another, which is the only way the engine lets a stack attack.
+- Greedy, behind `sea_terms`:
+  - amphibious threat in placement pressure and fortify, with threatened coasts counting as fronts;
+  - a projection value for loaded transports;
+  - fleet jobs: piecemeal attacks, hunting, holding seas next to our coasts, and an exposure cost;
+  - two commitment fixes that ended ships shuttling between seas.
+- Three learned-eval features (`sea_threat`, `sea_control`, `sea_projection`; weight 0 until a naval refit).
+- An archipelago generator (`arena mapgen --archipelago`) with `maps/archipelago-8x5-1.json`, and a `deal_regions` setup mode.
+- A `proj/turn` column in `tools/naval_stats.py`.
+- A viewer demo, and viewer tests that check each sample against its own map.
+
+**Results:**
+- Twin-seas-naval:
+  - Sea battles 0 → 127 per 80 games.
+  - New beats old greedy 0.533 ± .029.
+  - Against `naval=false`, wolf and hahn it's within noise of the old play, but wins more decisive games against wolf (24 vs 11).
+  - The turn-limit rate stays high: 56–73 of 80 games.
+- Archipelago:
+  - Every game in every matchup hits the turn limit.
+  - New greedy defends well (it sinks old greedy's invasions: 1,411 armies lost at sea against 327), but nobody takes islands.
+  - Sea power doesn't decide games with one-turn planners. The next step is multi-turn invasion operations.
+

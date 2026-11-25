@@ -108,6 +108,14 @@ enum Cmd {
         seed: u64,
         #[arg(long)]
         out: PathBuf,
+        /// Generate an archipelago instead (islands joined only by sea zones); uses --islands
+        /// and --per-island, not --territories/--regions.
+        #[arg(long)]
+        archipelago: bool,
+        #[arg(long, default_value_t = 5)]
+        islands: usize,
+        #[arg(long, default_value_t = 6)]
+        per_island: usize,
     },
 }
 
@@ -223,7 +231,20 @@ fn main() {
         Cmd::Bench { map, agent, players, games } => bench(load_map(&map), &agent, players, games),
         Cmd::SearchBench { map, agents, positions, players } => search_bench(load_map(&map), &agents, positions, players),
         Cmd::Features { logs, every, out } => dump_features(&logs, every, &out),
-        Cmd::Mapgen { territories, regions, seed, out } => {
+        Cmd::Mapgen { territories, regions, seed, out, archipelago, islands, per_island } if archipelago => {
+            let _ = (territories, regions);
+            let cfg = mapgen::ArchipelagoConfig { islands, per_island, ..Default::default() };
+            let m = mapgen::archipelago(&cfg, seed).expect("generator produced invalid map");
+            std::fs::write(&out, serde_json::to_string_pretty(&m.def).unwrap()).unwrap();
+            println!(
+                "wrote {} ({} islands of {} territories, {} seas)",
+                out.display(),
+                islands,
+                per_island,
+                m.def.seas.len()
+            );
+        }
+        Cmd::Mapgen { territories, regions, seed, out, .. } => {
             let cfg = MapGenConfig { territories, regions, ..Default::default() };
             let m = mapgen::generate(&cfg, seed).expect("generator produced invalid map");
             std::fs::write(&out, serde_json::to_string_pretty(&m.def).unwrap()).unwrap();

@@ -12,6 +12,11 @@ pub enum SetupMode {
     DealAndPlace,
     /// Territories are dealt at random, and the remaining starting armies are also placed at random.
     DealAndRandomPlace,
+    /// Whole regions are dealt in random order, each to the player with the fewest territories
+    /// so far (ties to the lower seat), and the remaining starting armies are placed at random.
+    /// On an archipelago whose island count is a multiple of the players, everyone starts on
+    /// islands of their own, so every conquest needs ships.
+    DealRegions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

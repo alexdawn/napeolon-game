@@ -27,7 +27,21 @@
 //! All of this only runs on maps with seas, so land maps play exactly as before.
 
 use crate::greedy::{odds, GreedyAgent, IGNORED_SCORE};
-use engine::{Action, GameState, NavalOdds, SeaId, ShipId, ShipKind, TerritoryId};
+use crate::sea::{chain_clear, SeaMap};
+use engine::{Action, GameState, NavalOdds, SeaId, Ship, ShipId, ShipKind, TerritoryId};
+
+/// Does `sh` share its sea with a fleet of its own side?
+fn escorted(s: &GameState, sh: &Ship) -> bool {
+    s.ships.iter().any(|f| f.owner == sh.owner && f.zone == sh.zone && f.kind == ShipKind::Fleet)
+}
+
+/// Margin by which a target-less group's projection must improve before it moves (hysteresis).
+const PROJECTION_MARGIN: f64 = 0.15;
+/// Discount on unescorted prey one more move away (hunting).
+const HUNT_DISCOUNT: f64 = 0.9;
+/// Share of the coast pressure a fleet removes that counts for it (the same relief also comes
+/// from placing armies on those coasts).
+const BLOCK_SCALE: f64 = 0.5;
 use std::sync::OnceLock;
 
 const FAR: u8 = u8::MAX;
@@ -90,6 +104,10 @@ pub(crate) struct NavalView {
     /// Cargo of all transports committed to each target, wherever they are: the operation's
     /// strength, which its ships converge to deliver.
     commit_cargo: Vec<(TerritoryId, u32)>,
+    /// Sea picture for every player (`crate::sea`); `None` without sea terms.
+    pub(crate) sea: Option<SeaMap>,
+    /// Amphibious threat to each of our territories (0 elsewhere, and without sea terms).
+    coast_threat: Vec<f64>,
 }
 
 impl NavalView {
@@ -174,7 +192,19 @@ impl NavalView {
                 }
             }
         }
-        Some(NavalView { ns, dist, targets, target_dist, my_fleets, threat, spare, moves, commit, commit_cargo })
+        let sea = if g.cfg.sea_terms { SeaMap::new(s) } else { None };
+        let mut coast_threat = vec![0.0; map.num_territories()];
+        if let Some(sm) = &sea {
+            for t in s.owned_by(me) {
+                coast_threat[t as usize] = sm.threat_to(s, t, me);
+            }
+        }
+        Some(NavalView { ns, dist, targets, target_dist, my_fleets, threat, spare, moves, commit, commit_cargo, sea, coast_threat })
+    }
+
+    /// Amphibious threat to our territory `t` (0 without sea terms).
+    pub(crate) fn coast_threat(&self, t: TerritoryId) -> f64 {
+        self.coast_threat[t as usize]
     }
 
     fn turns(&self, d: u8, moves_now: u8, can_unload_now: bool) -> Option<u32> {
@@ -325,10 +355,13 @@ impl GreedyAgent {
         let Some(v) = NavalView::new(self, s) else { return };
         let extra = if let Action::Load { count, .. } = *a { count } else { 0 };
         let group = self.group_cargo(s, sh.zone, false) + extra;
+        // With sea terms, commit to the target the move logic steers by (same `can_unload`);
+        // a different target made moved ships turn back towards it.
+        let can_unload = v.sea.is_some() && extra == 0 && sh.loaded_turn != s.turn;
         let (_, target) = if extra > 0 {
             self.plan_value(s, &v, sh.zone, group, sh.moves_left, false, 0)
         } else {
-            self.plan_value_loaded(s, &v, sh.zone, group, sh.moves_left, false, 0)
+            self.plan_value_loaded(s, &v, sh.zone, group, sh.moves_left, can_unload, 0)
         };
         let Some(target) = target else { return };
         // Commit every loaded transport of the group (and this one), keeping existing
@@ -347,6 +380,52 @@ impl GreedyAgent {
                 None => self.commits.push(Commit { ship: id, target, since: s.turn }),
             }
         }
+    }
+
+    /// Threat projection of `cargo` armies on transports in `z` (sea terms): the values of the
+    /// best three enemy coasts they could land on next turn at the attack threshold (the
+    /// defenders grown as in plans), times `projection_weight`. A fleet in being: the opponent
+    /// must defend every such coast.
+    fn projection_value(&self, s: &GameState, v: &NavalView, z: SeaId, cargo: u32) -> f64 {
+        let Some(sea) = &v.sea else { return 0.0 };
+        let growth = self.cfg.defender_growth.round() as u32;
+        let mut vals: Vec<f64> = sea
+            .landable(s, s.current, z, cargo, growth, self.cfg.attack_threshold)
+            .iter()
+            .map(|&(t, _)| v.targets.iter().find(|tg| tg.t == t).map_or(1.0, |tg| tg.value))
+            .collect();
+        vals.sort_by(|a, b| b.total_cmp(a));
+        self.cfg.projection_weight * vals.iter().take(3).sum::<f64>()
+    }
+
+    /// Pressure removed from our coasts on `z` by `delta` more (or fewer) of our fleets there
+    /// (sea terms): the defence term of placement, `defence_weight * min(3, threat / (armies + 1))`.
+    fn block_value(&self, s: &GameState, v: &NavalView, z: SeaId, delta: i32) -> f64 {
+        let Some(sea) = &v.sea else { return 0.0 };
+        let me = s.current;
+        let mut gain = 0.0;
+        for &c in s.map.sea_coasts(z) {
+            if s.owner[c as usize] != me {
+                continue;
+            }
+            let a = s.armies[c as usize] as f64 + 1.0;
+            let before = v.coast_threat(c);
+            let after = sea.threat_to_with(s, c, me, Some((z, delta)));
+            gain += (before / a).min(3.0) - (after / a).min(3.0);
+        }
+        BLOCK_SCALE * self.cfg.defence_weight * gain
+    }
+
+    /// Expected loss of our fleets in `z` (with `delta` more or fewer) to enemy fleets that can
+    /// reach it next turn: P(they win) times the fleets' value.
+    fn exposure(&self, s: &GameState, v: &NavalView, z: SeaId, delta: i32) -> f64 {
+        let Some(sea) = &v.sea else { return 0.0 };
+        let mine = (v.my_fleets[z as usize] as i32 + delta).max(0) as u32;
+        let e = sea.enemy_fleets_reaching(s.current, z);
+        if mine == 0 || e == 0 {
+            return 0.0;
+        }
+        fleet_battle(s, e, mine).0 * mine as f64 * self.ship_value(s, ShipKind::Fleet, 0)
     }
 
     /// Cargo of all our transports in `z` (`unloadable`: only those that can land this turn).
@@ -447,7 +526,27 @@ impl GreedyAgent {
                         .map(|sh| self.ship_value(s, sh.kind, sh.cargo))
                         .sum()
                 };
-                escort + prey - upkeep
+                // Sea terms: holding the sea next to our coasts, and unescorted prey it could
+                // reach next turn.
+                let mut extra = 0.0;
+                if let Some(sea) = v.sea.as_ref().filter(|_| self.cfg.fleet_jobs) {
+                    extra += self.block_value(s, v, z, 1) - (self.exposure(s, v, z, 1) - self.exposure(s, v, z, 0));
+                    // The best loaded, unescorted enemy transport it could catch next turn.
+                    extra += 0.5
+                        * s.ships
+                            .iter()
+                            .filter(|sh| {
+                                sh.owner != s.current
+                                    && sh.kind == ShipKind::Transport
+                                    && sh.cargo > 0
+                                    && sh.zone != z
+                                    && sea.d(z, sh.zone) <= sea.moves
+                                    && !escorted(s, sh)
+                            })
+                            .map(|sh| self.ship_value(s, sh.kind, sh.cargo))
+                            .fold(0.0, f64::max);
+                }
+                escort + prey + extra - upkeep
             }
         }
     }
@@ -499,8 +598,10 @@ impl GreedyAgent {
                     let committed = v.commit[sh.zone as usize] == Some(to);
                     (p >= self.landing_threshold(committed)).then_some(score)
                 } else {
-                    // Put stranded cargo ashore when it has nowhere better to go.
-                    let stay = self.plan_value_loaded(s, v, sh.zone, group, sh.moves_left, true, 0).0;
+                    // Put stranded cargo ashore when it has nowhere better to go (no plan, and
+                    // with sea terms no coast it threatens).
+                    let stay = self.plan_value_loaded(s, v, sh.zone, group, sh.moves_left, true, 0).0
+                        + self.projection_value(s, v, sh.zone, group);
                     (stay <= 1e-9).then_some(0.01)
                 }
             }
@@ -522,8 +623,10 @@ impl GreedyAgent {
                     .map(|&t| s.armies[t as usize] - 1)
                     .sum();
                 let total = room.min(coast_spare).max(count);
-                let before = self.plan_value(s, v, sh.zone, group, sh.moves_left, false, 0).0;
-                let full = self.plan_value(s, v, sh.zone, group + total, sh.moves_left, false, 0).0;
+                let before = self.plan_value(s, v, sh.zone, group, sh.moves_left, false, 0).0
+                    + self.projection_value(s, v, sh.zone, group);
+                let full = self.plan_value(s, v, sh.zone, group + total, sh.moves_left, false, 0).0
+                    + self.projection_value(s, v, sh.zone, group + total);
                 let after = before + (full - before) * count as f64 / total as f64;
                 // The armies leave a territory: count the defence pressure that adds there.
                 let thr = crate::util::threat(s, from) as f64;
@@ -539,53 +642,111 @@ impl GreedyAgent {
                         // leaving a group one at a time don't turn back to rejoin it.
                         let can_unload = sh.loaded_turn != s.turn;
                         let here = self.group_cargo(s, sh.zone, false);
-                        let (_, target) = self.plan_value_loaded(s, v, sh.zone, here, sh.moves_left, can_unload, 0);
-                        let i = v.targets.iter().position(|tg| Some(tg.t) == target)?;
+                        let (_, mut target) = self.plan_value_loaded(s, v, sh.zone, here, sh.moves_left, can_unload, 0);
+                        // Sea terms: a transport that has already moved this turn steers by its
+                        // own commitment, not by its current group's target. Groups change as
+                        // ships move, and their targets with them, which made ships shuttle.
+                        if v.sea.is_some() && sh.moved {
+                            if let Some(c) = self.commits.iter().find(|c| c.ship == ship && v.targets.iter().any(|tg| tg.t == c.target)) {
+                                target = Some(c.target);
+                            }
+                        }
+                        let proj_go = self.projection_value(s, v, to, here);
+                        let proj_stop = self.projection_value(s, v, sh.zone, here);
+                        let Some(i) = v.targets.iter().position(|tg| Some(tg.t) == target) else {
+                            // No target: with sea terms, move to a sea that threatens more
+                            // coasts (a fleet in being), by a margin, and only as a ship's first
+                            // move of the turn: groups change as ships move, and with them the
+                            // best sea, which made ships shuttle.
+                            if sh.moved {
+                                return None;
+                            }
+                            return (proj_go > proj_stop + PROJECTION_MARGIN).then(|| w * (proj_go - proj_stop));
+                        };
                         let nt = v.targets.len();
                         if v.target_dist[to as usize * nt + i] >= v.target_dist[sh.zone as usize * nt + i] {
                             return None;
                         }
                         let go = self.plan_value_c(s, v, to, here, sh.moves_left - 1, can_unload, 0, v.commit[sh.zone as usize], false).0;
                         let stop = self.plan_value_loaded(s, v, sh.zone, here, 0, can_unload, 0).0;
-                        pos(w * (go - stop))
+                        pos(w * (go + proj_go - stop - proj_stop))
                     }
                     ShipKind::Transport => {
                         let go = self.empty_value(s, v, to, false);
                         let stop = self.empty_value(s, v, sh.zone, !sh.moved);
                         pos(w * (go - stop))
                     }
-                    ShipKind::Fleet => pos(self.fleet_move_score(s, v, sh.zone, to)),
+                    ShipKind::Fleet => pos(self.fleet_move_score(s, v, sh, to)),
                 }
             }
             _ => None,
         }
     }
 
-    /// Fleet entering `to` from `from`: battle value there, plus escort value gained there and
-    /// lost where it leaves.
-    fn fleet_move_score(&self, s: &GameState, v: &NavalView, from: SeaId, to: SeaId) -> f64 {
+    /// Fleet `sh` entering `to`: battle value there, plus escort value gained there and lost
+    /// where it leaves. With sea terms, an attack on defending fleets is judged by the chance
+    /// that all our fleets able to reach `to` this turn, entering one after another (the engine
+    /// fights each entry at once), sink the defenders; fleets also hunt unescorted transports a
+    /// move further on, and hold seas next to our coasts against amphibious threats.
+    fn fleet_move_score(&self, s: &GameState, v: &NavalView, sh: &Ship, to: SeaId) -> f64 {
         let me = s.current;
-        let enemy_fleets = s.ships.iter().filter(|sh| sh.zone == to && sh.owner != me && sh.kind == ShipKind::Fleet).count() as u32;
-        let prey: f64 = s.ships.iter().filter(|sh| sh.zone == to && sh.owner != me).map(|sh| self.ship_value(s, sh.kind, sh.cargo)).sum();
+        let from = sh.zone;
+        let enemy_fleets = s.ships.iter().filter(|x| x.zone == to && x.owner != me && x.kind == ShipKind::Fleet).count() as u32;
+        let prey: f64 = s.ships.iter().filter(|x| x.zone == to && x.owner != me).map(|x| self.ship_value(s, x.kind, x.cargo)).sum();
         let mine = v.my_fleets[to as usize] + 1;
+        let fleet_value = self.ship_value(s, ShipKind::Fleet, 0);
         let battle = if prey == 0.0 {
             0.0
         } else if enemy_fleets == 0 {
             prey
+        } else if let Some(sea) = v.sea.as_ref().filter(|_| self.cfg.fleet_jobs) {
+            // Our fleets that can still reach `to` this turn, this one included.
+            let k = s
+                .ships
+                .iter()
+                .filter(|x| x.owner == me && x.kind == ShipKind::Fleet && x.moves_left > 0 && sea.d(x.zone, to) <= x.moves_left)
+                .count() as u32;
+            let pc = chain_clear(s, k.max(1), enemy_fleets);
+            if pc < self.cfg.attack_threshold {
+                return 0.0;
+            }
+            // Roughly one of ours lost per defender in an even exchange.
+            pc * prey - k.min(enemy_fleets) as f64 * fleet_value
         } else {
             let (pw, pd) = fleet_battle(s, mine, enemy_fleets);
             if pw < self.cfg.attack_threshold {
                 return 0.0;
             }
             let lose = 1.0 - pw - pd;
-            pw * prey - (lose + pd) * mine as f64 * self.ship_value(s, ShipKind::Fleet, 0)
+            pw * prey - (lose + pd) * mine as f64 * fleet_value
         };
         // Escort: loaded transports waiting in a sea gain (or lose) one fleet of cover.
         let escort_at = |z: SeaId, delta: i32| -> f64 {
             let g = self.group_cargo(s, z, false);
             self.plan_value_loaded(s, v, z, g, 0, false, delta).0 - self.plan_value_loaded(s, v, z, g, 0, false, 0).0
         };
-        battle + self.cfg.naval_weight * (escort_at(to, 1) + escort_at(from, -1))
+        let mut score = battle + self.cfg.naval_weight * (escort_at(to, 1) + escort_at(from, -1));
+        if let Some(sea) = v.sea.as_ref().filter(|_| self.cfg.fleet_jobs) {
+            // Hunt: unescorted transports one more move away.
+            if sh.moves_left > 1 && enemy_fleets == 0 {
+                let hunt = s
+                    .ships
+                    .iter()
+                    .filter(|x| x.owner != me && x.kind == ShipKind::Transport && x.zone != to && sea.d(to, x.zone) <= sh.moves_left - 1 && !escorted(s, x))
+                    .map(|x| self.ship_value(s, x.kind, x.cargo))
+                    .fold(0.0, f64::max);
+                score += HUNT_DISCOUNT * hunt;
+            }
+            // Sea control: pressure removed from our coasts at `to`, added back at `from`; and
+            // the risk of ending the turn where stronger enemy fleets can strike.
+            if enemy_fleets == 0 {
+                score += self.block_value(s, v, to, 1);
+                score -= self.exposure(s, v, to, 1) - self.exposure(s, v, to, 0);
+            }
+            score += self.block_value(s, v, from, -1);
+            score += self.exposure(s, v, from, 0) - self.exposure(s, v, from, -1);
+        }
+        score
     }
 }
 
@@ -638,4 +799,5 @@ mod tests {
         assert!(committed > 0, "no commitments were made");
     }
 }
+
 

@@ -12,6 +12,7 @@ pub mod greedy_naval;
 pub mod hahn;
 pub mod marshal_util;
 pub mod mcts;
+pub mod sea;
 pub mod util;
 pub mod wolf;
 
