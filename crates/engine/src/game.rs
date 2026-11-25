@@ -141,14 +141,27 @@ impl GameState {
         let mut rng = Rng::stream(seed, streams::SETUP);
         let np = num_players as usize;
 
-        let mut order: Vec<TerritoryId> = map.territory_ids().collect();
-        rng.shuffle(&mut order);
         let mut owner = vec![0; n];
         let mut territory_count = vec![0u32; np];
-        for (i, &t) in order.iter().enumerate() {
-            let p = (i % np) as PlayerId;
-            owner[t as usize] = p;
-            territory_count[p as usize] += 1;
+        // Dealing whole regions needs a region for every player; otherwise deal at random.
+        if rules.setup == SetupMode::DealRegions && map.num_regions() >= np {
+            let mut regions: Vec<u16> = (0..map.num_regions() as u16).collect();
+            rng.shuffle(&mut regions);
+            for r in regions {
+                let p = (0..np).min_by_key(|&p| territory_count[p]).unwrap();
+                for &t in map.region_members(r) {
+                    owner[t as usize] = p as PlayerId;
+                    territory_count[p] += 1;
+                }
+            }
+        } else {
+            let mut order: Vec<TerritoryId> = map.territory_ids().collect();
+            rng.shuffle(&mut order);
+            for (i, &t) in order.iter().enumerate() {
+                let p = (i % np) as PlayerId;
+                owner[t as usize] = p;
+                territory_count[p as usize] += 1;
+            }
         }
         let start = rules.starting_armies(np, n);
         let setup_pool: Vec<u32> = territory_count.iter().map(|&c| start.saturating_sub(c)).collect();
@@ -182,7 +195,7 @@ impl GameState {
         };
 
         match s.rules.setup {
-            SetupMode::DealAndRandomPlace => {
+            SetupMode::DealAndRandomPlace | SetupMode::DealRegions => {
                 for p in 0..np {
                     let owned: Vec<TerritoryId> = s.owned_by(p as PlayerId).collect();
                     for _ in 0..s.setup_pool[p] {

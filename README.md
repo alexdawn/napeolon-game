@@ -27,6 +27,9 @@ tools/.venv/bin/python tools/fit_eval.py runs/features --ablate --out runs/featu
 
 # Procedural map:
 cargo run --release -p arena -- mapgen --territories 42 --regions 6 --seed 3 --out maps/gen-3-42.json
+# Archipelago (islands joined only by sea zones); play it with --rules '{"setup":"deal_regions"}' so
+# everyone starts on islands of their own:
+cargo run --release -p arena -- mapgen --archipelago --islands 8 --per-island 5 --seed 1 --out maps/archipelago-8x5-1.json
 
 # Viewer:
 python3 -m http.server 8000   # then open http://localhost:8000/viewer/

@@ -490,3 +490,31 @@ Scores (score / draw score are equal when no game hits the turn limit):
 **Tree reuse** (`reuse_tree=true`, 320 games, P+v2 with vs without): **0.500 ± .015, no gain**, despite about 1.8× the visits per decision. The likely cause is open loop: a reused subtree's statistics average over dice outcomes the real game has now resolved (after a blitz, the child's subtree mixes the won and lost branches), so the carried-over visits mislead about as much as they help. Options: reuse only after deterministic moves (placements, end-attack), or decay the reused visits. It stays off by default.
 
 **Where that leaves the solver:** 4× iterations help (0.595), but reusing biased open-loop visits doesn't, and both evaluation upgrades (v2 features, TD) only pay without rollouts. The open-loop design itself may be the next limit: explicit chance nodes (bucketed blitz outcomes) would make reuse valid and let decisions depend on how battles went. Macro-actions to reach the next round are the other lever.
+
+## Naval heuristics: sea-aware security, projection, fleet jobs, archipelago (2026-11-25)
+
+Design and full tables are in `docs/rules-naval.md` ("Sea-aware heuristics").
+
+**Added:**
+- `ai::sea`: amphibious threat to a coast (enemy loaded transports in reach, plus ready empties at half weight, discounted by our fleet cover via fleet odds), sea control, projection, and `chain_clear`: exact odds for fleets attacking one after another, which is the only way the engine lets a stack attack.
+- Greedy, behind `sea_terms`:
+  - amphibious threat in placement pressure and fortify, with threatened coasts counting as fronts;
+  - a projection value for loaded transports;
+  - fleet jobs: piecemeal attacks, hunting, holding seas next to our coasts, and an exposure cost;
+  - two commitment fixes that ended ships shuttling between seas.
+- Three learned-eval features (`sea_threat`, `sea_control`, `sea_projection`; weight 0 until a naval refit).
+- An archipelago generator (`arena mapgen --archipelago`) with `maps/archipelago-8x5-1.json`, and a `deal_regions` setup mode.
+- A `proj/turn` column in `tools/naval_stats.py`.
+- A viewer demo, and viewer tests that check each sample against its own map.
+
+**Results:**
+- Twin-seas-naval:
+  - Sea battles 0 → 127 per 80 games.
+  - New beats old greedy 0.533 ± .029.
+  - Against `naval=false`, wolf and hahn it's within noise of the old play, but wins more decisive games against wolf (24 vs 11).
+  - The turn-limit rate stays high: 56–73 of 80 games.
+- Archipelago:
+  - Every game in every matchup hits the turn limit.
+  - New greedy defends well (it sinks old greedy's invasions: 1,411 armies lost at sea against 327), but nobody takes islands.
+  - Sea power doesn't decide games with one-turn planners. The next step is multi-turn invasion operations.
+

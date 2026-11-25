@@ -71,9 +71,28 @@ pub struct GreedyConfig {
     /// Own turns after which an unfulfilled commitment is dropped.
     #[serde(skip_serializing_if = "is_default_commit_turns")]
     pub commit_turns: u32,
+    /// Sea-aware terms on maps with seas (`crate::sea`): amphibious threat in border pressure
+    /// and fortify targets, threat projection for transports, and fleet jobs (sea control,
+    /// escort, hunting). `false` gives the earlier naval play, for comparison.
+    #[serde(skip_serializing_if = "is_true")]
+    pub sea_terms: bool,
+    /// Weight of the amphibious threat (armies) against the land threat.
+    #[serde(skip_serializing_if = "is_one")]
+    pub sea_threat_weight: f64,
+    /// Value per threatened enemy coast for loaded transports, as a fraction of its target value.
+    #[serde(skip_serializing_if = "is_default_projection")]
+    pub projection_weight: f64,
+    /// Fleet jobs (with sea terms): piecemeal-attack odds, hunting, and holding seas next to
+    /// our coasts.
+    #[serde(skip_serializing_if = "is_true")]
+    pub fleet_jobs: bool,
 }
 
 const COMMIT_BONUS: f64 = 0.25;
+pub(crate) const PROJECTION_WEIGHT: f64 = 0.1;
+fn is_default_projection(x: &f64) -> bool {
+    *x == PROJECTION_WEIGHT
+}
 const COMMIT_SLACK: f64 = 0.1;
 const COMMIT_TURNS: u32 = 4;
 fn is_default_commit_bonus(x: &f64) -> bool {
@@ -116,6 +135,10 @@ impl Default for GreedyConfig {
             commit_bonus: COMMIT_BONUS,
             commit_slack: COMMIT_SLACK,
             commit_turns: COMMIT_TURNS,
+            sea_terms: true,
+            sea_threat_weight: 1.0,
+            projection_weight: PROJECTION_WEIGHT,
+            fleet_jobs: true,
         }
     }
 }
@@ -284,7 +307,7 @@ impl GreedyAgent {
             .filter(|&&n| s.owner[n as usize] != me)
             .map(|&n| self.blitz_score(s, a - 1, n, None).0)
             .fold(0.0, f64::max);
-        let thr = threat(s, t) as f64;
+        let thr = self.total_threat(s, v, t);
         let pressure = (thr / (s.armies[t as usize] as f64 + 1.0)).min(3.0);
         let staging = if v.is_some() { self.staging_bonus(s, v, t, count) } else { 0.0 };
         let mut score = best_attack + self.cfg.defence_weight * pressure + staging;
@@ -357,8 +380,20 @@ impl GreedyAgent {
     }
 
     /// Territories greedy places on: borders, or all of them if none borders an enemy.
-    fn placement_targets<'a>(&self, s: &'a GameState) -> impl Iterator<Item = TerritoryId> + 'a {
+    /// Threat to `t`: adjacent enemy armies, plus (sea terms) the amphibious threat.
+    fn total_threat(&self, s: &GameState, v: Option<&NavalView>, t: TerritoryId) -> f64 {
+        threat(s, t) as f64 + v.map_or(0.0, |v| self.cfg.sea_threat_weight * v.coast_threat(t))
+    }
+
+    /// A front line: a land border, or (sea terms) a coast facing an amphibious threat of at
+    /// least one army.
+    fn is_front(&self, s: &GameState, v: Option<&NavalView>, t: TerritoryId) -> bool {
+        is_border(s, t) || (self.cfg.sea_threat_weight > 0.0 && v.is_some_and(|v| v.coast_threat(t) >= 1.0))
+    }
+
+    fn placement_targets<'a>(&'a self, s: &'a GameState, v: Option<&'a NavalView>) -> impl Iterator<Item = TerritoryId> + 'a {
         let me = s.current;
+        let is_border = move |s: &GameState, t: TerritoryId| self.is_front(s, v, t);
         // Under forage limits a big pool may not fit on the borders: interior territories with
         // room are candidates too (they score only by the attrition they avoid).
         let any_border = !s.rules.forage.enabled && s.owned_by(me).any(|t| is_border(s, t));
@@ -380,7 +415,7 @@ impl GreedyAgent {
 
     /// Best placement score for `count` armies (`count` may be 0: the stacks as they are).
     fn best_placement(&self, s: &GameState, v: Option<&NavalView>, count: u32) -> f64 {
-        self.placement_targets(s).map(|t| self.placement_score(s, v, t, count).0).fold(f64::MIN, f64::max)
+        self.placement_targets(s, v).map(|t| self.placement_score(s, v, t, count).0).fold(f64::MIN, f64::max)
     }
 
     /// Ship builds with their scores (empty on land maps).
@@ -413,7 +448,7 @@ impl GreedyAgent {
         // island group), all of them. On maps with seas, ship builds compete too.
         let view = self.naval_view(s);
         let mut out: Vec<Scored> = self
-            .placement_targets(s)
+            .placement_targets(s, view.as_ref())
             .map(|t| {
                 let count = self.place_count(s, t, count);
                 let (score, best_attack, pressure) = self.placement_score(s, view.as_ref(), t, count);
@@ -470,18 +505,21 @@ impl GreedyAgent {
             return self.forage_fortify(s);
         }
         let me = s.current;
-        // Biggest interior stack -> connected border with the highest threat ratio.
+        // Biggest interior stack -> connected front with the highest threat ratio. With sea
+        // terms, coasts facing an amphibious threat are fronts too.
+        let view = self.naval_view(s);
+        let v = view.as_ref();
         let from = s
             .owned_by(me)
-            .filter(|&t| !is_border(s, t) && s.armies[t as usize] > 1)
+            .filter(|&t| !self.is_front(s, v, t) && s.armies[t as usize] > 1)
             .max_by_key(|&t| s.armies[t as usize])?;
         let comp = s.owned_components(me);
         let to = s
             .owned_by(me)
-            .filter(|&t| t != from && is_border(s, t) && comp[t as usize] == comp[from as usize])
+            .filter(|&t| t != from && self.is_front(s, v, t) && comp[t as usize] == comp[from as usize])
             .max_by(|&a, &b| {
-                let ra = threat(s, a) as f64 / s.armies[a as usize] as f64;
-                let rb = threat(s, b) as f64 / s.armies[b as usize] as f64;
+                let ra = self.total_threat(s, v, a) / s.armies[a as usize] as f64;
+                let rb = self.total_threat(s, v, b) / s.armies[b as usize] as f64;
                 ra.partial_cmp(&rb).unwrap()
             })?;
         let action = Action::Fortify { from, to, count: s.armies[from as usize] - 1 };
@@ -577,10 +615,10 @@ impl GreedyAgent {
         let fortify = if s.phase == Phase::Fortify { self.fortify_action(s) } else { None };
         // As in `placement_targets`: border territories, or all of them if none borders (or
         // under forage limits).
+        let view = self.naval_view(s);
         let any_border = matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade)
             && !s.rules.forage.enabled
-            && s.owned_by(s.current).any(|t| is_border(s, t));
-        let view = self.naval_view(s);
+            && s.owned_by(s.current).any(|t| self.is_front(s, view.as_ref(), t));
         let builds = match s.phase {
             Phase::Reinforce | Phase::PlaceAfterTrade if trade.is_none() => {
                 self.build_candidates(s, view.as_ref(), legal, false)
@@ -600,9 +638,9 @@ impl GreedyAgent {
                     if s.phase == Phase::SetupPlace {
                         self.setup_score(s, territory).0
                     } else if count == self.place_count(s, territory, s.pool)
-                        && (!any_border || is_border(s, territory))
+                        && (!any_border || self.is_front(s, view.as_ref(), territory))
                         && trade.is_none()
-                        && self.placement_targets(s).any(|t| t == territory)
+                        && self.placement_targets(s, view.as_ref()).any(|t| t == territory)
                     {
                         self.placement_score(s, view.as_ref(), territory, count).0
                     } else {
