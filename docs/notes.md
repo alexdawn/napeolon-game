@@ -473,3 +473,19 @@ Scores (score / draw score are equal when no game hits the turn limit):
 
 **Still left in step 2:** army markers in the viewer; army features for the learned evaluation and a refit on marshal games; MCTS army priors beyond greedy's; a richer rule for lost marshals (capitals, step 5).
 
+### Step 2 finished: viewer armies, army features (2026-11-25)
+
+- **Viewer:** each territory's armies show as a pill in the owner's colour (`⚔12+5`); the tooltip lists units, movement, supply (with train) and wins; marches are filled `⚔→N` arrows in the turn trail, and turn summaries count marches, army attacks, marshals lost and levels spent. Positions follow the events and are checked against every turn_end snapshot in the node tests; unit counts resync from the snapshots. Demo: `viewer/samples/marshals-twin-seas-s3.jsonl`.
+- **Army features** in `ai::features` (all 0 without marshals, so existing fits still apply; built-in weights get 0 for them): `army_units_share`, `army_level`, `army_front`, `army_starving`, `marshals_away`. `arena features` loads each turn_end's marshal snapshot, so marshal logs give exact army features.
+- **Fit** on 1,800 marshal games (the mixed and greedy-only marshal fields of steps 2 and its follow-up, both card rules, forage on), soft targets, held-out 20% of games:
+
+| features | held-out log loss | accuracy |
+|---|---|---|
+| uniform | 1.234 | |
+| `eval=shares` | 0.913 | 0.648 |
+| learned, 25 features (no army features) | 0.810 | 0.681 |
+| learned, 30 features (with army features) | **0.804** | **0.685** |
+
+  The army features add a little (0.005). `army_level` carries most of it (weight 0.63, 0.24 × sd: veteran marshals predict winning), then `army_starving` (−0.08 × sd) and `army_units_share` (−0.09 × sd, once army share and the rest are known). Weights: `runs/features-marshals/weights-army.json` (and `weights-noarmy.json`); use with `mcts:eval=learned,eval_file=...`. The built-in weights are unchanged.
+- **Not done:** MCTS army priors beyond greedy's (its coarse set already keeps only greedy-useful marches and greedy's level choice).
+

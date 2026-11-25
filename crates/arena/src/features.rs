@@ -40,6 +40,8 @@ struct Line {
     placements: Option<Vec<u8>>,
     reason: Option<String>,
     turns: Option<u32>,
+    /// Marshal ruleset snapshot (setup and turn_end lines).
+    marshals: Option<Vec<engine::Marshal>>,
 }
 
 pub struct GameRows {
@@ -189,7 +191,7 @@ pub fn rows_from_log(text: &str, label: &str, every: u32) -> Result<GameRows, St
     s.hands = vec![Vec::new(); np];
     s.trades = 0;
     s.ships.clear();
-    // Marshals aren't rebuilt (features use territory totals only).
+    // Marshals come from the turn_end snapshots (the features are taken there).
     s.marshals.clear();
 
     // (turn, round, alive count, per-player features) awaiting the result.
@@ -205,6 +207,10 @@ pub fn rows_from_log(text: &str, label: &str, every: u32) -> Result<GameRows, St
                 }
             }
             "turn_end" => {
+                // Marshal ruleset: armies come from the turn_end snapshot (exact).
+                if let Some(m) = l.marshals {
+                    s.marshals = m;
+                }
                 let st = s.stats();
                 let turn = l.turn.unwrap_or(0);
                 if Some(&st.territories) != l.territories.as_ref()
