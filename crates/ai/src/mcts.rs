@@ -169,6 +169,10 @@ pub struct MctsConfig {
     /// Multiplies the learned evaluation's utilities before the softmax (1 = as fitted;
     /// lower flattens the win probabilities).
     pub eval_scale: f64,
+    /// Keep the chosen move's subtree as the next root while the next decision is still ours
+    /// in the same turn (open loop: its statistics average over the dice, as at the root).
+    /// The iteration budget is spent on top of the reused visits.
+    pub reuse_tree: bool,
 }
 
 impl Default for MctsConfig {
@@ -198,6 +202,7 @@ impl Default for MctsConfig {
             w_cards: 0.0,
             eval_file: None,
             eval_scale: 1.0,
+            reuse_tree: false,
         }
     }
 }
@@ -271,6 +276,13 @@ pub struct SearchStats {
     pub mean_horizon_turns: f64,
     pub root_children: usize,
     pub time_us: u64,
+    /// Root visits carried over from the previous decision (`reuse_tree`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub reused_visits: u32,
+}
+
+fn is_zero(x: &u32) -> bool {
+    *x == 0
 }
 
 pub struct MctsAgent {
@@ -284,6 +296,8 @@ pub struct MctsAgent {
     pub game_stats: Vec<SearchStats>,
     /// Evaluation for `eval = "learned"`.
     learned: Option<LearnedEval>,
+    /// `reuse_tree`: the node to re-root at for our next decision, and the turn it belongs to.
+    reuse: Option<(u32, u32)>,
 }
 
 impl MctsAgent {
@@ -300,6 +314,7 @@ impl MctsAgent {
         };
         Ok(MctsAgent {
             learned,
+            reuse: None,
             cfg,
             rng: Rng::new(0),
             me: 0,
@@ -503,9 +518,17 @@ impl MctsAgent {
         let deadline = self.cfg.time_ms.map(Duration::from_millis).or(ctx.budget.time).map(|d| t0 + d);
         let iterations = ctx.budget.iterations.unwrap_or(self.cfg.iterations).max(1);
         let root_turn = root.turn;
-        self.nodes.clear();
-        self.nodes.push(Node::new(Action::EndTurn, root.current, root_turn, 0, 0.0));
         let mut stats = SearchStats::default();
+        match self.reuse.take() {
+            Some((c, turn)) if self.cfg.reuse_tree && turn == root_turn && root.current == self.me => {
+                self.reroot(c);
+                stats.reused_visits = self.nodes[0].visits;
+            }
+            _ => {
+                self.nodes.clear();
+                self.nodes.push(Node::new(Action::EndTurn, root.current, root_turn, 0, 0.0));
+            }
+        }
         let (mut sum_depth, mut sum_turns, mut sum_horizon) = (0u64, 0u64, 0u64);
         let (mut acts, mut scratch, mut legal_children) = (Vec::new(), Vec::new(), Vec::new());
         let mut path: Vec<u32> = Vec::new();
@@ -702,6 +725,9 @@ impl MctsAgent {
         kids.retain(|&c| root.check(&self.nodes[c as usize].action).is_ok());
         kids.sort_by_key(|&c| std::cmp::Reverse(self.nodes[c as usize].visits));
         let action = kids.first().map(|&c| self.nodes[c as usize].action).unwrap_or(real_legal[0]);
+        if self.cfg.reuse_tree {
+            self.reuse = kids.first().map(|&c| (c, root_turn));
+        }
 
         let trace = ctx.trace.then(|| Trace {
             summary: Some(format!(
@@ -729,6 +755,50 @@ impl MctsAgent {
         });
         self.game_stats.push(stats);
         (action, trace)
+    }
+
+    /// Make node `c`'s subtree the whole tree, with `c` as the root.
+    fn reroot(&mut self, c: u32) {
+        let mut order = vec![c];
+        let mut i = 0;
+        while i < order.len() {
+            let id = order[i] as usize;
+            order.extend(self.nodes[id].children.iter().copied());
+            i += 1;
+        }
+        let mut new_id = vec![u32::MAX; self.nodes.len()];
+        for (k, &old) in order.iter().enumerate() {
+            new_id[old as usize] = k as u32;
+        }
+        let nodes: Vec<Node> = order
+            .iter()
+            .map(|&old| {
+                let n = &self.nodes[old as usize];
+                Node {
+                    action: n.action,
+                    player: n.player,
+                    turn: n.turn,
+                    visits: n.visits,
+                    avail: n.avail,
+                    reward: n.reward,
+                    prior: n.prior,
+                    children: n.children.iter().map(|&ch| new_id[ch as usize]).collect(),
+                }
+            })
+            .collect();
+        self.nodes = nodes;
+    }
+
+    /// Follow a move we made without searching (a forced move) down the reusable subtree.
+    fn advance_reuse(&mut self, a: &Action) {
+        if let Some((node, turn)) = self.reuse {
+            self.reuse = self.nodes[node as usize]
+                .children
+                .iter()
+                .copied()
+                .find(|&c| self.nodes[c as usize].action == *a)
+                .map(|c| (c, turn));
+        }
     }
 
     /// Most-visited line through the tree, labelled with turn and player.
@@ -761,10 +831,12 @@ impl Agent for MctsAgent {
         self.me = seat;
         self.rng = Rng::new(seed);
         self.game_stats.clear();
+        self.reuse = None;
     }
     fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
         // Forced moves need no search.
         if legal.len() == 1 {
+            self.advance_reuse(&legal[0]);
             return Decision::new(legal[0]);
         }
         let (action, trace) = self.search(obs.state, ctx);

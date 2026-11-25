@@ -113,6 +113,41 @@ def baseline_probs(d, cols_in_X, kind):
     return v / z[d.group]
 
 
+def td_targets(d, w, lam):
+    """TD(lambda) targets per row: G_t = (1 - lam) * V_{t+1} + lam * G_{t+1} over a game's
+    snapshots, ending at the game's outcome (the row targets, which are constant per game and
+    seat). V is the model's win probability with weights `w`. Rows of a snapshot that are gone
+    by the next snapshot get only the lam * G share, so each snapshot's targets still sum to 1."""
+    seat = d.extra["seat"].astype(int)
+    S = seat.max() + 1
+    V = np.zeros((d.ng, S))
+    Z = np.zeros((d.ng, S))
+    p = group_softmax(d, d.X @ w)
+    V[d.group, seat] = p
+    Z[d.group, seat] = d.extra["outcome"]
+    ggame = d.gid[d.starts]
+    nxt = np.r_[np.arange(1, d.ng), -1]
+    last = np.r_[ggame[1:] != ggame[:-1], True]
+    nxt[last] = -1
+    # Distance from each snapshot to its game's last snapshot.
+    depth = np.zeros(d.ng, dtype=int)
+    for g in range(d.ng - 2, -1, -1):
+        if not last[g]:
+            depth[g] = depth[g + 1] + 1
+    G = np.zeros((d.ng, S))
+    G[last] = Z[last]
+    for k in range(1, depth.max() + 1):
+        idx = np.flatnonzero(depth == k)
+        n = nxt[idx]
+        G[idx] = (1 - lam) * V[n] + lam * G[n]
+    # Keep only seats present in each snapshot, renormalised (players can't come back).
+    present = np.zeros((d.ng, S), bool)
+    present[d.group, seat] = True
+    G = np.where(present, G, 0.0)
+    G /= np.maximum(G.sum(1, keepdims=True), 1e-12)
+    return G[d.group, seat]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dir")
@@ -124,6 +159,8 @@ def main():
     ap.add_argument("--ablate", action="store_true", help="drop-one-feature and single-feature fits")
     ap.add_argument("--card-bonus", help="only games with this card rule (fixed | escalating)")
     ap.add_argument("--maps", help="only games on these maps (comma-separated ids)")
+    ap.add_argument("--td-lambda", type=float, help="fit TD(lambda) targets (fitted value iteration)")
+    ap.add_argument("--td-iters", type=int, default=3, help="TD refit rounds")
     ap.add_argument("--out", help="write weights as JSON")
     a = ap.parse_args()
 
@@ -153,8 +190,10 @@ def main():
     turns_total = np.array([int(games[g]["turns"]) for g in range(max(games) + 1)])
     extra = {n: data[:, cols[n]] for n in ["territory_share", "army_share", "income_share", "region_score"]}
     extra["map"] = maps
+    extra["seat"] = data[:, cols["seat"]]
     extra["progress"] = turn / np.maximum(turns_total[gid], 1)
     label = "won" if a.target == "won" or "target" not in cols else "target"
+    extra["outcome"] = data[:, cols[label]]
     D = Data(X, data[:, cols[label]], gid, turn, weight, extra)
     print(f"training target: {label}")
     n_games = len(np.unique(gid))
@@ -172,6 +211,15 @@ def main():
         return loss
 
     w = fit(train, a.l2)
+    if a.td_lambda is not None:
+        # Fitted TD(lambda): targets from the current model's later predictions, refit, repeat.
+        # Evaluation below is still against final outcomes (test.y is untouched).
+        for it in range(a.td_iters):
+            train.y = td_targets(train, w, a.td_lambda)
+            train.has_winner = np.add.reduceat(train.y, train.starts) > 0.5
+            w_new = fit(train, a.l2)
+            print(f"  TD(lambda={a.td_lambda}) round {it + 1}: max weight change {np.abs(w_new - w).max():.4f}")
+            w = w_new
     print("\nHeld-out games (20%): mean log loss of the winner, accuracy of the top pick")
     alive = np.add.reduceat(np.ones(test.X.shape[0]), test.starts)[test.group]
     print(f"  {'uniform':28s} loss {nll(test, 1.0 / alive)[0]:.4f}")
@@ -204,6 +252,11 @@ def main():
 
     # Final fit on everything.
     w_all = fit(D, a.l2)
+    if a.td_lambda is not None:
+        for _ in range(a.td_iters):
+            D.y = td_targets(D, w_all, a.td_lambda)
+            D.has_winner = np.add.reduceat(D.y, D.starts) > 0.5
+            w_all = fit(D, a.l2)
     sd = np.sqrt(np.cov(X.T, aweights=weight).diagonal()) if X.shape[1] > 1 else X.std(0, keepdims=True)
     print("\nWeights (all games). 'x sd' = weight times the feature's standard deviation:")
     for n, wi, s in sorted(zip(feats, w_all, sd), key=lambda t: -abs(t[1] * t[2])):

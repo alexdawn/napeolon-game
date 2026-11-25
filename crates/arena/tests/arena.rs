@@ -173,6 +173,7 @@ const MCTS_VARIANTS: &[&str] = &[
     "mcts:iterations=40,selection=puct,rollout_policy=greedy,backup=paranoid",
     "mcts:iterations=40,expansion=prior,eval=regions,w_regions=2",
     "mcts:iterations=40,coarse_actions=false,rollout_turns=0,selection=puct",
+    "mcts:iterations=40,selection=puct,rollout_policy=greedy,eval=learned,reuse_tree=true",
     "mcts:iterations=40,selection=puct,rollout_policy=greedy,trade_sets=distinct,trade_prior=0,rollout_trade=forced,w_cards=0.5",
     "mcts:iterations=40,expansion=prior,trade_prior=-1.5,rollout_trade=full_value,rollout_policy=random",
 ];
@@ -421,4 +422,28 @@ fn naval_map_plays_and_replays() {
         replay_and_check(&log, &map);
     }
     assert_eq!(kinds, 3 * 6, "every game builds, sails and loads ships");
+}
+
+/// MCTS with tree reuse plays legal games, deterministically apart from wall-clock times,
+/// and actually reuses visits.
+#[test]
+fn mcts_tree_reuse_is_deterministic_and_reuses() {
+    let specs = ["mcts:iterations=60,selection=puct,rollout_policy=greedy,reuse_tree=true", "greedy", "aggressive", "random"];
+    let strip = |log: Vec<u8>| -> String {
+        String::from_utf8(log)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let mut v: Value = serde_json::from_str(l).unwrap();
+                if let Some(st) = v.pointer_mut("/decision/stats") {
+                    st.as_object_mut().unwrap().remove("time_us");
+                }
+                v.to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let a = strip(log_game(twin_seas(), &specs, 8));
+    assert_eq!(a, strip(log_game(twin_seas(), &specs, 8)));
+    assert!(a.contains("\"reused_visits\""), "some decision should reuse the previous tree");
 }
