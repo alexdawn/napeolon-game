@@ -70,7 +70,7 @@ export class NewGameForm {
 
   save() {
     const fields = {};
-    for (const id of ['f-time', 'f-seed', 'f-cards', 'f-setup', 'f-fortify', 'f-rules', 'f-cover']) fields[id] = $(id).value;
+    for (const id of ['f-time', 'f-seed', 'f-cards', 'f-setup', 'f-fortify', 'f-rules']) fields[id] = $(id).value;
     try { localStorage.setItem(STORE, JSON.stringify({ map: $('f-map').value, seats: this.seatData, fields })); } catch { /* ignore */ }
   }
 
@@ -218,8 +218,6 @@ export class NewGameForm {
       rules: this.rules(),
     };
   }
-
-  get coverMode() { return $('f-cover').value; }
 
   async start() {
     this.showError('');

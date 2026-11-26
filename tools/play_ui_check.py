@@ -163,6 +163,7 @@ def play_game(c, url, seats, rules, seed, speed, rnd, shots, tag):
             c.shot(os.path.join(shots, f'{tag}-{name}.png'))
 
     taken = set()
+    humans = sum(1 for x in seats if x == 'human')
     stats = {'covers': 0, 'actions': 0, 'modes': {}, 'trades': 0, 'saw_playback': False}
     idle = 0
     for _ in range(20000):
@@ -178,6 +179,8 @@ def play_game(c, url, seats, rules, seed, speed, rnd, shots, tag):
             stats['saw_playback'] = True
         if st['cover']:
             assert st['faces'] == 0, 'card faces visible under the cover'
+            assert humans >= 2, 'cover shown with a single human'
+            assert st['mode'] != 'setup', 'cover shown during setup'
             stats['covers'] += 1
             shot('cover')
             click('#cover-btn')
@@ -266,7 +269,8 @@ def main():
     games = [
         ('hotseat', ['human', 'human', 'greedy'], {'max_rounds': 25}, 4, 0),
         ('cards', ['human', 'human', 'passive'], {'max_rounds': 40, 'card_bonus': 'fixed'}, 6, 0),
-        ('playback', ['human', 'aggressive', 'random'], {'max_rounds': 12, 'setup': 'deal_and_place'}, 2, 30),
+        ('setup2', ['human', 'human', 'greedy'], {'max_rounds': 8, 'setup': 'deal_and_place'}, 3, 0),
+        ('playback', ['human', 'aggressive', 'random'], {'max_rounds': 12, 'setup': 'deal_and_place'}, 2, 150),
     ]
     ok = True
     try:

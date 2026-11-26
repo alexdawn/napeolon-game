@@ -13,7 +13,7 @@ import { ActionLog, PlayerLegend, RegionLegend, resultText } from '../panels.js'
 import { seatColor } from '../colors.js';
 import { turnGroups, buildTrail, summarizeTurn } from '../trail.js';
 import { loadMapWithShapes, fillChartLegend } from '../common.js';
-import { Controller, promptMode, needsCover, turnKey } from './controller.js';
+import { Controller, promptMode, needsCover, turnKey, holdTime } from './controller.js';
 import { odds, rollTable } from './odds.js';
 import { httpApi } from './api.js';
 import { NewGameForm } from './newgame.js';
@@ -45,13 +45,13 @@ function resetGame() {
     log: null, replay: null, map: null, namer: null, nSeats: 0, groups: null,
     since: 0, prompt: null, promptId: 0, finished: false, error: null,
     playPos: 0, viewPos: null, timer: null,
-    revealedKey: null, revealedSeat: null, coverMode: 'always', covered: false,
+    revealedKey: null, revealedSeat: null, covered: false,
     busy: false, lastError: '', chosen: new Set(), endShown: false, marks: [],
     panelValue: null, panelKey: '',
   });
 }
 resetGame();
-g.speed = 3;
+g.delay = 700; // ms each AI move stays on screen (0: instant)
 const ctl = new Controller();
 
 // ---------------------------------------------------------------- views
@@ -106,7 +106,7 @@ const terr = (t) => (g.namer ? g.namer.terr(t) : `#${t}`);
 
 // ---------------------------------------------------------------- game start / ingest
 
-const form = new NewGameForm(api, (cfg, resp) => startGame(resp, { coverMode: form.coverMode }));
+const form = new NewGameForm(api, (cfg, resp) => startGame(resp));
 
 function showScreen(which) {
   $('setup-screen').hidden = which !== 'setup';
@@ -116,17 +116,15 @@ function showScreen(which) {
   if (which === 'setup') { $('cover').hidden = true; $('end-screen').hidden = true; closePopover(); closeModal(); }
 }
 
-async function startGame(resp, { coverMode = 'always', resume = false } = {}) {
+async function startGame(resp, { resume = false } = {}) {
   if (g.session && g.session !== resp.session && !g.finished) api.abandon(g.session).catch(() => {});
   resetGame();
   g.session = resp.session;
   g.seats = resp.seats || [];
   g.humanSeats = new Set(g.seats.filter((s) => s.human).map((s) => s.seat));
   g.logFile = resp.log_file;
-  g.coverMode = coverMode;
   g.resume = resume;
   try { history.replaceState(null, '', `#session=${encodeURIComponent(g.session)}`); } catch { /* ignore */ }
-  try { sessionStorage.setItem(`play.cover.${g.session}`, coverMode); } catch { /* ignore */ }
   $('replay-link').hidden = !g.logFile;
   if (g.logFile) $('replay-link').href = `index.html?log=${encodeURIComponent('../' + g.logFile)}`;
   setNotice('');
@@ -151,11 +149,8 @@ async function doIngest(resp) {
       appendLines(g.log, lines, { onWarn: (m) => console.warn('[play] ' + m) });
       if (g.log.header && g.log.setup) await initBoard();
     } else {
-      const before = g.log.turnEnds.length;
       g.replay.append(lines);
       g.groups = turnGroups(g.log.actions);
-      actionLog.refresh();
-      if (g.log.turnEnds.length !== before) chart.setData(g.log.turnEnds, g.nSeats, g.namer);
     }
   }
   if (Number.isInteger(resp.total)) g.since = resp.total;
@@ -190,9 +185,12 @@ async function initBoard() {
   mapView.setMap(g.map, g.namer, loaded.shapeInfo);
   playerLegend.setPlayers(header, g.nSeats, g.namer);
   regionLegend.setMap(g.map);
-  chart.setData(g.log.turnEnds, g.nSeats, g.namer);
+  // The action list and chart show only what has been played back so far (see syncShown).
+  g.shown = [];
+  g.shownTurnEnds = -1;
+  chart.setData([], g.nSeats, g.namer);
   fillChartLegend(chartLegend, g.nSeats, g.namer);
-  actionLog.setData(g.log.actions, g.namer, g.nSeats);
+  actionLog.setData(g.shown, g.namer, g.nSeats);
   const humans = [...g.humanSeats].map(seatName);
   $('game-meta').textContent = [g.map.name || g.map.id, `seed ${header.seed}`,
     humans.length ? `${humans.length} human${humans.length > 1 ? 's' : ''}` : 'AIs only', g.logFile].filter(Boolean).join(' · ');
@@ -201,20 +199,25 @@ async function initBoard() {
 
 // ---------------------------------------------------------------- playback
 
-const atLiveEnd = () => Boolean(g.replay) && g.playPos >= g.replay.length;
+/** All received actions have been played back (and the last AI move has had its time on screen). */
+const atLiveEnd = () => Boolean(g.replay) && g.playPos >= g.replay.length && g.timer === null;
 const viewing = () => g.viewPos !== null;
 
-/** Advance the playback of new actions: human actions at once, AI actions at the set speed. */
+/**
+ * Advance the playback of new actions. Human actions are shown at once; each AI action is shown
+ * and then held for holdTime() before the next, and the human gets the board only after the
+ * last AI move has been held.
+ */
 function schedule() {
   clearTimeout(g.timer);
   g.timer = null;
   if (!g.replay) return;
   const acts = g.log.actions;
-  while (g.playPos < acts.length && (g.speed === 0 || g.humanSeats.has(acts[g.playPos].player))) g.playPos++;
+  while (g.playPos < acts.length && (g.delay === 0 || g.humanSeats.has(acts[g.playPos].player))) g.playPos++;
   if (g.playPos < acts.length) {
+    const line = acts[g.playPos++];
+    g.timer = setTimeout(schedule, holdTime(line, g.delay));
     render();
-    const setup = acts[g.playPos].phase === 'setup_place';
-    g.timer = setTimeout(() => { g.playPos++; schedule(); }, 1000 / g.speed / (setup ? 4 : 1));
     return;
   }
   present();
@@ -228,7 +231,7 @@ function present() {
     return;
   }
   const p = g.prompt;
-  if (p && !viewing() && needsCover({ prompt: p, revealedKey: g.revealedKey, revealedSeat: g.revealedSeat, mode: g.coverMode })) {
+  if (p && !viewing() && needsCover({ prompt: p, revealedKey: g.revealedKey, humans: g.humanSeats.size })) {
     showCover(p);
   } else if (p) {
     reveal(p);
@@ -261,7 +264,7 @@ function reveal(p) {
 }
 $('cover-btn').addEventListener('click', () => { if (g.prompt) reveal(g.prompt); });
 
-function skip() { if (g.replay) { g.playPos = g.replay.length; schedule(); } }
+function skip() { if (g.replay) { clearTimeout(g.timer); g.timer = null; g.playPos = g.replay.length; schedule(); } }
 function goHistory(pos) {
   if (!g.replay) return;
   pos = Math.max(0, Math.min(g.replay.length, pos));
@@ -286,13 +289,13 @@ pb.addEventListener('click', (e) => {
   }
 });
 pb.querySelector('[data-act=speed]').addEventListener('change', (e) => {
-  g.speed = Number(e.target.value);
-  try { localStorage.setItem('play.speed', String(g.speed)); } catch { /* ignore */ }
-  schedule();
+  g.delay = Number(e.target.value);
+  try { localStorage.setItem('play.delay', String(g.delay)); } catch { /* ignore */ }
+  if (g.delay === 0) skip();
 });
 try {
-  const s = localStorage.getItem('play.speed');
-  if (s !== null && pb.querySelector(`[data-act=speed] option[value="${s}"]`)) { g.speed = Number(s); pb.querySelector('[data-act=speed]').value = s; }
+  const s = localStorage.getItem('play.delay');
+  if (s !== null && pb.querySelector(`[data-act=speed] option[value="${s}"]`)) { g.delay = Number(s); pb.querySelector('[data-act=speed]').value = s; }
 } catch { /* ignore */ }
 pb.querySelector('[data-role=slider]').addEventListener('input', (e) => goHistory(Number(e.target.value)));
 
@@ -416,8 +419,22 @@ function countCtl(pn, { slider = true } = {}) {
 
 // ---------------------------------------------------------------- render
 
+/** Extend the action list and chart up to the playback position (no spoilers of later moves). */
+function syncShown() {
+  if (g.shown.length < g.playPos) {
+    g.shown.push(...g.log.actions.slice(g.shown.length, g.playPos));
+    actionLog.refresh();
+  }
+  const tes = g.log.turnEnds.filter((te) => te._afterIndex <= g.playPos);
+  if (tes.length !== g.shownTurnEnds) {
+    g.shownTurnEnds = tes.length;
+    chart.setData(tes, g.nSeats, g.namer);
+  }
+}
+
 function render() {
   if (!g.replay) { renderActionBar(); return; }
+  syncShown();
   const pos = viewing() ? g.viewPos : g.playPos;
   const state = g.replay.stateAt(pos);
   mapView.renderState(state);
@@ -482,10 +499,10 @@ function renderStatus(line, seat) {
 
 function renderPlayback(pos) {
   const slider = pb.querySelector('[data-role=slider]');
-  slider.max = String(g.replay.length);
+  slider.max = String(g.playPos); // moves not yet played back stay hidden
   slider.value = String(pos);
   const a = pos > 0 ? g.log.actions[pos - 1] : null;
-  pb.querySelector('[data-role=pos]').textContent = `${pos} / ${g.replay.length}${a ? ` · turn ${a.turn}` : ''}`;
+  pb.querySelector('[data-role=pos]').textContent = `${pos} / ${g.playPos}${a ? ` · turn ${a.turn}` : ''}`;
   const live = pb.querySelector('[data-act=live]');
   live.classList.toggle('live-on', !viewing());
   live.textContent = viewing() ? 'Back to live' : 'Live';
@@ -502,8 +519,16 @@ function renderActionBar() {
   if (!g.replay) { bar.append(msg(g.session ? 'Loading…' : '')); return; }
   if (viewing()) { bar.append(msg('Viewing an earlier position. Input is paused.'), h('span', { class: 'spacer' }), btn('Back to live', goLive, { primary: true, key: 'L' })); return; }
   if (!atLiveEnd()) {
-    const next = g.log.actions[g.playPos];
-    bar.append(who(next.player), msg('is moving…'), h('span', { class: 'spacer' }), btn('Skip', skip, { key: 'S', title: 'Show the remaining AI moves at once' }));
+    // Playing back AI moves: what was just done, and the AI's own one-line explanation.
+    const line = g.playPos > 0 ? g.log.actions[g.playPos - 1] : null;
+    const skipLabel = g.humanSeats.size ? 'Skip to my turn' : 'Skip';
+    if (line) {
+      const text = describeAction(line, g.namer).replace(/^(Turn \d+|Setup) · /, '');
+      bar.append(h('span', { class: 'who' }, sw(line.player)), msg(text));
+    } else bar.append(msg('AI players are moving…'));
+    bar.append(h('span', { class: 'spacer' }), btn(skipLabel, skip, { key: 'S', title: 'Show the remaining AI moves at once' }));
+    const summary = line?.decision?.summary;
+    if (summary) bar.append(h('span', { class: 'ai-summary' }, summary));
     return;
   }
   if (g.finished) {
@@ -578,7 +603,7 @@ function renderHand() {
   }
   const revealed = !g.covered && g.revealedKey === turnKey(p);
   $('hand-title').textContent = `${seatName(p.seat)}'s cards`;
-  if (revealed && p.hand.length) {
+  if (revealed && p.hand.length && g.humanSeats.size > 1) {
     sets.append(h('button', { class: 'btn small', type: 'button', title: 'Cover the screen again (e.g. before passing the device)',
       onclick: () => showCover(p) }, 'Hide cards'));
   }
@@ -740,9 +765,7 @@ async function init() {
   if (sid) {
     try {
       const r = await api.state(decodeURIComponent(sid), 0);
-      let cover = 'always';
-      try { cover = sessionStorage.getItem(`play.cover.${r.session}`) || form.coverMode; } catch { /* ignore */ }
-      await startGame(r, { coverMode: cover, resume: true });
+      await startGame(r, { resume: true });
       return;
     } catch {
       setNotice('That game is no longer on the server. Start a new one.');

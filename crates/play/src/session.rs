@@ -171,11 +171,16 @@ fn describe(a: &Action) -> String {
 }
 
 /// The UI's copy of a log line: drawn cards are hidden (the hands are in the prompt instead) and
-/// AI decision traces are dropped (they may reason about hidden cards).
+/// of an AI decision trace only the one-line `summary` of the chosen action is kept (candidates
+/// and plans may reason about hidden cards).
 pub fn redact(line: &Value) -> Value {
     let mut v = line.clone();
     if let Some(o) = v.as_object_mut() {
-        o.remove("decision");
+        if let Some(d) = o.remove("decision") {
+            if let Some(sum) = d.get("summary").filter(|s| s.is_string()) {
+                o.insert("decision".into(), json!({"summary": sum, "agent": d.get("agent").cloned().unwrap_or(Value::Null)}));
+            }
+        }
     }
     if let Some(evs) = v.get_mut("events").and_then(|e| e.as_array_mut()) {
         for e in evs {

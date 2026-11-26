@@ -108,11 +108,15 @@ fn drive(s: &Session, map: Arc<Map>, rules: Arc<RulesConfig>, seed: u64) -> Outc
         let a = choose(&p, &mut rng);
         s.submit(a, Some(p.seat), Some(snap.prompt_id)).unwrap_or_else(|e| panic!("{a:?} rejected: {e}"));
     }
-    // UI lines: card draws redacted, no decision traces; same count as the full log.
+    // UI lines: card draws redacted, decision traces cut to their summary; same count as the
+    // full log.
     let full = s.full_lines();
     assert_eq!(ui_lines.len(), full.len());
     for l in &ui_lines {
-        assert!(l.get("decision").is_none());
+        if let Some(d) = l.get("decision") {
+            let keys: Vec<&String> = d.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["agent", "summary"], "{d}");
+        }
         for e in l["events"].as_array().into_iter().flatten() {
             if e["kind"] == "card_drawn" {
                 assert!(e["card"].is_null());
