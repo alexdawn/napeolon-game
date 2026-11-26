@@ -578,3 +578,12 @@ When an army attack wins, only the lead army now moves in (the largest surviving
 
 (Draw and decisive scores equal the scores: no game hit the turn limit.) Greedy's attrition is back near step 2's 137 a game and the largest stack back to step 2's 14.7; games are shorter (95 turns). Greedy's escalating-card score returns from .604 to step 2's level (.547): part of its gain came from stacking conquered territories. Attackers win army battles a little more often (68%), since fewer armies are left exposed on a starving conquered territory to be counter-attacked.
 
+**Retreat-aware odds** (`crates/ai/src/retreat_odds.rs`): a DP over (attackers, defenders) at round boundaries, for a retreat threshold, gives P(win) and expected attacker losses including the free round and pursuit of a retreat (a test checks it equals fight-to-the-end odds with no retreat and saves units in battles the attacker usually loses). `greedy:retreat_odds=true` scores army attacks with it, counting the armies that join each side. Head to head against plain greedy (180 games per card rule, same maps, forage, marshals and battles on):
+
+| | greedy with retreat odds | plain greedy | attrition per game (with / plain) |
+|---|---|---|---|
+| escalating | .498 | .502 | 287 / 179 |
+| fixed | .508 | .492 | 35 / 33 |
+
+Neutral in score (both within ±0.02) and worse in attrition with escalating cards: counting joined attackers makes more attacks look feasible, and since only the lead advances, the joined armies are left on the borders they massed on. So it is off by default; the mixed-field numbers above are with it off. Agents choosing which armies join (task 3) was not done; joining stays automatic.
+
