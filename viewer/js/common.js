@@ -2,6 +2,7 @@
 import { indexMap } from './log.js';
 import { analyzeShapes, isShapesFile } from './shapes.js';
 import { seatColor } from './colors.js';
+import { bytesToText } from './gzip.js';
 
 export const REPO_ROOT = new URL('../../', import.meta.url); // viewer/js/common.js -> repo root
 
@@ -9,6 +10,18 @@ export async function fetchText(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
   return res.text();
+}
+
+/** Fetch a game log, gunzipping it if it's compressed (.jsonl.gz). */
+export async function fetchLogText(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
+  return bytesToText(await res.arrayBuffer());
+}
+
+/** Read a dropped or picked File as text, gunzipping it if it's compressed. */
+export async function fileText(file) {
+  return bytesToText(await file.arrayBuffer());
 }
 
 /**

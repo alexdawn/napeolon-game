@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Average MCTS search-depth stats per agent from traced game logs.
 
-Usage: tools/depth_stats.py runs/x/*.jsonl
+Usage: tools/depth_stats.py runs/x/*.jsonl[.gz]
 Reads `action` lines whose `decision.stats.iterations` is present and averages
 mean_tree_depth, mean_tree_turns, max_tree_turns, mean_horizon_turns and time_us per agent.
 """
@@ -9,12 +9,14 @@ import json
 import sys
 from collections import defaultdict
 
+from logio import open_log
+
 FIELDS = ["mean_tree_depth", "mean_tree_turns", "max_tree_turns", "mean_horizon_turns", "time_us"]
 
 acc = defaultdict(lambda: defaultdict(float))
 count = defaultdict(int)
 for path in sys.argv[1:]:
-    with open(path) as f:
+    with open_log(path) as f:
         for line in f:
             d = json.loads(line)
             if d.get("type") != "action":

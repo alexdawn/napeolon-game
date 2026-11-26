@@ -13,8 +13,9 @@ python3 -m http.server 8000
 # open http://localhost:8000/viewer/
 ```
 
-The landing page links to the synthetic sample and lists any `*.jsonl` files it finds under
-`runs/` (one folder level deep, read from `http.server`'s directory listing). You can also:
+The landing page links to the synthetic sample and lists any `*.jsonl` and `*.jsonl.gz` files it finds under
+`runs/` (one folder level deep, read from `http.server`'s directory listing). Gzipped logs work everywhere a plain
+log does (URL, file picker, drag and drop); they're recognised by their content, not their name. You can also:
 
 - use **Open log…** / **Open map…**, or drop the files anywhere on the page (you can drop a log and a map
   together; a `.json` file holding a `territories` array counts as a map);

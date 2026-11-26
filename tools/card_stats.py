@@ -2,7 +2,7 @@
 """Card-trading behaviour per agent from game logs: how often optional trades are taken or
 held, forced trades, and armies per trade.
 
-Usage: tools/card_stats.py runs/x/logs/*.jsonl
+Usage: tools/card_stats.py runs/x/logs/*.jsonl[.gz]
 
 Hands are rebuilt from events (see docs/log-format.md, "Hand order"). A decision is an
 *optional* trade opportunity when it is made in the `reinforce` phase, the hand holds a valid
@@ -14,6 +14,8 @@ import json
 import sys
 from collections import defaultdict
 from itertools import combinations
+
+from logio import open_log
 
 VALUE = {"infantry": 4, "cavalry": 6, "artillery": 8}
 
@@ -37,7 +39,7 @@ def best_set(hand):
 
 acc = defaultdict(lambda: defaultdict(int))
 for path in sys.argv[1:]:
-    with open(path) as f:
+    with open_log(path) as f:
         lines = [json.loads(line) for line in f]
     header = lines[0]
     forced_size = header.get("rules", {}).get("forced_trade_hand", 5)

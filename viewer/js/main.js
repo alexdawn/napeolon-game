@@ -7,7 +7,8 @@ import { ActionLog, DecisionPanel, PlayerLegend, RegionLegend, ResultBanner, res
 import { seatColor } from './colors.js';
 import { turnGroups, buildTrail, summarizeTurn } from './trail.js';
 import { analyzeShapes, isShapesFile, shapesPathFor } from './shapes.js';
-import { REPO_ROOT, fetchText, fillChartLegend } from './common.js';
+import { REPO_ROOT, fetchText, fetchLogText, fileText, fillChartLegend } from './common.js';
+import { isLogName } from './gzip.js';
 const $ = (id) => document.getElementById(id);
 
 const ui = {
@@ -334,7 +335,7 @@ function start(initialPos) {
 async function loadFiles(files) {
   let logFile = null, mapFile = null, shapesFile = null;
   for (const f of files) {
-    if (/\.jsonl$/i.test(f.name) || /\.txt$/i.test(f.name)) { logFile = f; continue; }
+    if (isLogName(f.name)) { logFile = f; continue; }
     if (/\.json$/i.test(f.name)) {
       // A .json could be a map or a single-line log; peek.
       const text = await f.text();
@@ -352,7 +353,7 @@ async function loadFiles(files) {
     if (mapFile) loadMapObject(mapFile.obj, mapFile.f.name);
     if (shapesFile) loadShapesObject(shapesFile.obj, shapesFile.f.name);
     if (logFile) {
-      loadLogText(await logFile.text(), logFile.name);
+      loadLogText(await fileText(logFile), logFile.name);
       if (!mapFile && (!app.map || (app.log.header?.map_id && app.map.id !== app.log.header.map_id))) {
         app.map = null;
         await tryHeaderMap();
@@ -383,7 +384,7 @@ window.addEventListener('drop', (e) => {
   if (e.dataTransfer?.files?.length) loadFiles([...e.dataTransfer.files]);
 });
 
-/** List .jsonl files under ../runs/ (python http.server directory listings), one level of subfolders deep. */
+/** List .jsonl and .jsonl.gz files under ../runs/ (python http.server directory listings), one level of subfolders deep. */
 async function listRuns() {
   const out = [];
   const base = new URL('runs/', REPO_ROOT);
@@ -394,8 +395,9 @@ async function listRuns() {
     } catch { return []; }
   };
   for (const l of await links(base)) {
-    if (l.endsWith('.jsonl')) out.push(`runs/${l}`);
-    else if (l.endsWith('/')) for (const l2 of (await links(new URL(l, base))).slice(0, 200)) if (l2.endsWith('.jsonl')) out.push(`runs/${l}${l2}`);
+    const isLog = (x) => /\.jsonl(\.gz)?$/.test(x);
+    if (isLog(l)) out.push(`runs/${l}`);
+    else if (l.endsWith('/')) for (const l2 of (await links(new URL(l, base))).slice(0, 200)) if (isLog(l2)) out.push(`runs/${l}${l2}`);
     if (out.length > 200) break;
   }
   return out;
@@ -437,7 +439,7 @@ async function init() {
     const logUrl = new URL(logParam, location.href);
     let mapError = null;
     const [logText, mapText] = await Promise.all([
-      fetchText(logUrl),
+      fetchLogText(logUrl),
       mapParam ? fetchText(new URL(mapParam, location.href)).catch((e) => { mapError = e; return null; }) : Promise.resolve(null),
     ]);
     loadLogText(logText, logParam.split('/').pop());
