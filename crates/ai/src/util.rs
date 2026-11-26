@@ -72,6 +72,7 @@ pub fn fmt_action(s: &GameState, a: &Action) -> String {
         Action::MarchArmy { marshal, to } => format!("march army {marshal} to {}", n(to)),
         Action::LevelUp { marshal, skill } => format!("level marshal {marshal} in {skill:?}"),
         Action::ContinueBattle => "continue the battle".into(),
+        Action::JoinBattle { marshal } => format!("army {marshal} joins the battle"),
         Action::RetreatBattle => "retreat from the battle".into(),
     }
 }

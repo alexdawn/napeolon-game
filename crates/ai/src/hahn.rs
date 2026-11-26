@@ -226,6 +226,11 @@ impl Agent for HahnAgent {
         };
         // Battle ruleset: High Chance retreats once it no longer outnumbers the defenders;
         // Full Force and Random fight on.
+        // Joining (our extension): High Chance joins until it outnumbers the defenders; Full
+        // Force and Random commit everything.
+        if let Some(j) = crate::marshal_util::join_action(s, legal, move |a, d, _| !high || a <= d) {
+            return Decision::new(j);
+        }
         if let Some(b) = crate::marshal_util::battle_action(s, legal, move |a, d| high && a <= d) {
             return Decision::new(b);
         }

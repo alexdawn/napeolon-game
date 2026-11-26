@@ -93,7 +93,7 @@ fn replay_and_check(log: &[u8], map: &Map) {
                             armies[u("to")] += u("count") as i64;
                         }
                         "army_battle" | "marshal_victory" | "marshal_level" | "marshal_lost" | "marshal_placed"
-                        | "reinforcements_lost" | "retreat" => {}
+                        | "reinforcements_lost" | "retreat" | "army_joined" => {}
                         "army_losses" | "pursuit" => {
                             armies[u("territory")] -= u("count") as i64;
                         }
@@ -606,7 +606,7 @@ fn battle_games_keep_invariants_and_replay() {
         play_match(&ms, &mut a, &labels, Some(&mut buf), false).unwrap();
         replay_and_check(&buf, &twin_seas());
     }
-    for k in ["army_battle", "retreat", "pursuit", "army_losses", "marshal_lost"] {
+    for k in ["army_battle", "retreat", "pursuit", "army_losses", "marshal_lost", "army_joined"] {
         assert!(seen.contains(k), "{k} never happened: {seen:?}");
     }
 }

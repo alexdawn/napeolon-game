@@ -92,7 +92,7 @@ Each line is one decision by one player, together with all of its consequences.
 - `seq` counts decisions from 0.
 - `turn` counts player-turns from 1. Setup decisions use turn 0.
 - `round` is the number of times play has passed the first seat. Setup is round 0.
-- `phase` is the phase in which the decision was made. One of: `setup_place`, `reinforce`, `attack`, `occupy`, `forced_trade`, `place_after_trade`, `fortify`, `battle` (battle ruleset).
+- `phase` is the phase in which the decision was made. One of: `setup_place`, `reinforce`, `attack`, `occupy`, `forced_trade`, `place_after_trade`, `fortify`, `join`, `battle` (battle ruleset).
 
 #### Action kinds (`action.kind`)
 
@@ -108,7 +108,8 @@ Each line is one decision by one player, together with all of its consequences.
 | `end_turn` | | end the turn without fortifying |
 | `march_army` | `marshal`, `to` | marshal ruleset: move an army to an adjacent territory, or attack it with the whole army |
 | `level_up` | `marshal`, `skill` | marshal ruleset: spend a level on `movement` or `supply` |
-| `continue_battle` | | battle ruleset: fight another round of the current army battle (phase `battle`) |
+| `join_battle` | `marshal` | battle ruleset, phase `join`: commit one of the attacker's armies within reach to the declared battle |
+| `continue_battle` | | battle ruleset: fight another round of the current army battle (phase `battle`); in phase `join`, start the battle |
 | `retreat_battle` | | battle ruleset: retreat from the current army battle |
 
 #### Event kinds (`events[].kind`)
@@ -132,6 +133,7 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `marshal_level` | `player`, `marshal`, `skill` (`movement`/`supply`), `level` | none |
 | `marshal_lost` | `player`, `marshal`, `territory`, optional `fate` (`captured`/`killed`, battle ruleset) | none (its units were already lost in the battle or with the territory) |
 | `marshal_placed` | `player`, `marshal`, `territory`, `units` | none (a returning marshal, with an empty army; or the initial placement after a placement setup) |
+| `army_joined` | `player`, `marshal`, `from`, `to`, `count` | none (battle ruleset: an army committed `count` units from `from` to the battle at `to`; the attacker's by `join_battle`, the defender's by its standing rule when the battle starts) |
 | `army_losses` | `player`, `marshal`, `territory`, `count` | `armies[territory] -= count` (battle ruleset: losses of an army that joined a battle from its own territory) |
 | `pursuit` | `player`, `territory`, `count`, `pursuit` | `armies[territory] -= count` (battle ruleset: losses of a retreating side, free round plus pursuit; `pursuit` of them from the pursuit dice) |
 | `retreat` | `player`, `territory`, `attacker`, `to` | none (battle ruleset: a side retreated from the battle at `territory`; defending armies withdraw to `to` with `army_moved`, attackers stay home) |

@@ -46,6 +46,9 @@ for path in sys.argv[1:]:
                     acc["losses"] += e["count"]
                     acc["retreat_losses"] += e["count"]
                     acc["pursuit_losses"] += e["pursuit"]
+                elif k == "army_joined":
+                    acc["join_att" if e["player"] == l["player"] else "join_def"] += 1
+                    acc["join_units"] += e["count"]
                 elif k == "retreat":
                     acc["retreat_att" if e["attacker"] else "retreat_def"] += 1
                 elif k == "marshal_lost":
@@ -82,6 +85,7 @@ print(f"games {int(g)}  turns {acc['turns'] / g:.0f}  turn-limit {acc['turn_limi
 print(f"  mean largest stack {acc['max_stack'] / max(acc['snaps'], 1):.1f}  "
       f"mean fielded army {acc['army_size'] / max(acc['army_snaps'], 1):.1f}  "
       f"marshals lost/game {acc['lost'] / g:.1f} (killed {acc['fate_killed'] / g:.1f}, captured {acc['fate_captured'] / g:.1f})  levels: {dict(skills)}")
+print(f"  joins/game: attacker {acc['join_att'] / g:.1f}, defender {acc['join_def'] / g:.1f} ({acc['join_units'] / max(acc['join_att'] + acc['join_def'], 1):.1f} units each)")
 print(f"  retreats/game: attacker {acc['retreat_att'] / g:.1f}, defender {acc['retreat_def'] / g:.1f}  "
       f"combat losses/game {acc['losses'] / g:.0f}: retreating {acc['retreat_losses'] / max(acc['losses'], 1):.1%} "
       f"(pursuit dice {acc['pursuit_losses'] / max(acc['losses'], 1):.1%}), joined armies {acc['joined_losses'] / max(acc['losses'], 1):.1%}")

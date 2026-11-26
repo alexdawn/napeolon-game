@@ -193,3 +193,45 @@ pub fn retreat_below(p: f64) -> impl Fn(u32, u32) -> bool {
     move |a, d| crate::greedy::odds().p_win(a, d) < p
 }
 
+/// Battle ruleset, `join` phase: commit the next army by the agent's rule, or start the
+/// battle. `join(attackers, defenders, extra)` says whether `extra` more units are worth
+/// committing given the current sides (defenders include the defender's expected joiners).
+/// Armies are offered largest first.
+pub fn join_action(s: &GameState, legal: &[Action], join: impl Fn(u32, u32, u32) -> bool) -> Option<Action> {
+    if s.phase != engine::Phase::Join {
+        return None;
+    }
+    let (a, _) = s.battle_strength();
+    let d = expected_defenders(s);
+    let best = legal
+        .iter()
+        .filter_map(|x| match *x {
+            Action::JoinBattle { marshal } => Some((marshal, s.marshals[marshal as usize].units)),
+            _ => None,
+        })
+        .max_by_key(|&(m, u)| (u, std::cmp::Reverse(m)));
+    if let Some((m, u)) = best {
+        if join(a, d, u) {
+            return Some(Action::JoinBattle { marshal: m });
+        }
+    }
+    legal.contains(&Action::ContinueBattle).then_some(Action::ContinueBattle)
+}
+
+/// Defenders of the declared battle including the armies the defender's standing rule adds.
+pub fn expected_defenders(s: &GameState) -> u32 {
+    let Some(b) = &s.battle else { return 0 };
+    let joined: u32 = if s.phase == engine::Phase::Join { s.defender_joiners().iter().map(|x| x.2).sum() } else { 0 };
+    s.armies[b.to as usize] + b.defenders.iter().map(|x| x.2).sum::<u32>() + joined
+}
+
+/// A joining rule by battle odds: join while P(win) is below `enough`, if the extra units
+/// raise it by at least `gain`.
+pub fn join_for_odds(enough: f64, gain: f64) -> impl Fn(u32, u32, u32) -> bool {
+    move |a, d, extra| {
+        let o = crate::greedy::odds();
+        let p = o.p_win(a, d);
+        p < enough && o.p_win(a + extra, d) - p >= gain
+    }
+}
+

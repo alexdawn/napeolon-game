@@ -351,6 +351,9 @@ impl Agent for WolfAgent {
             let p = odds().p_win(att, s.armies[to as usize]);
             (p >= 0.5).then(|| p + if Some(s.map.region_of(to)) == target { 0.3 } else { 0.0 })
         };
+        if let Some(j) = crate::marshal_util::join_action(s, legal, crate::marshal_util::join_for_odds(0.8, 0.03)) {
+            return Decision::new(j);
+        }
         if let Some(b) = crate::marshal_util::battle_action(s, legal, crate::marshal_util::retreat_below(0.35)) {
             return Decision::new(b);
         }

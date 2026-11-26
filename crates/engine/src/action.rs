@@ -35,7 +35,9 @@ pub enum Action {
     /// Spend a level won in battle on one of the marshal's skills.
     LevelUp { marshal: MarshalId, skill: Skill },
     // Battle ruleset (army battles fought in rounds).
-    /// Fight another round of the current army battle.
+    /// Battle ruleset, `join` phase: commit an army within reach to the declared battle.
+    JoinBattle { marshal: MarshalId },
+    /// Fight another round of the current army battle (in the `join` phase: start it).
     ContinueBattle,
     /// Retreat from the current army battle (taking a free round of hits and pursuit).
     RetreatBattle,
@@ -87,6 +89,9 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fate: Option<Fate>,
     },
+    /// Battle ruleset: an army joined the battle at `to`, committing `count` units from its
+    /// own territory `from` (informational; the units stay there unless they advance).
+    ArmyJoined { player: PlayerId, marshal: MarshalId, from: TerritoryId, to: TerritoryId, count: u32 },
     /// Battle ruleset: losses of an army that joined a battle from its own territory
     /// (`armies[territory] -= count`).
     ArmyLosses { player: PlayerId, marshal: MarshalId, territory: TerritoryId, count: u32 },

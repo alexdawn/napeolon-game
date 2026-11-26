@@ -587,3 +587,28 @@ When an army attack wins, only the lead army now moves in (the largest surviving
 
 Neutral in score (both within ±0.02) and worse in attrition with escalating cards: counting joined attackers makes more attacks look feasible, and since only the lead advances, the joined armies are left on the borders they massed on. So it is off by default; the mixed-field numbers above are with it off. Agents choosing which armies join (task 3) was not done; joining stays automatic.
 
+### Step 3: joining by choice, with marching reach (2026-11-26)
+
+Joining is no longer automatic: the attacker commits armies within marching reach in a `join` phase (`join_battle`, then `continue_battle`), and the defender's armies within reach join by a standing rule (largest first, while its chance of holding is below 0.6). Reach is marching reach, through own territory: the attacker's marches left this turn, the defender's movement skill (before, only armies adjacent to the target joined, and all of them). Agents' joining rules: greedy joins while P(win) < 0.9 if the army raises it by at least 0.05 (`join_enough`, `join_gain`); wolf the same at 0.8 / 0.03; aggressive commits everything; hahn High Chance joins until it outnumbers the defenders, Full Force and Random commit everything.
+
+Same mixed field, maps and seeds as before (360 games per row; forage, marshals and battles on; scores are score / draw / decisive, equal unless noted):
+
+| run | turns | turn limit | army-army / army-garrison / skirmish per game | attacker wins army-army | joins per game (attacker / defender) | retreats (att / def) | greedy attrition | scores: wolf, greedy, aggressive, hahn |
+|---|---|---|---|---|---|---|---|---|
+| escalating, automatic adjacent joining | 95 | 0% | 33.8 / 117 / 220 | 68% | (all adjacent) | 7.2 / 9.5 | 101 | .584, .547, .474, .394 |
+| escalating, joining by choice | 94 | 0% | 40.1 / 92 / 218 | 64% | 15.7 / 39.8 | 10.1 / 10.8 | 112 | .628, .543, .438, .392 |
+| fixed, automatic | 97 | 0% | 18.4 / 83 / 209 | 70% | (all adjacent) | 2.1 / 1.5 | 27 | .646, .532, .451, .370 |
+| fixed, by choice | 93 | 0% | 19.3 / 74 / 202 | 65% | 6.6 / 13.1 | 2.5 / 1.5 | 28 | .629, .569 / .570, .435, .367 |
+
+- Defenders join far more often than attackers (40 vs 16 a game): the defender's reach is its full movement skill (armies inland can reach the front), the attacker's only the marches left this turn, and agents decline joins that don't add enough. Joined armies bring about 10 units (escalating). Attackers win a little less (64%), and army battles are more common (40 a game).
+- Wolf gains with escalating cards (.584 to .628) and aggressive loses (.474 to .438): committing everything exposes aggressive's home territories. Games stay decisive (0% turn limit with escalating, 1 game in 360 with fixed).
+
+**Retreat-odds A/B again** (greedy against `greedy:retreat_odds=true`, which now counts the attacker armies within reach and the defender's standing rule through `GameState::preview_battle`; 180 games per card rule):
+
+| cards | retreat odds | plain | turn limit | attrition (retreat odds / plain) |
+|---|---|---|---|---|
+| escalating | **.537** / .538 / .533 | .463 | 7% | 614 / 429 |
+| fixed | .479 | **.521** | 1% | 28 / 83 |
+
+With joining by choice the result depends on the card rule: retreat-aware odds win with escalating cards (+0.074, about 2.6 standard errors) and lose with fixed cards (−0.042, about 1.5 SE). It stays off by default; worth a per-card-rule default or a larger run before switching.
+

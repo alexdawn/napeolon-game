@@ -73,8 +73,12 @@ pub struct RulesConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct BattleRules {
     pub enabled: bool,
-    /// Friendly armies next to the battle join it automatically (marching to the guns).
+    /// Armies within marching reach of the battle may join it (marching to the guns): the
+    /// attacker chooses (`join` phase), the defender's join by `defender_join_p`.
     pub join: bool,
+    /// The defender's armies within reach join, largest first, while its chance of holding
+    /// is below this (a standing rule: the defender doesn't act in the attacker's turn).
+    pub defender_join_p: f64,
     /// Dice rolls per round; the attacker decides to continue or retreat after each round.
     pub rolls_per_round: u32,
     /// The defending armies retreat when their chance of holding drops below this.
@@ -96,6 +100,7 @@ impl Default for BattleRules {
         BattleRules {
             enabled: false,
             join: true,
+            defender_join_p: 0.6,
             rolls_per_round: 3,
             defender_retreat_p: 0.2,
             free_hit: 4,

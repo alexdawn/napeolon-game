@@ -119,35 +119,10 @@ impl RetreatOdds {
     }
 }
 
-/// Units each side would bring if army `marshal` attacked `to` now: the army's attackers plus
-/// its owner's other armies next to `to`, against `to`'s total plus the defender's armies next
-/// to it (as the engine's joining rule commits them, one unit kept home per territory).
+/// Units each side would bring if army `marshal` attacked `to` now, with every attacker army
+/// within reach joining and the defender's standing rule adding its armies.
 pub fn battle_sides(s: &GameState, marshal: MarshalId, to: TerritoryId) -> (u32, u32) {
-    let me = s.marshals[marshal as usize].owner;
-    let defender = s.owner[to as usize];
-    let mut a = s.march_attackers(marshal);
-    let mut d = s.armies[to as usize];
-    if s.rules.battles.join {
-        let mut budget: HashMap<TerritoryId, u32> = HashMap::new();
-        if let Some(from) = s.marshals[marshal as usize].territory {
-            budget.insert(from, s.armies[from as usize].saturating_sub(1).saturating_sub(a));
-        }
-        for m in &s.marshals {
-            let Some(t) = m.territory else { continue };
-            if t == to || m.id == marshal || !s.map.adjacent(t, to) || (m.owner != me && m.owner != defender) {
-                continue;
-            }
-            let left = budget.entry(t).or_insert(s.armies[t as usize].saturating_sub(1));
-            let c = m.units.min(*left);
-            *left -= c;
-            if m.owner == me {
-                a += c;
-            } else {
-                d += c;
-            }
-        }
-    }
-    (a, d)
+    s.preview_battle(marshal, to)
 }
 
 /// `(P(win), expected attacker losses)` of army `marshal` attacking `to` under the retreat

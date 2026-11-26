@@ -69,6 +69,10 @@ impl Agent for AggressiveAgent {
         let rule = |s: &GameState, att: u32, to: TerritoryId| {
             (att > s.armies[to as usize]).then(|| att as f64 / s.armies[to as usize] as f64)
         };
+        // Joining: aggressive commits everything it can.
+        if let Some(j) = marshal_util::join_action(s, legal, |_, _, _| true) {
+            return Decision::new(j);
+        }
         if let Some(b) = marshal_util::battle_action(s, legal, |a, d| a * 2 < d) {
             return Decision::new(b);
         }

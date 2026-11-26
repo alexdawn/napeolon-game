@@ -402,6 +402,14 @@ fn armies_next_to_the_battle_join_it() {
     s.armies[b as usize] = 3;
     let mut dice = Fixed(true);
     s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut dice, &mut ()).unwrap();
+    // The attacker chooses: army 1 is within reach (one march from b).
+    assert_eq!(s.phase, Phase::Join);
+    assert_eq!(s.legal_actions(), vec![Action::JoinBattle { marshal: 1 }, Action::ContinueBattle]);
+    let mut ev = Vec::new();
+    s.apply(Action::JoinBattle { marshal: 1 }, &mut dice, &mut ev).unwrap();
+    assert!(ev.contains(&Event::ArmyJoined { player: 0, marshal: 1, from: c, to: b, count: 5 }));
+    // The defender's army at d joined by its standing rule (5 v 3 alone it would likely lose).
+    assert!(ev.iter().any(|e| matches!(e, Event::ArmyJoined { player: 1, marshal: 4, .. })));
     // 10 attackers (5 + 5) against 3 on b plus 3 joined from d. Losses fall on the joined army
     // first: after one round (6 defender losses) both are gone and b falls.
     assert_eq!(s.owner[b as usize], 0);
@@ -470,9 +478,75 @@ fn joined_armies_follow_only_within_forage() {
         s.marshals[1].units = 3;
         s.armies[b as usize] = 1;
         s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut Fixed(true), &mut ()).unwrap();
+        s.apply(Action::JoinBattle { marshal: 1 }, &mut Fixed(true), &mut ()).unwrap();
         assert_eq!(s.owner[b as usize], 0);
         assert_eq!(s.marshals[0].territory, Some(b));
         assert_eq!(s.marshals[1].territory == Some(b), follows, "lead {lead_units}: limit {}", s.forage_limit(b));
+    }
+}
+
+/// Joining is the attacker's choice, and reach is marching reach: through own territory, up
+/// to the marches the army has left this turn.
+#[test]
+fn joining_is_chosen_and_limited_to_marching_reach() {
+    let s0 = GameState::new(twin_seas(), Arc::new(on()), 2, 1);
+    let (a, b) = neighbours(&s0);
+    // A territory two steps from b through player 0's land (not adjacent to b).
+    let far = (0..s0.map.num_territories() as u16)
+        .find(|&t| t != a && t != b && !s0.map.adjacent(t, b) && s0.map.neighbours(t).iter().any(|&n| n != b && s0.map.adjacent(n, b)))
+        .unwrap();
+    for (movement, joinable) in [(1u8, false), (2, true)] {
+        let mut s = battles_on(duel(a, b));
+        s.armies[a as usize] = 6;
+        s.marshals[0].units = 5;
+        s.armies[far as usize] = 6;
+        s.marshals[1].territory = Some(far);
+        s.marshals[1].units = 5;
+        s.marshals[1].movement = movement;
+        s.marshals[1].moves_left = movement;
+        s.armies[b as usize] = 9;
+        s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut Fixed(true), &mut ()).unwrap();
+        assert_eq!(s.phase == Phase::Join, joinable, "movement {movement}");
+        if joinable {
+            // Declining: start without it; it keeps its units at home.
+            s.apply(Action::ContinueBattle, &mut Fixed(true), &mut ()).unwrap();
+            assert_eq!(s.armies[far as usize], 6);
+            assert!(s.battle.as_ref().is_none_or(|bt| bt.attackers.len() == 1));
+        }
+    }
+    // An army that has used its marches this turn can't join.
+    let mut s = battles_on(duel(a, b));
+    let c = s.map.neighbours(b).iter().copied().find(|&t| t != a && s.owner[t as usize] == 0).unwrap();
+    s.armies[a as usize] = 6;
+    s.marshals[0].units = 5;
+    s.armies[c as usize] = 6;
+    s.marshals[1].territory = Some(c);
+    s.marshals[1].units = 5;
+    s.marshals[1].moves_left = 0;
+    s.armies[b as usize] = 9;
+    s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut Fixed(true), &mut ()).unwrap();
+    assert_ne!(s.phase, Phase::Join);
+}
+
+/// The defender's armies join only while it would otherwise likely lose.
+#[test]
+fn defenders_join_only_when_needed() {
+    for (on_b, joins) in [(2u32, true), (30, false)] {
+        let s0 = GameState::new(twin_seas(), Arc::new(on()), 2, 1);
+        let (a, b) = neighbours(&s0);
+        let mut s = battles_on(duel(a, b));
+        let d = s.map.neighbours(b).iter().copied().find(|&t| t != a).unwrap();
+        s.owner[d as usize] = 1;
+        s.territory_count = vec![s.territory_count[0] - 1, s.territory_count[1] + 1];
+        s.armies[a as usize] = 9;
+        s.marshals[0].units = 8;
+        s.armies[d as usize] = 6;
+        s.marshals[4].territory = Some(d);
+        s.marshals[4].units = 5;
+        s.armies[b as usize] = on_b;
+        let mut ev = Vec::new();
+        s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut Fixed(false), &mut ev).unwrap();
+        assert_eq!(ev.iter().any(|e| matches!(e, Event::ArmyJoined { player: 1, .. })), joins, "{on_b} on b");
     }
 }
 

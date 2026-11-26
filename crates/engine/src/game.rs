@@ -33,6 +33,9 @@ pub enum Phase {
     ForcedTrade,
     PlaceAfterTrade,
     Fortify,
+    /// Battle ruleset: an army attack is declared (`GameState::battle`, no round fought yet);
+    /// the attacker commits armies within reach (`JoinBattle`) and starts it (`ContinueBattle`).
+    Join,
     /// Battle ruleset: an army battle is under way (`GameState::battle`); the attacker
     /// continues or retreats.
     Battle,
@@ -49,6 +52,7 @@ impl Phase {
             Phase::ForcedTrade => "forced_trade",
             Phase::PlaceAfterTrade => "place_after_trade",
             Phase::Fortify => "fortify",
+            Phase::Join => "join",
             Phase::Battle => "battle",
             Phase::GameOver => "game_over",
         }
@@ -332,6 +336,12 @@ impl GameState {
             Phase::Battle => {
                 out.push(Action::ContinueBattle);
                 out.push(Action::RetreatBattle);
+            }
+            Phase::Join => {
+                for m in self.join_candidates() {
+                    out.push(Action::JoinBattle { marshal: m });
+                }
+                out.push(Action::ContinueBattle);
             }
             Phase::SetupPlace => {
                 for t in self.owned_by(p) {
@@ -739,6 +749,14 @@ impl GameState {
             }
             (Phase::Fortify, Action::EndTurn) => Ok(()),
             (Phase::Battle, Action::ContinueBattle | Action::RetreatBattle) if self.battle.is_some() => Ok(()),
+            (Phase::Join, Action::ContinueBattle) if self.battle.is_some() => Ok(()),
+            (Phase::Join, Action::JoinBattle { marshal }) if self.battle.is_some() => {
+                if self.join_candidates().contains(&marshal) {
+                    Ok(())
+                } else {
+                    err("that army can't join: not yours, already in, out of reach or no units to spare")
+                }
+            }
             (Phase::Attack, Action::MarchArmy { marshal, to }) if self.marshals_on() => {
                 let Some(m) = self.marshals.get(marshal as usize).filter(|m| m.owner == p) else {
                     return err("not your marshal");
@@ -916,7 +934,20 @@ impl GameState {
             }
             (_, Action::Unload { ship, to }) => self.unload(ship, to, dice, sink),
             (_, Action::MarchArmy { marshal, to }) => self.march(marshal, to, dice, sink),
+            (Phase::Join, Action::ContinueBattle) => self.begin_fighting(dice, sink),
             (_, Action::ContinueBattle) => self.fight_round(dice, sink),
+            (_, Action::JoinBattle { marshal }) => {
+                let b = self.battle.as_ref().expect("in battle");
+                let to = b.to;
+                let t = self.marshals[marshal as usize].territory.expect("checked");
+                let count = self.spare_units(marshal);
+                self.marshals[marshal as usize].moves_left = 0;
+                self.battle.as_mut().unwrap().attackers.push((marshal, t, count));
+                sink.emit(|| Event::ArmyJoined { player: p, marshal, from: t, to, count });
+                if self.join_candidates().is_empty() {
+                    self.begin_fighting(dice, sink);
+                }
+            }
             (_, Action::RetreatBattle) => self.attacker_retreats(dice, sink),
             (_, Action::LevelUp { marshal, skill }) => {
                 let m = &mut self.marshals[marshal as usize];
@@ -1589,45 +1620,149 @@ impl GameState {
     /// Start an army battle: army `id` attacks `to`; with joining on, the attacker's other
     /// armies next to `to` and the defender's armies next to `to` join (each keeping one unit
     /// at home if nothing else holds it). The first round is fought at once.
-    fn start_battle<D: Dice + ?Sized, S: EventSink>(&mut self, id: MarshalId, to: TerritoryId, dice: &mut D, sink: &mut S) {
-        let p = self.current;
-        let from = self.marshals[id as usize].territory.expect("checked");
-        let defender = self.owner[to as usize];
-        // Every territory an army leaves keeps at least one unit: what all the armies from one
-        // territory commit together is at most its total minus one.
-        let mut budget: std::collections::HashMap<TerritoryId, u32> = std::collections::HashMap::new();
-        let mut commit = |s: &GameState, t: TerritoryId, units: u32| -> u32 {
-            let left = budget.entry(t).or_insert(s.armies[t as usize].saturating_sub(1));
-            let c = units.min(*left);
-            *left -= c;
-            c
-        };
-        let lead = commit(self, from, self.marshals[id as usize].units);
-        let mut attackers = vec![(id, from, lead)];
-        let mut defenders = Vec::new();
-        if self.rules.battles.join {
-            for m in &self.marshals {
-                let Some(t) = m.territory else { continue };
-                if t == to || m.id == id || !self.map.adjacent(t, to) {
-                    continue;
-                }
-                if m.owner != p && m.owner != defender {
-                    continue;
-                }
-                let c = commit(self, t, m.units);
-                if c == 0 {
-                    continue;
-                }
-                if m.owner == p {
-                    attackers.push((m.id, t, c));
-                } else if m.owner == defender {
-                    defenders.push((m.id, t, c));
+    /// Marches army `id` would need to reach `to` (through its owner's territories, the last
+    /// step into `to`), if within `limit`.
+    fn reach(&self, id: MarshalId, to: TerritoryId, limit: u32) -> bool {
+        let m = &self.marshals[id as usize];
+        let Some(start) = m.territory else { return false };
+        if start == to || limit == 0 {
+            return false;
+        }
+        let mut frontier = vec![start];
+        let mut seen = vec![false; self.map.num_territories()];
+        seen[start as usize] = true;
+        for _ in 0..limit {
+            let mut next = Vec::new();
+            for &t in &frontier {
+                for &n in self.map.neighbours(t) {
+                    if n == to {
+                        return true;
+                    }
+                    if !seen[n as usize] && self.owner[n as usize] == m.owner {
+                        seen[n as usize] = true;
+                        next.push(n);
+                    }
                 }
             }
+            frontier = next;
         }
-        let defending_marshal = self.defending_marshal(to).or_else(|| defenders.iter().max_by_key(|x| (x.2, std::cmp::Reverse(x.0))).map(|x| x.0));
+        false
+    }
+
+    /// Units army `id` can commit to the current battle: its units, keeping the last unit of
+    /// its territory at home after what other armies from there already committed.
+    fn spare_units(&self, id: MarshalId) -> u32 {
+        let m = &self.marshals[id as usize];
+        let Some(t) = m.territory else { return 0 };
+        let committed: u32 = self
+            .battle
+            .iter()
+            .flat_map(|b| b.attackers.iter().chain(b.defenders.iter()))
+            .filter(|x| x.1 == t)
+            .map(|x| x.2)
+            .sum();
+        m.units.min(self.armies[t as usize].saturating_sub(1).saturating_sub(committed))
+    }
+
+    /// The attacker's armies that may still join the declared battle (`join` phase): marches
+    /// left this turn enough to reach it, units to spare, not already in.
+    pub fn join_candidates(&self) -> Vec<MarshalId> {
+        let Some(b) = &self.battle else { return Vec::new() };
+        if !self.rules.battles.join {
+            return Vec::new();
+        }
+        self.marshals
+            .iter()
+            .filter(|m| m.owner == self.current && m.territory.is_some() && m.territory != Some(b.to))
+            .filter(|m| !b.attackers.iter().any(|x| x.0 == m.id))
+            .filter(|m| self.reach(m.id, b.to, m.moves_left as u32) && self.spare_units(m.id) > 0)
+            .map(|m| m.id)
+            .collect()
+    }
+
+    /// The defender's armies that join the battle under the standing rule: armies of the
+    /// defender within their movement skill of the battle join, largest first, while its chance
+    /// of holding is below `defender_join_p`. Returns (marshal, territory, units).
+    pub fn defender_joiners(&self) -> Vec<(MarshalId, TerritoryId, u32)> {
+        let Some(b) = &self.battle else { return Vec::new() };
+        if !self.rules.battles.join {
+            return Vec::new();
+        }
+        let mut cands: Vec<(MarshalId, TerritoryId, u32)> = self
+            .marshals
+            .iter()
+            .filter(|m| m.owner == b.defender && m.territory.is_some() && m.territory != Some(b.to))
+            .filter(|m| self.reach(m.id, b.to, m.movement as u32))
+            .map(|m| (m.id, m.territory.unwrap(), self.spare_units(m.id)))
+            .filter(|x| x.2 > 0)
+            .collect();
+        cands.sort_by_key(|x| (std::cmp::Reverse(x.2), x.0));
+        let a: u32 = b.attackers.iter().map(|x| x.2).sum();
+        let mut d = self.armies[b.to as usize];
+        let mut out = Vec::new();
+        let mut used: std::collections::HashMap<TerritoryId, u32> = std::collections::HashMap::new();
+        for (id, t, units) in cands {
+            if 1.0 - battle_odds().p_win(a, d) >= self.rules.battles.defender_join_p {
+                break;
+            }
+            // Armies sharing a territory share its spare units.
+            let u = used.entry(t).or_insert(0);
+            let c = units.min(self.armies[t as usize].saturating_sub(1).saturating_sub(*u));
+            if c == 0 {
+                continue;
+            }
+            *u += c;
+            d += c;
+            out.push((id, t, c));
+        }
+        out
+    }
+
+    /// Sides of the battle army `id` would fight attacking `to` if every attacker army within
+    /// reach joined, and the defender's standing rule then added its armies: (attackers,
+    /// defenders). For agents' estimates.
+    pub fn preview_battle(&self, id: MarshalId, to: TerritoryId) -> (u32, u32) {
+        let mut s = self.clone();
+        let Some(from) = s.marshals[id as usize].territory else { return (0, self.armies[to as usize]) };
+        let lead = s.march_attackers(id);
+        s.marshals[id as usize].moves_left = 0;
+        s.battle = Some(ArmyBattle { from, to, defender: s.owner[to as usize], attackers: vec![(id, from, lead)], defenders: Vec::new(), defending_marshal: None, rounds: 0 });
+        while let Some(&m) = s.join_candidates().first() {
+            let t = s.marshals[m as usize].territory.unwrap();
+            let c = s.spare_units(m);
+            s.marshals[m as usize].moves_left = 0;
+            s.battle.as_mut().unwrap().attackers.push((m, t, c));
+        }
+        let d = s.defender_joiners().iter().map(|x| x.2).sum::<u32>() + s.armies[to as usize];
+        (s.battle.as_ref().unwrap().attackers.iter().map(|x| x.2).sum(), d)
+    }
+
+    /// Declare an army battle: army `id` attacks `to`. If the attacker has armies that can join,
+    /// it chooses them in the `join` phase; otherwise the battle starts at once.
+    fn start_battle<D: Dice + ?Sized, S: EventSink>(&mut self, id: MarshalId, to: TerritoryId, dice: &mut D, sink: &mut S) {
+        let from = self.marshals[id as usize].territory.expect("checked");
+        let defender = self.owner[to as usize];
+        let lead = self.march_attackers(id);
         self.marshals[id as usize].moves_left = 0;
-        self.battle = Some(ArmyBattle { from, to, defender, attackers, defenders, defending_marshal, rounds: 0 });
+        self.battle = Some(ArmyBattle { from, to, defender, attackers: vec![(id, from, lead)], defenders: Vec::new(), defending_marshal: None, rounds: 0 });
+        if self.join_candidates().is_empty() {
+            self.begin_fighting(dice, sink);
+        } else {
+            self.phase = Phase::Join;
+        }
+    }
+
+    /// The defender's armies join by its standing rule, then the first round is fought.
+    fn begin_fighting<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
+        let joiners = self.defender_joiners();
+        let b = self.battle.as_mut().expect("in battle");
+        let (to, owner) = (b.to, b.defender);
+        b.defenders = joiners.clone();
+        for &(marshal, from, count) in &joiners {
+            sink.emit(|| Event::ArmyJoined { player: owner, marshal, from, to, count });
+        }
+        let dm = self.defending_marshal(to).or_else(|| joiners.iter().max_by_key(|x| (x.2, std::cmp::Reverse(x.0))).map(|x| x.0));
+        self.battle.as_mut().unwrap().defending_marshal = dm;
         self.phase = Phase::Battle;
         self.fight_round(dice, sink);
     }
@@ -1860,7 +1995,8 @@ impl GameState {
                 continue;
             }
             let follows = Some(i) == advancing || {
-                self.rules.forage.enabled
+                self.map.adjacent(t, b.to)
+                    && self.rules.forage.enabled
                     && self.armies[b.to as usize] + n <= self.forage_limit(b.to) + self.train(&self.marshals[id as usize])
             };
             if !follows {
