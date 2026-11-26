@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Controller, promptMode, needsCover, turnKey } from '../js/play/controller.js';
+import { Controller, promptMode, needsCover, turnKey, holdTime } from '../js/play/controller.js';
 import { rollDistribution, BattleOdds } from '../js/play/odds.js';
 import { PRESETS, presetSpec, matchPreset, usesTime } from '../js/play/presets.js';
 import { randomAction, rng } from './play-driver.mjs';
@@ -134,15 +134,28 @@ test('hot-seat cover rule', () => {
   const b2 = { seat: 2, turn: 2, phase: 'reinforce' };
   const setup = { seat: 2, turn: 0, phase: 'setup_place' };
   assert.equal(turnKey(a1), '0:1');
-  assert.equal(needsCover({ prompt: a1, revealedKey: null }), true, 'first human turn');
-  assert.equal(needsCover({ prompt: a1b, revealedKey: '0:1', revealedSeat: 0 }), false, 'same turn');
-  assert.equal(needsCover({ prompt: b2, revealedKey: '0:1', revealedSeat: 0 }), true, 'other human');
-  assert.equal(needsCover({ prompt: a4, revealedKey: '0:1', revealedSeat: 0 }), true, 'same human, new turn');
-  assert.equal(needsCover({ prompt: a4, revealedKey: '0:1', revealedSeat: 0, mode: 'switch' }), false);
-  assert.equal(needsCover({ prompt: b2, revealedKey: '0:1', revealedSeat: 0, mode: 'switch' }), true);
-  assert.equal(needsCover({ prompt: setup, revealedKey: null }), true, 'first setup placement');
-  assert.equal(needsCover({ prompt: setup, revealedKey: 'setup', revealedSeat: 0 }), false, 'later setup placements');
+  const two = { humans: 2 };
+  assert.equal(needsCover({ prompt: a1, revealedKey: null, ...two }), true, 'first human turn');
+  assert.equal(needsCover({ prompt: a1b, revealedKey: '0:1', ...two }), false, 'same turn');
+  assert.equal(needsCover({ prompt: b2, revealedKey: '0:1', ...two }), true, 'other human');
+  assert.equal(needsCover({ prompt: a4, revealedKey: '0:1', ...two }), true, 'same human, new turn');
+  assert.equal(needsCover({ prompt: setup, revealedKey: null, ...two }), false, 'no cover in setup');
+  assert.equal(needsCover({ prompt: a1, revealedKey: 'setup', ...two }), true, 'first turn after setup');
+  for (const p of [a1, a4, b2, setup]) assert.equal(needsCover({ prompt: p, revealedKey: null, humans: 1 }), false, 'one human: never');
   assert.equal(needsCover({ prompt: null, revealedKey: null }), false);
+});
+
+test('AI playback hold times', () => {
+  const blitz = { phase: 'attack', action: { kind: 'blitz' }, events: [{ kind: 'battle' }] };
+  const conquest = { phase: 'attack', action: { kind: 'blitz' }, events: [{ kind: 'battle' }, { kind: 'conquered' }] };
+  const place = { phase: 'reinforce', action: { kind: 'place' }, events: [] };
+  const end = { phase: 'attack', action: { kind: 'end_attack' }, events: [] };
+  const setup = { phase: 'setup_place', action: { kind: 'place' }, events: [] };
+  assert.equal(holdTime(blitz, 700), 700);
+  assert.ok(holdTime(conquest, 700) > 700 && holdTime(conquest, 700) <= 1000, 'conquests stay longer');
+  assert.ok(holdTime(place, 700) < 700 && holdTime(end, 700) < holdTime(place, 700));
+  assert.ok(holdTime(setup, 700) < 200);
+  for (const l of [blitz, conquest, place, end, setup]) assert.equal(holdTime(l, 0), 0, 'instant');
 });
 
 test('odds match known values', () => {

@@ -227,16 +227,29 @@ export function turnKey(prompt) {
 }
 
 /**
- * Should the "Start <name>'s turn" cover be shown before this prompt? Always before the first
- * human turn; after that whenever a new human turn starts (`mode` 'always', the default), or
- * only when a different human is next (`mode` 'switch').
+ * Should the "Start <name>'s turn" cover be shown before this prompt? Its only purpose is to hide
+ * hands between people sharing a screen, so: only with two or more human seats, never during
+ * setup (nobody has cards yet), and whenever a new human turn starts.
  */
-export function needsCover({ prompt, revealedKey, revealedSeat = null, mode = 'always' }) {
-  if (!prompt) return false;
+export function needsCover({ prompt, revealedKey, humans }) {
+  if (!prompt || !(humans >= 2)) return false;
   const key = turnKey(prompt);
-  if (revealedKey === null || revealedKey === undefined) return true;
-  if (key === revealedKey) return false;
   if (key === 'setup') return false;
-  if (mode === 'switch') return prompt.seat !== revealedSeat;
-  return true;
+  return key !== revealedKey;
+}
+
+// ------------------------------------------------------------ AI playback
+
+/**
+ * How long an AI action stays on screen before the next one: battles and conquests longer,
+ * placements and phase ends shorter, setup placements much shorter.
+ */
+export function holdTime(line, delay) {
+  if (!delay) return 0;
+  const k = line.action?.kind;
+  if (line.phase === 'setup_place') return delay * 0.25;
+  if (line.events?.some((e) => e.kind === 'conquered' || e.kind === 'eliminated')) return delay * 1.4;
+  if (k === 'attack' || k === 'blitz' || k === 'trade_cards' || k === 'fortify') return delay;
+  if (k === 'place' || k === 'occupy') return delay * 0.6;
+  return delay * 0.4; // end_attack, end_turn
 }

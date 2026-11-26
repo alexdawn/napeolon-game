@@ -58,6 +58,11 @@ pub struct GreedyConfig {
     /// Armies a landing target is assumed to gain per turn waited.
     #[serde(skip_serializing_if = "is_one")]
     pub defender_growth: f64,
+    /// Battle ruleset: score army attacks by retreat-aware odds with joining armies counted
+    /// (`retreat_odds`), instead of fight-to-the-end odds for the lead army alone. Off by
+    /// default: measured neutral in score and worse in attrition (docs/notes.md).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub retreat_odds: bool,
     /// Battle ruleset: retreat from an army battle when P(win) drops below this.
     #[serde(skip_serializing_if = "is_default_retreat")]
     pub retreat_p: f64,
@@ -179,6 +184,7 @@ impl Default for GreedyConfig {
             defender_growth: 1.0,
             forage_weight: 1.0,
             retreat_p: RETREAT_P,
+            retreat_odds: false,
             commit_bonus: COMMIT_BONUS,
             commit_slack: COMMIT_SLACK,
             commit_turns: COMMIT_TURNS,

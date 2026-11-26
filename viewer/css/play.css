@@ -139,3 +139,5 @@
   .play-layout .log-card { min-height: 200px; }
   .play-layout .map-card { min-height: 360px; }
 }
+.seats-note { margin: -4px 0 8px; }
+.action-bar .ai-summary { flex-basis: 100%; color: var(--text-3); font-size: 12px; }
