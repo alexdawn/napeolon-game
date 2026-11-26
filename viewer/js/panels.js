@@ -57,7 +57,9 @@ export class ActionLog {
     });
   }
 
-  setData(actions, namer, nSeats) {
+  /** `naval`: show the Naval filter even before any naval action (live play on a naval map). */
+  setData(actions, namer, nSeats, { naval = false } = {}) {
+    this.naval = naval;
     this.actions = actions;
     this.namer = namer;
     // Text is computed lazily (only for rendered rows) so huge logs load quickly.
@@ -83,7 +85,7 @@ export class ActionLog {
       h('option', { value: 'all' }, 'All players'),
       ...Array.from({ length: nSeats }, (_, s) => h('option', { value: String(s) }, this.namer.player(s))));
     f.appendChild(sel);
-    const hasNaval = this.actions.some((a) => actionCategory(a) === 'naval');
+    const hasNaval = this.naval || this.actions.some((a) => actionCategory(a) === 'naval');
     for (const [cat, label] of CATEGORIES) {
       if (cat === 'naval' && !hasNaval) continue; // naval games only
       const chip = h('button', { class: 'chip on', 'aria-pressed': 'true', title: `Show/hide ${label.toLowerCase()} actions` }, label);

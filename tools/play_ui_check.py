@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """UI smoke test for viewer/play.html: plays whole games through the page's DOM in headless
-Chrome (clicks on the hot-seat cover, territories, popover, dialog and buttons), checking that
-card faces are never shown under the cover and that no action is rejected.
+Chrome (clicks on the hot-seat cover, territories, sea zones, popover, dialog and buttons),
+checking that card faces are never shown under the cover and that no action is rejected. The
+naval games build ships, load, sail, fight at sea, unload and land through the page.
 
 Needs google-chrome (or chromium) and a running play server:
     cargo run --release -p play -- --port 8077 &
@@ -118,10 +119,14 @@ STATE = """(() => { const P = window.__play; const p = P.g.prompt;
     hl: P.ctl.highlight(), sets: p && p.trade ? p.trade.sets.length : 0, seat: p ? p.seat : null,
     faces: document.querySelectorAll('#hand .tcard:not(.back)').length, hand: p ? p.hand.length : 0,
     popover: !document.getElementById('popover').hidden, modal: !document.getElementById('modal').hidden, err: P.g.lastError,
-    playing: P.g.replay ? P.g.playPos < P.g.replay.length : true }; })()"""
+    playing: P.g.replay ? P.g.playPos < P.g.replay.length : true,
+    build: Boolean(p && p.build), ships: P.ctl.activeShips().map(s => s.zone),
+    unloaders: P.ctl.activeShips().filter(s => (s.unload || []).length).map(s => s.zone),
+    loaders: P.ctl.activeShips().filter(s => (s.load || []).length).map(s => s.zone),
+    notes: [...document.querySelectorAll('.ship-note')].filter(t => t.textContent).length }; })()"""
 
 
-def play_game(c, url, seats, rules, seed, speed, rnd, shots, tag):
+def play_game(c, url, seats, rules, seed, speed, rnd, shots, tag, map_file='maps/gen-1-42.json'):
     """seats: list of 'human' or AI specs. Returns stats."""
     c.call('Page.navigate', url=url + '/viewer/play.html')
     for _ in range(100):
@@ -132,6 +137,7 @@ def play_game(c, url, seats, rules, seed, speed, rnd, shots, tag):
         except RuntimeError:
             pass
     c.js(f"""(() => {{
+      const m = document.getElementById('f-map'); m.value = {json.dumps(map_file)}; m.dispatchEvent(new Event('change'));
       const ps = document.getElementById('f-players'); ps.value = {len(seats)}; ps.dispatchEvent(new Event('change'));
       const seats = {json.dumps(seats)};
       seats.forEach((t, i) => {{
@@ -164,7 +170,60 @@ def play_game(c, url, seats, rules, seed, speed, rnd, shots, tag):
 
     taken = set()
     humans = sum(1 for x in seats if x == 'human')
-    stats = {'covers': 0, 'actions': 0, 'modes': {}, 'trades': 0, 'saw_playback': False}
+    stats = {'covers': 0, 'actions': 0, 'modes': {}, 'trades': 0, 'saw_playback': False, 'naval': {}, 'notes': 0}
+
+    def naval(kind):
+        stats['naval'][kind] = stats['naval'].get(kind, 0) + 1
+
+    def esc():
+        for _ in range(4):
+            if c.js('window.__play.ctl.ship === null && window.__play.ctl.sea === null'):
+                break
+            c.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+
+    def ship_turn():
+        """Select a ship by clicking its sea (cycling), then a target sea or coast; confirm."""
+        # Mostly a ship that can unload, then one that can load, so invasions get finished.
+        pool = st['unloaders'] if st['unloaders'] and rnd.random() < 0.8 else st['loaders'] if st['loaders'] and rnd.random() < 0.7 else st['ships']
+        z = rnd.choice(pool)
+        want = 'unload' if pool is st['unloaders'] else 'load' if pool is st['loaders'] else None
+        esc()  # a ship still selected would sail into that sea instead
+        for _ in range(12):  # each click selects the next ship in the sea
+            click(f'.sea-zone[data-sea="{z}"]')
+            ok = c.js(f"""(() => {{ const s = window.__play.ctl.shipInfo(window.__play.ctl.ship);
+              return Boolean(s) && ({json.dumps(want)} === null || (s[{json.dumps(want or 'load')}] || []).length > 0); }})()""")
+            if ok:
+                break
+        hl = c.js('window.__play.ctl.highlight()')
+        seas, coasts = hl['seas']['targets'], hl['targets']
+        sh = c.js('window.__play.ctl.shipInfo(window.__play.ctl.ship)')
+        if want and sh and sh.get(want):
+            key = 'to' if want == 'unload' else 'from'
+            coasts = [x[key] for x in sh[want]]
+            seas = []
+        shot('ship')
+        if seas and (not coasts or rnd.random() < 0.35):
+            click(f'.sea-zone[data-sea="{rnd.choice(seas)}"]')
+            time.sleep(0.02)
+            if c.js("(window.__play.ctl.panel() || {}).kind === 'move'"):
+                shot('sea-battle')
+                assert btn('#action-bar', 'Sail and attack'), 'no Sail and attack button'
+                naval('battle')
+            naval('move_ship')
+            return
+        assert coasts, f'ship with nothing to do: {hl}'
+        click(f'.terr[data-id="{rnd.choice(coasts)}"]')
+        kind = c.js('window.__play.ctl.panel().kind')
+        if kind == 'load':
+            shot('load')
+            assert btn('#action-bar', 'Load'), 'no Load button'
+        elif c.js('Boolean(window.__play.ctl.panel().landing)'):
+            shot('landing')
+            assert btn('#action-bar', 'Land'), 'no Land button'
+            kind = 'landing'
+        else:
+            assert btn('#action-bar', 'Unload'), 'no Unload button'
+        naval(kind)
     idle = 0
     for _ in range(20000):
         try:
@@ -198,6 +257,8 @@ def play_game(c, url, seats, rules, seed, speed, rnd, shots, tag):
         stats['modes'][m] = stats['modes'].get(m, 0) + 1
         if st['hand'] >= 3:
             shot('hand')
+        if st['notes']:
+            stats['notes'] += 1
         if st['sets'] and (m == 'trade' or rnd.random() < 0.6):
             shot('trade')
             assert btn('#trade-sets', '♟', '♞', '✸', '★'), 'no trade button'
@@ -206,6 +267,15 @@ def play_game(c, url, seats, rules, seed, speed, rnd, shots, tag):
             assert st['modal'], 'occupy dialog missing'
             shot('occupy')
             btn('#modal', 'Move')
+        elif m == 'place' and st['build'] and rnd.random() < 0.35:
+            z = rnd.choice(st['hl']['seas']['selectable'])
+            if z != st['hl']['seas']['selected']:  # a second click would deselect it
+                click(f'.sea-zone[data-sea="{z}"]')
+            shot('build')
+            assert btn('#action-bar', 'Build transport' if rnd.random() < 0.5 else 'Build fleet', 'Build'), 'no Build button'
+            naval('build')
+        elif m == 'attack' and st['ships'] and rnd.random() < 0.5:
+            ship_turn()
         elif m in ('setup', 'place'):
             t = rnd.choice(st['hl']['selectable'])
             if m == 'setup' or rnd.random() < 0.3:
@@ -219,6 +289,8 @@ def play_game(c, url, seats, rules, seed, speed, rnd, shots, tag):
             if not st['hl']['selectable'] or rnd.random() < 0.15:
                 assert btn('#action-bar', 'End attack')
             else:
+                esc()  # a selected ship (kept after it sailed) would take the click
+                st['hl'] = c.js('window.__play.ctl.highlight()')
                 f = rnd.choice(st['hl']['selectable'])
                 if f != st['hl']['selected']:
                     click(f'.terr[data-id="{f}"]')
@@ -260,6 +332,7 @@ def main():
     ap.add_argument('--url', default='http://localhost:8077')
     ap.add_argument('--shots', help='write screenshots here')
     ap.add_argument('--cdp-port', type=int, default=9333)
+    ap.add_argument('--only', help='play only the games whose tag starts with this (e.g. naval)')
     a = ap.parse_args()
     if a.shots:
         os.makedirs(a.shots, exist_ok=True)
@@ -271,12 +344,22 @@ def main():
         ('cards', ['human', 'human', 'passive'], {'max_rounds': 40, 'card_bonus': 'fixed'}, 6, 0),
         ('setup2', ['human', 'human', 'greedy'], {'max_rounds': 8, 'setup': 'deal_and_place'}, 3, 0),
         ('playback', ['human', 'aggressive', 'random'], {'max_rounds': 12, 'setup': 'deal_and_place'}, 2, 150),
+        ('naval', ['human', 'human', 'random'], {'max_rounds': 25}, 3, 0, 'maps/twin-seas-naval.json'),
+        ('naval-playback', ['human', 'greedy', 'greedy', 'wolf'], {'max_rounds': 20, 'setup': 'deal_regions'}, 5, 150, 'maps/archipelago-8x5-1.json'),
     ]
     ok = True
     try:
-        for tag, seats, rules, seed, speed in games:
-            s = play_game(c, a.url, seats, rules, seed, speed, rnd, a.shots, tag)
+        for tag, seats, rules, seed, speed, *rest in games:
+            if a.only and not tag.startswith(a.only):
+                continue
+            s = play_game(c, a.url, seats, rules, seed, speed, rnd, a.shots, tag, *rest)
             print(f'{tag}: {s}')
+            if tag.startswith('naval'):
+                assert s['notes'] > 0, 'no ship notes on the map'
+                got = s['naval']
+                assert all(got.get(k, 0) > 0 for k in ('build', 'load', 'move_ship')), f'{tag}: naval actions {got}'
+                assert got.get('unload', 0) + got.get('landing', 0) > 0, f'{tag}: never unloaded or landed: {got}'
+
         errs = c.errors()
         if errs:
             ok = False

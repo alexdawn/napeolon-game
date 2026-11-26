@@ -29,10 +29,12 @@ export class MapView {
    * @param opts.onMarkHover(mark|null)  hovering a trail mark (linked with the action log)
    * @param opts.onMarkClick(mark)       clicking a trail mark
    * @param opts.describeMark(mark)      tooltip text for a mark
+   * @param opts.onSeaClick(sea, event)  clicking a sea zone or its ship badges (naval maps)
    */
-  constructor(container, { onTerritoryClick, onMarkHover, onMarkClick, describeMark } = {}) {
+  constructor(container, { onTerritoryClick, onSeaClick, onMarkHover, onMarkClick, describeMark } = {}) {
     this.container = container;
     this.onTerritoryClick = onTerritoryClick;
+    this.onSeaClick = onSeaClick;
     this.onMarkHover = onMarkHover;
     this.onMarkClick = onMarkClick;
     this.describeMark = describeMark;
@@ -143,7 +145,8 @@ export class MapView {
     }
     // Naval maps: sea zones, coast links and ship badges (seamap.js).
     this.seas = hasSeas(map)
-      ? new SeaLayer(map, vp, { edgesBefore: gEdges, nodesBefore: gNodes, badgesBefore: this.gArrows, namesParent: this.gNames }, this.r, this.nameFont)
+      ? new SeaLayer(map, vp, { edgesBefore: gEdges, nodesBefore: gNodes, badgesBefore: this.gArrows, namesParent: this.gNames }, this.r, this.nameFont,
+        (id, e) => this.onSeaClick && this.onSeaClick(id, e))
       : null;
 
     // Marshal ruleset: army badges (drawn only when a state has armies).
@@ -293,10 +296,22 @@ export class MapView {
         if (shape) shape.classList.toggle(k, v);
       }
     }
+    this.seas?.setInteractive(on ? opts.seas || { selectable: [], selected: null, targets: [] } : null);
+  }
+
+  /** Naval maps: a short note under each listed sea (Map sea id -> text), e.g. own ships' moves left. */
+  setSeaNotes(notes) {
+    this.seas?.setNotes(notes);
   }
 
   /** Screen position (client coordinates) of a territory's badge, for anchoring popovers. */
   clientPos(id) {
+    if (typeof id === 'string' && id.startsWith('sea:')) {
+      const g = this.seas?.zones.get(Number(id.slice(4)))?.g.querySelector('.sea-body');
+      if (!g) return null;
+      const r = g.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, r: r.width / 2 };
+    }
     const n = this.nodes.get(id);
     if (!n) return null;
     const r = n.body.getBoundingClientRect();

@@ -269,12 +269,6 @@ impl Session {
         }
         let map = Map::load(&root.join(&map_file))
             .map_err(|e| SetupError::new(Some("map".into()), format!("can't load {map_file}: {e}")))?;
-        if map.has_seas() {
-            return Err(SetupError::new(
-                Some("map".into()),
-                "naval maps (with seas and ships) are not supported in human play yet",
-            ));
-        }
         let n = req.seats.len();
         if !(2..=8).contains(&n) {
             return Err(SetupError::new(Some("seats".into()), "2 to 8 players are supported"));

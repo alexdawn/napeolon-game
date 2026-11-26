@@ -113,6 +113,114 @@ test('occupy and fortify panels', () => {
   assert.deepEqual(c.endAction(), { kind: 'end_turn' });
 });
 
+// Naval prompts as crates/play/src/prompt.rs writes them.
+const navalAttack = {
+  seat: 0, phase: 'attack', turn: 5, round: 2, pool: 0, hand: [], can_end: 'end_attack',
+  attack: [{ from: 1, to: [2], max_dice: 2 }],
+  ships: [
+    { ship: 3, kind: 'fleet', zone: 0, cargo: 0, capacity: 0, moves_left: 2, loaded_this_turn: false,
+      moves: [{ to: 1 }, { to: 2, battle: { attackers: 1, defenders: 2, p_win: 0.1, p_draw: 0.12, expected_left: 0.1 }, sinks: 1 }] },
+    { ship: 4, kind: 'transport', zone: 0, cargo: 1, capacity: 2, moves_left: 2, loaded_this_turn: false,
+      load: [{ from: 1, max: 1 }], moves: [{ to: 1 }], unload: [{ to: 1 }, { to: 7, landing: { attackers: 1, defenders: 3, p_win: 0.02, expected_left: 0.05 } }] },
+    { ship: 9, kind: 'transport', zone: 5, cargo: 0, capacity: 2, moves_left: 0, loaded_this_turn: false },
+  ],
+};
+
+test('naval attack: select ships by sea, sail, load, unload, land', () => {
+  const c = new Controller();
+  c.setPrompt(navalAttack);
+  assert.equal(c.naval, true);
+  assert.deepEqual(c.activeShips().map((x) => x.ship), [3, 4], 'ship 9 cannot act');
+  assert.deepEqual(c.highlight().seas, { selectable: [0], selected: null, targets: [] });
+  assert.equal(c.clickSea(5).kind, 'ignored');
+  assert.equal(c.clickSea(0).kind, 'select');
+  assert.equal(c.ship, 3);
+  assert.deepEqual(c.panel().kind, 'ship');
+  assert.deepEqual(c.panel().others.map((x) => x.ship), [4]);
+  assert.deepEqual(c.highlight().seas.targets, [1, 2]);
+  // A plain move is an action at once; a battle move asks for confirmation (with odds).
+  assert.deepEqual(c.clickSea(1), { kind: 'action', action: { kind: 'move_ship', ship: 3, to: 1 } });
+  assert.equal(c.clickSea(2).kind, 'target');
+  assert.equal(c.panel().kind, 'move');
+  assert.equal(c.panel().battle.defenders, 2);
+  assert.deepEqual(c.moveShipAction(), { kind: 'move_ship', ship: 3, to: 2 });
+  assert.equal(c.cancel(), true);
+  assert.equal(c.panel().kind, 'ship');
+  // Clicking the sea again cycles to the next ship, then deselects.
+  assert.equal(c.clickSea(0).kind, 'select');
+  assert.equal(c.ship, 4);
+  assert.deepEqual(c.highlight().targets.sort(), [1, 7]);
+  // Territory 1 is both a load source and an unload target: a load panel offering both.
+  assert.equal(c.click(1).kind, 'target');
+  let pn = c.panel();
+  assert.equal(pn.kind, 'load');
+  assert.equal(pn.max, 1);
+  assert.equal(pn.unload, true);
+  assert.deepEqual(c.loadAction(5), { kind: 'load', ship: 4, from: 1, count: 1 });
+  assert.deepEqual(c.unloadAction(), { kind: 'unload', ship: 4, to: 1 });
+  assert.equal(c.click(7).kind, 'target');
+  pn = c.panel();
+  assert.equal(pn.kind, 'unload');
+  assert.equal(pn.landing.defenders, 3);
+  assert.deepEqual(c.unloadAction(), { kind: 'unload', ship: 4, to: 7 });
+  // Clicking a land attack source drops the ship and selects the source.
+  assert.equal(c.click(2).kind, 'deselect');
+  assert.equal(c.ship, null);
+  c.selectShip(4);
+  assert.equal(c.click(9).kind, 'deselect');
+  assert.equal(c.ship, null);
+  c.selectShip(3);
+  assert.equal(c.clickSea(0).kind, 'select');
+  assert.equal(c.clickSea(0).kind, 'deselect');
+  for (const a of [{ kind: 'move_ship', ship: 3, to: 2 }, { kind: 'load', ship: 4, from: 1, count: 1 }, { kind: 'unload', ship: 4, to: 7 }]) assert.equal(c.validate(a), null);
+  assert.equal(c.validate({ kind: 'move_ship', ship: 9, to: 1 }), 'the ship cannot sail there');
+  assert.equal(c.validate({ kind: 'load', ship: 4, from: 1, count: 2 }), 'load 1 to 1');
+  assert.equal(c.validate({ kind: 'unload', ship: 3, to: 1 }), 'cannot unload there');
+});
+
+test('naval: the selected ship stays selected after it moves', () => {
+  const c = new Controller();
+  c.setPrompt(navalAttack);
+  c.selectShip(4);
+  const moved = structuredClone(navalAttack);
+  Object.assign(moved.ships[1], { zone: 1, moves_left: 1, load: [] });
+  c.setPrompt(moved, { keep: true });
+  assert.equal(c.ship, 4);
+  assert.equal(c.sea, 1);
+  // Without moves, loads or unloads it can't stay selected.
+  const done = structuredClone(moved);
+  Object.assign(done.ships[1], { moves: [], unload: [] });
+  c.setPrompt(done, { keep: true });
+  assert.equal(c.ship, null);
+});
+
+test('naval reinforce: build ships in highlighted seas', () => {
+  const p = { seat: 0, phase: 'reinforce', turn: 2, round: 1, pool: 4, hand: [], place: { territories: [3], max: 4 }, trade: { sets: [], forced: false },
+    build: { fleet_cost: 3, transport_cost: 2, zones: [{ zone: 1, kinds: ['fleet', 'transport'], sinks: 0 }, { zone: 4, kinds: ['fleet', 'transport'], sinks: 2 }] } };
+  const c = new Controller();
+  c.setPrompt(p);
+  assert.deepEqual(c.highlight().seas, { selectable: [1, 4], selected: null, targets: [] });
+  assert.equal(c.clickSea(2).kind, 'ignored');
+  assert.equal(c.clickSea(4).kind, 'select');
+  assert.deepEqual(c.panel(), { kind: 'build', zone: 4, options: [{ kind: 'fleet', cost: 3 }, { kind: 'transport', cost: 2 }], sinks: 2, pool: 4 });
+  assert.deepEqual(c.buildAction('fleet'), { kind: 'build', zone: 4, ship_kind: 'fleet' });
+  // Selecting a territory replaces the sea selection, and vice versa.
+  c.click(3);
+  assert.equal(c.panel().kind, 'place');
+  c.clickSea(1);
+  assert.equal(c.panel().kind, 'build');
+  assert.equal(c.sel, null);
+  // After building, the sea stays selected while a ship is still affordable there.
+  c.setPrompt({ ...p, pool: 2, place: { territories: [3], max: 2 }, build: { ...p.build, zones: [{ zone: 1, kinds: ['transport'], sinks: 0 }] } }, { keep: true });
+  assert.deepEqual(c.panel().options, [{ kind: 'transport', cost: 2 }]);
+  assert.equal(c.buildAction('fleet'), null);
+  assert.equal(c.validate({ kind: 'build', zone: 1, ship_kind: 'fleet' }), 'cannot afford a fleet');
+  assert.equal(c.validate({ kind: 'build', zone: 4, ship_kind: 'transport' }), 'cannot build in that sea');
+  c.setPrompt({ ...p, pool: 1, place: { territories: [3], max: 1 }, build: undefined }, { keep: true });
+  assert.equal(c.sea, null);
+  assert.equal(c.highlight().seas, undefined, 'no seas highlight without ships or builds');
+});
+
 test('recorded prompts: every action built through the controller is valid', () => {
   assert.ok(prompts.length > 20);
   const modes = new Set(prompts.map(promptMode));
@@ -146,6 +254,11 @@ test('hot-seat cover rule', () => {
 });
 
 test('AI playback hold times', () => {
+  const sail = { phase: 'attack', action: { kind: 'move_ship' }, events: [{ kind: 'ship_moved' }] };
+  const seaBattle = { phase: 'attack', action: { kind: 'move_ship' }, events: [{ kind: 'ship_moved' }, { kind: 'naval_battle' }] };
+  const landing = { phase: 'attack', action: { kind: 'unload' }, events: [{ kind: 'landed', conquered: true }] };
+  assert.equal(holdTime(sail, 700), 700, 'ship moves at the pace of land moves');
+  assert.ok(holdTime(seaBattle, 700) > 700 && holdTime(landing, 700) > holdTime(seaBattle, 700));
   const blitz = { phase: 'attack', action: { kind: 'blitz' }, events: [{ kind: 'battle' }] };
   const conquest = { phase: 'attack', action: { kind: 'blitz' }, events: [{ kind: 'battle' }, { kind: 'conquered' }] };
   const place = { phase: 'reinforce', action: { kind: 'place' }, events: [] };
@@ -206,4 +319,33 @@ test('live server: hot-seat games through the controller, nothing rejected', { s
     assert.equal(v.error, null);
     assert.ok(n > 50);
   }
+});
+
+test('live server: naval games through the controller, nothing rejected', { skip: !process.env.PLAY_URL }, async () => {
+  const URL_ = process.env.PLAY_URL;
+  const post = async (path, body) => (await fetch(URL_ + path, { method: 'POST', body: JSON.stringify(body) })).json();
+  const rand = rng(17);
+  const games = [
+    { map: 'maps/twin-seas-naval.json', seed: 3, rules: { max_rounds: 25 },
+      seats: [{ type: 'human', name: 'A' }, { type: 'human', name: 'B' }, { type: 'ai', spec: 'greedy' }] },
+    { map: 'maps/archipelago-8x5-1.json', seed: 8, rules: { max_rounds: 20, setup: 'deal_regions' },
+      seats: [{ type: 'human', name: 'A' }, { type: 'ai', spec: 'greedy' }, { type: 'ai', spec: 'wolf' }, { type: 'human', name: 'B' }] },
+  ];
+  const kinds = {};
+  for (const game of games) {
+    let v = await post('/api/new', game);
+    assert.ok(v.session, JSON.stringify(v));
+    const sid = v.session;
+    let n = 0;
+    while (!v.finished) {
+      const { action } = randomAction(v.prompt, rand);
+      v = await post('/api/action', { session: sid, action, seat: v.prompt.seat, prompt_id: v.prompt_id, since: v.total });
+      assert.equal(v.accepted, true, `${JSON.stringify(action)}: ${v.rejected}`);
+      kinds[action.kind] = (kinds[action.kind] || 0) + 1;
+      n++;
+    }
+    assert.equal(v.error, null);
+    assert.ok(n > 50);
+  }
+  for (const k of ['build', 'load', 'move_ship', 'unload']) assert.ok(kinds[k] > 0, `no ${k}: ${JSON.stringify(kinds)}`);
 });
