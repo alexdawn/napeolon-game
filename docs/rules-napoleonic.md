@@ -227,6 +227,47 @@ It's a real decision for the AI, with long-term consequences: which theatre the 
 - **Experience:** a won army battle gives the attacking lead marshal a level; a battle the attacker loses or retreats from gives the defending marshal one.
 - **Logs:** actions `continue_battle`, `retreat_battle`; events `army_losses` (a joined army's losses at its own territory), `pursuit` (losses of a retreating side, with how many came from pursuit dice), `retreat`; each round's `battle` event carries the losses on the attacker's origin and the target. See `docs/log-format.md`.
 
+## Unit types: design for step 4 (for review, 2026-11-26)
+
+A pinned-down, Axis & Allies-simple version of "Unit types" and "The army sheet" above, fitted to the engine as it stands (territory totals with army overlays). Behind a `RulesConfig.units` flag, needing marshals and battles. Not implemented yet.
+
+**Three types, no elites in the first version.**
+
+| Unit | Cost (reinforcement points) | Attack | Defence | Special |
+|---|---|---|---|---|
+| Infantry | 1 | 1 | 2 | Attacks at 2 when supported by an artillery (one infantry per artillery) |
+| Cavalry | 2 | 3 | 2 | Pursuit: each pursues a retreating enemy (below) |
+| Artillery | 2 | 2 | 2 | Bombardment before round 1; supports one infantry |
+
+Each unit rolls one d6 per round and hits on its value or less (attack for the attacker, defence for the defender), as in A&A. Costs are in today's reinforcement points (one point = one army now), so income stays as it is and infantry-only play is exactly as strong as now in numbers; values are first guesses to tune by tournament. Elites (Guard, row 3, committed reserve) are left out of the first version: with A&A casualty choice they need the reserve-commit rule to avoid the "screen of cheap units" problem, and that is best measured after the three basic types work. The design keeps room for them (row 3).
+
+**Raising.** `place` keeps meaning infantry (so agents that ignore types stay legal). A new `raise { territory, unit, count }` buys cavalry or artillery at 2 points each, mustered like any placement (garrison first up to 6, then armies up to 18, spill to the nearest room).
+
+**Rows of 6 within the 18 cap.** An army holds at most 6 cavalry and 6 artillery (one row each); infantry fills the rest, up to 18 in all. That makes composition a decision without a row-by-row sheet: a fast, cavalry-heavy army for pursuit and raids, or an infantry-and-guns army for battles and (later) sieges. Units mustered beyond a type's row limit spill like any overflow.
+
+**Garrisons hold types too.** A territory's garrison is a small composition (at most 6 units of any types). Garrison attacks, occupation and fortify move units in a fixed order (infantry, then cavalry, then artillery), so actions keep their current shape; a typed move can come later if agents need it. Attrition removes infantry first.
+
+**Combat with types** (army battles and skirmishes alike, so there is one combat model):
+- **Bombardment:** before round 1 of a battle, each side's artillery fires once at its attack value; hits are removed before round 1 (both sides fire at the same time).
+- **Rounds:** all units fire at once; casualties are taken cheapest first and keep cavalry longest (infantry, then artillery, then cavalry). An army battle round is one A&A round (it replaces today's 3 dice rolls per round); after each round the attacker continues or retreats as now; skirmishes are fought to the end as now.
+- **Retreat and pursuit:** the retreating side takes a free round of the winner's fire (each winner unit rolls once, no return fire), and then each of the winner's cavalry rolls again, hitting on its attack value (3). This replaces today's flat stand-in (3 dice on 4+ plus dice for a quarter of the winner's units on 5+): pursuit now comes only from cavalry.
+- **Joining, defender retreat, marshal fate and experience** are unchanged from step 3.
+
+**Agents.** Battle odds with types can't use the Risk table. Agents get simulation-based estimates (a few hundred simulated battles per composition pair, cached), used by greedy's attack, join and retreat decisions and by `marshal_util`. Rough raising rules: greedy raises artillery for armies with infantry and no gun support, and cavalry up to a quarter of an army that attacks often; hahn, wolf and aggressive raise infantry only (`place`), so they stay as they are and show what types are worth.
+
+**Logs, viewer, features.**
+- `placed` gets an optional `unit` field.
+- `battle` (and the other loss events) gets an optional `by_unit` breakdown, so totals stay the state change and replays keep working.
+- The setup and turn_end snapshots carry each army's and each garrison's composition.
+- The viewer's army badge shows the composition (`⚔12: 8i 2c 2a`).
+- New features: cavalry share and artillery share of a player's units, and the armies' mean gun support.
+
+**Open questions for review.**
+- Elites now or after the basic types are measured?
+- Fixed-order moves for garrisons (infantry first) or a typed fortify action?
+- Bombardment by both sides (as here) or by the attacker only (as in A&A)?
+- Are 1 / 2 / 2 points the right costs, or should cavalry cost more than artillery?
+
 ## Mercenaries
 
 Like ronin: hired troops with **no army limit** that **last one turn** and then leave (or desert to the highest bidder).
