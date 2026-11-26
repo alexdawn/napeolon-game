@@ -406,8 +406,9 @@ fn armies_next_to_the_battle_join_it() {
     // first: after one round (6 defender losses) both are gone and b falls.
     assert_eq!(s.owner[b as usize], 0);
     assert_eq!(s.marshals[0].territory, Some(b));
-    assert_eq!(s.marshals[1].territory, Some(b), "the joined army moves in too");
-    assert_eq!(s.armies[c as usize], 1, "it left one unit behind");
+    assert_eq!(s.marshals[1].territory, Some(c), "without forage the joined army stays home");
+    assert_eq!((s.armies[c as usize], s.marshals[1].units), (6, 5));
+    assert_eq!(s.armies[b as usize], 5, "only the lead army advanced");
     assert_eq!(s.marshals[4].territory, None, "the joined defending army was destroyed");
     assert!(s.armies[d as usize] >= 1);
 }
@@ -449,3 +450,29 @@ fn a_destroyed_army_loses_its_marshal_killed_or_captured() {
     assert!(ev.contains(&Event::MarshalLost { player: 0, marshal: 0, territory: a, fate: Some(Fate::Killed) }));
     assert_eq!(s.marshals[0].away, 2 * s.rules.marshals.return_turns);
 }
+
+/// Under forage limits a joined army follows the lead into the conquered territory only if
+/// the territory can feed it (its train included).
+#[test]
+fn joined_armies_follow_only_within_forage() {
+    for (lead_units, follows) in [(3u32, true), (12, false)] {
+        let s0 = GameState::new(twin_seas(), Arc::new(on()), 2, 1);
+        let (a, b) = neighbours(&s0);
+        let mut s = battles_on(duel(a, b));
+        let mut r = (*s.rules).clone();
+        r.forage = ForageRules { enabled: true, ..Default::default() };
+        s.rules = Arc::new(r);
+        let c = s.map.neighbours(b).iter().copied().find(|&t| t != a && s.owner[t as usize] == 0).unwrap();
+        s.armies[a as usize] = lead_units + 1;
+        s.marshals[0].units = lead_units;
+        s.armies[c as usize] = 4;
+        s.marshals[1].territory = Some(c);
+        s.marshals[1].units = 3;
+        s.armies[b as usize] = 1;
+        s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut Fixed(true), &mut ()).unwrap();
+        assert_eq!(s.owner[b as usize], 0);
+        assert_eq!(s.marshals[0].territory, Some(b));
+        assert_eq!(s.marshals[1].territory == Some(b), follows, "lead {lead_units}: limit {}", s.forage_limit(b));
+    }
+}
+

@@ -565,3 +565,16 @@ Scores (score / draw score / decisive; equal where no game hits the turn limit):
 
 **Left in step 3:** the joined-army advance above; agents choosing whether armies join (now automatic); battle odds that account for retreat policies (the agents use fight-to-the-end odds); pursuit from cavalry once unit types exist (step 4).
 
+### Step 3 follow-up: only the lead army advances (2026-11-26)
+
+When an army attack wins, only the lead army now moves in (the largest surviving attacker if the lead fell, so the territory is never left empty); joined armies stay home, or under forage follow only if the conquered territory can feed them with their trains. Same mixed field, maps and seeds as the step-3 table (360 games per row; forage, marshals and battles on).
+
+| run | turns | turn limit | greedy attrition / game | all attrition / game | largest stack (marshal_stats) | army-army attacker wins | retreats (att / def) | scores: wolf, greedy, aggressive, hahn |
+|---|---|---|---|---|---|---|---|---|
+| escalating, all joined armies advance (before) | 118 | 1% | 368 | 688 | 28.6 | 57% | 11.8 / 9.8 | .589, .604, .454, .354 |
+| escalating, lead advances (now) | **95** | 0% | **101** | **331** | **14.4** | 68% | 7.2 / 9.5 | .584, .547, .474, .394 |
+| fixed, before | 101 | 0% | 35 | 92 | 13.5 | 68% | 2.5 / 1.6 | .659, .540, .444, .356 |
+| fixed, now | 97 | 0% | 27 | 77 | 11.4 | 70% | 2.1 / 1.5 | .646, .532, .451, .370 |
+
+(Draw and decisive scores equal the scores: no game hit the turn limit.) Greedy's attrition is back near step 2's 137 a game and the largest stack back to step 2's 14.7; games are shorter (95 turns). Greedy's escalating-card score returns from .604 to step 2's level (.547): part of its gain came from stacking conquered territories. Attackers win army battles a little more often (68%), since fewer armies are left exposed on a starving conquered territory to be counter-attacked.
+
