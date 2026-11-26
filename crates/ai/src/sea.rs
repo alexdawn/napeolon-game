@@ -198,6 +198,16 @@ impl SeaMap {
         n
     }
 
+    /// The most fleets any single other player can bring to `z` within one turn (fleets of
+    /// different players don't fight together).
+    pub fn strongest_enemy_fleets_reaching(&self, p: PlayerId, z: SeaId) -> u32 {
+        (0..self.np)
+            .filter(|&q| q != p as usize)
+            .map(|q| (0..self.ns).filter(|&y| self.dist[y * self.ns + z as usize] <= self.moves).map(|y| self.fleets[q * self.ns + y]).sum())
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Chance an enemy carrier can get through to `z`, given `p`'s fleets there (plus `extra`,
     /// which may be negative).
     fn passage(&self, s: &GameState, p: PlayerId, q: PlayerId, z: SeaId, extra: i32) -> f64 {

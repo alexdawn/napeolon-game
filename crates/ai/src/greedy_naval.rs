@@ -651,8 +651,13 @@ impl GreedyAgent {
                                 target = Some(c.target);
                             }
                         }
-                        let proj_go = self.projection_value(s, v, to, here);
-                        let proj_stop = self.projection_value(s, v, sh.zone, here);
+                        let mut proj_go = self.projection_value(s, v, to, here);
+                        let mut proj_stop = self.projection_value(s, v, sh.zone, here);
+                        // With invasions, a fleet in being counts only as far as it survives.
+                        if self.cfg.invasions {
+                            proj_go *= v.survival(s, to, 0);
+                            proj_stop *= v.survival(s, sh.zone, 0);
+                        }
                         let Some(i) = v.targets.iter().position(|tg| Some(tg.t) == target) else {
                             // No target: with sea terms, move to a sea that threatens more
                             // coasts (a fleet in being), by a margin, and only as a ship's first
@@ -764,8 +769,12 @@ mod tests {
     fn naval_policy_is_consistent_and_used() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/twin-seas-naval.json");
         let map = Arc::new(Map::load(std::path::Path::new(path)).unwrap());
-        let mut agents: Vec<GreedyAgent> = (0..4).map(|_| GreedyAgent::new(GreedyConfig::default())).collect();
-        let (mut builds, mut loads, mut landings, mut committed) = (0, 0, 0, 0);
+        // With invasions (default), plans do the loading; without, the one-turn naval play
+        // with commitments. Both must keep `choose`, `act` and `score_actions` consistent.
+        for invasions in [true, false] {
+        let cfg = GreedyConfig { invasions, ..GreedyConfig::default() };
+        let mut agents: Vec<GreedyAgent> = (0..4).map(|_| GreedyAgent::new(cfg.clone())).collect();
+        let (mut builds, mut loads, mut landings, mut committed, mut planned) = (0, 0, 0, 0, 0);
         let mut scores = Vec::new();
         for seed in 0..4 {
             let mut s = GameState::new(map.clone(), Arc::new(RulesConfig::default()), 4, seed);
@@ -783,6 +792,7 @@ mod tests {
                     assert_eq!(scores[i].1, top, "{a:?} in {:?}", s.phase);
                 }
                 committed += g.commits.len();
+                planned += g.invasion.is_some() as u32;
                 let acted = agents[s.current as usize].act(s.observe(s.current), &legal, &ActContext::default()).action;
                 assert_eq!(acted, a, "act and choose differ in {:?}", s.phase);
                 match a {
@@ -795,8 +805,13 @@ mod tests {
                 landings += ev.iter().filter(|e| matches!(e, Event::Landed { .. })).count();
             }
         }
-        assert!(builds > 0 && loads > 0 && landings > 0, "builds {builds}, loads {loads}, landings {landings}");
-        assert!(committed > 0, "no commitments were made");
+        assert!(builds > 0 && loads > 0 && landings > 0, "invasions {invasions}: builds {builds}, loads {loads}, landings {landings}");
+        if invasions {
+            assert!(planned > 0, "no invasion plans were made");
+        } else {
+            assert!(committed > 0, "no commitments were made");
+        }
+        }
     }
 }
 

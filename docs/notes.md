@@ -565,3 +565,25 @@ Scores (score / draw score / decisive; equal where no game hits the turn limit):
 
 **Left in step 3:** the joined-army advance above; agents choosing whether armies join (now automatic); battle odds that account for retreat policies (the agents use fight-to-the-end odds); pursuit from cavalry once unit types exist (step 4).
 
+## Naval invasion plans for greedy (2026-11-26)
+
+Design, leaks found and fixed, and the full tables are in `docs/rules-naval.md` ("Invasion plans").
+
+**Added:** `ai::greedy_invasion`, a plan greedy keeps between turns (target region, staging sea), behind `greedy:invasions` (default on).
+- It sizes the force with an exact chain-landing model (transport-sized assaults, P(win) and expected beachhead), against the defender's response and a counter-attack.
+- Reinforcements go to armies at the port first, then the escort, then transports last. Armies are fortified to the port.
+- It loads only when next turn's landing meets the standard, then sails and lands in the same turn. A force that can't land retreats onto the port rather than being left at sea.
+- With `inv_exclusive` (default), plans are the only invasions.
+
+**Results** (160 games per pairing):
+- Archipelago:
+  - Islands taken in self-play: 80 vs 4 per 80 games.
+  - Against wolf: 0.814 vs 0.287 (territories 16 vs 4 a seat). Against hahn: 0.428 vs 0.192.
+  - New vs old: 0.394 placement, but 10.21 vs 9.79 territories a seat and a level draw score (ties at the turn limit go by armies, which ships cost).
+  - Armies lost at sea in self-play: 255 vs 2,500.
+  - Still 100% turn limit: conquests stop after ~25 rounds, when stacks outgrow any muster.
+- Twin-seas-naval:
+  - Head-to-head tie (0.500).
+  - Self-play turn limit 63/80 vs 73/80.
+  - Worse against wolf (0.452 vs 0.495), where quick single landings did better and plans retreat a lot.
+
