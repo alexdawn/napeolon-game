@@ -1844,11 +1844,26 @@ impl GameState {
         }
         sink.emit(|| Event::Conquered { player: p, from: b.from, to: b.to, previous_owner: b.defender });
         let over = self.take_territory(b.to, sink);
-        for &(id, t, n) in &b.attackers {
+        // Only the lead army advances (the largest surviving attacker if the lead fell).
+        // Joined armies stay where they fought from; under forage limits they follow only as
+        // far as the conquered territory can feed them (their trains included).
+        let advancing = if b.attackers[0].2 > 0 {
+            Some(0)
+        } else {
+            (1..b.attackers.len()).filter(|&i| b.attackers[i].2 > 0).max_by_key(|&i| (b.attackers[i].2, std::cmp::Reverse(i)))
+        };
+        for (i, &(id, t, n)) in b.attackers.iter().enumerate() {
             if n == 0 {
                 if self.marshals[id as usize].units == 0 {
                     self.lose_in_battle(id, dice, sink);
                 }
+                continue;
+            }
+            let follows = Some(i) == advancing || {
+                self.rules.forage.enabled
+                    && self.armies[b.to as usize] + n <= self.forage_limit(b.to) + self.train(&self.marshals[id as usize])
+            };
+            if !follows {
                 continue;
             }
             self.armies[t as usize] -= n;

@@ -75,6 +75,18 @@ impl GreedyAgent {
         let from = m.territory?;
         let attackers = s.march_attackers(marshal);
         if s.owner[to as usize] != s.current {
+            if s.battles_on() && self.cfg.retreat_odds {
+                // Battle ruleset: judge the battle greedy will actually fight, with the armies
+                // that join each side, and score it by the expected outcome under its own
+                // retreat rule (a lost battle usually ends in a retreat, not a destroyed army).
+                let (a, d) = crate::retreat_odds::battle_sides(s, marshal, to);
+                if crate::greedy::odds().p_win(a, d) < self.cfg.attack_threshold {
+                    return None;
+                }
+                let (p, loss) = crate::retreat_odds::battle_estimate(s, marshal, to, self.cfg.retreat_p);
+                let score = p * self.target_value(s, to, None) - self.cfg.loss_cost * loss;
+                return (score > 0.0).then_some(score);
+            }
             let (score, p) = self.blitz_score(s, attackers, to, None);
             return (p >= self.cfg.attack_threshold && score > 0.0).then_some(score);
         }
