@@ -314,6 +314,41 @@ Requirements: fast forward model and search (millions of state copies/playouts),
 
 ---
 
+# Future variant: WEGO (simultaneous orders) (2026-11-28)
+
+The user's idea, from an old computer Risk with a "same time" mode: every side plans its orders at the same time, then all are executed together. The aim is to remove the waiting between turns. Not planned yet; these are notes so current work stays compatible.
+
+- **Engine:** a new turn structure. There's an orders phase (each seat submits placements, attacks and moves), then a resolver.
+  - The resolver needs rules for: armies crossing the same border in opposite directions (a border clash); several attackers on one territory; moving into a territory that falls in the same phase; and the order in which battles resolve.
+  - Mid-turn choices become standing orders written in advance: how many to move in after a conquest, Napoleonic retreat thresholds, which armies join.
+  - The Napoleonic retreat policies are already this shape, and "orders to marshals" suits the theme.
+- **Agents:** the hard part.
+  - Greedy and Wolf adapt fairly easily: plan against a predicted opponent response.
+  - MCTS assumes sequential turns, and simultaneous moves are a different kind of game. Options: decoupled UCT, sampling opponents' orders from greedy, or regret matching. This is research-level, but tractable for a prototype.
+- **UI (Godot):** plan orders as arrows on the map, then watch an animated resolution. It suits Godot better than the web page did.
+- **Network play:** WEGO fits it well, since nobody waits on anyone else. Hot seat still has humans planning one after another behind the cover, but no waiting on the AIs.
+- **Keep compatible now:**
+  - sessions prompt a given seat, not only "the current player" (already needed for defender joining and mercenary bids);
+  - in-battle choices can be expressed as standing orders;
+  - the UI doesn't assume that only one player acts at a time.
+
+# Queued: Napoleonic rules for human players (2026-11-28)
+
+Human play (crates/play + viewer/play.html) still rejects forage, marshals, battles and unit types. The UI that's missing:
+- **Armies:** select and march (`march_army`), choose a skill after a victory (`level_up`), see army size, level and caps.
+- **Battle panel:** dice and losses per round, odds, Press on / Retreat, and choosing which armies join (`join_battle`).
+- **Unit types:** `raise` for cavalry and artillery; typed occupy and fortify (a count with the usual mix, plus optional per-type counters); show the mix (`8i 2c 2a`).
+- **Forage:** show limits and preview attrition.
+- **Odds:** use the typed odds in the odds tool.
+- **Server:** allow the rules and prompt for the battle and join phases.
+- **Rules help** on the page.
+
+Queued in two parts:
+1. Napoleonic play on any map, after the `difficulty` branch merges (it edits the same play files).
+2. The Europe scenario: nation choice, trade zones, reform, and later ship groups, after Europe phase 1 (and phase 4 for ship groups).
+
+**Superseded (2026-11-28):** the web play page is frozen; this UI will be built in the Godot prototype instead (`docs/godot-plan.md`, phase 2).
+
 # Europe ruleset: decisions and playtest questions (2026-11-28)
 
 The design draft is `docs/europe.md` (branch `europe`). These are the user's answers to its questions. Most are provisional until playtesting.
