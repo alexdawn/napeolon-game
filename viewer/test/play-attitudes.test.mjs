@@ -10,7 +10,7 @@ test('every personality has a note', () => {
   for (const p of PERSONALITIES) assert.ok(PERSONALITY_NOTES[p], p);
 });
 
-const RANGES = { easy: [0.3, 0.8], normal: [-0.1, 0.4], hard: [-0.3, 0.1] };
+const RANGES = { easy: [0.3, 0.8], normal: [-0.15, 0.35], hard: [-0.4, -0.05] };
 
 test('live server: difficulty sets roles and ranges', { skip: !process.env.PLAY_URL }, async () => {
   const URL_ = process.env.PLAY_URL;
@@ -34,7 +34,8 @@ test('live server: difficulty sets roles and ranges', { skip: !process.env.PLAY_
     }
     assert.equal(v.error, null);
     const header = lines[0];
-    assert.deepEqual(header.players[0].config.attitude, { role: 'human', difficulty });
+    assert.equal(header.players[0].config.attitude.role, 'human');
+    assert.equal(header.players[0].config.attitude.difficulty, difficulty);
     assert.equal(header.players[1].config.attitude.personality.name, 'vengeful');
     assert.ok(PERSONALITIES.includes(header.players[2].config.attitude.personality.name));
     const ends = lines.filter((l) => l.type === 'turn_end');

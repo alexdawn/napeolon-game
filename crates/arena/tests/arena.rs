@@ -702,7 +702,7 @@ fn attitude_games_play_log_and_replay() {
         assert!(beta[3].as_array().unwrap().iter().all(|b| b.as_f64() == Some(0.0)));
         for i in 1..3 {
             let b = beta[i][0].as_f64().unwrap();
-            assert!((-0.3..=0.1).contains(&b), "beta toward the hard human {b}");
+            assert!((-0.4..=-0.05).contains(&b), "beta toward the hard human {b}");
         }
     }
 }

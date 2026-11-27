@@ -36,7 +36,7 @@ test('attitudes and incidents by position', () => {
   // β toward the Normal human stays in its range.
   for (const t of log.turnEnds) for (const i of [1, 2, 3]) {
     const b = t.attitudes.beta[i][0];
-    assert.ok(b >= -0.1 - 1e-9 && b <= 0.4 + 1e-9, `beta ${b}`);
+    assert.ok(b >= -0.15 - 1e-9 && b <= 0.35 + 1e-9, `beta ${b}`);
   }
   const inc = latestIncidents(log, end);
   assert.ok(inc.size > 0);

@@ -108,11 +108,13 @@ pub enum Difficulty {
 }
 
 /// What a difficulty level sets for β toward a human seat.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct HumanRange {
     pub rest: f64,
     pub min: f64,
     pub max: f64,
+    /// p_fade toward the human, replacing the personality's.
+    pub p_fade: f64,
     /// Multiplies the personality's leader pressure toward the human.
     pub leader_scale: f64,
     /// Multiply κ_help and κ_harm toward the human (slow trust, fast grudges).
@@ -130,12 +132,14 @@ impl Difficulty {
         }
     }
     pub fn range(self) -> HumanRange {
-        let (rest, min, max, leader_scale) = match self {
-            Difficulty::Easy => (0.5, 0.3, 0.8, 0.25),
-            Difficulty::Normal => (0.15, -0.1, 0.4, 0.6),
-            Difficulty::Hard => (0.0, -0.3, 0.1, 1.0),
+        let (rest, min, max, p_fade, leader_scale) = match self {
+            // Calibrated with a greedy stand-in for the human against 3 heuristic AIs
+            // (docs/attitudes.md): about 60% / 25% / 10% wins.
+            Difficulty::Easy => (0.5, 0.3, 0.8, 0.9, 0.0),
+            Difficulty::Normal => (0.1, -0.15, 0.35, 0.6, 0.6),
+            Difficulty::Hard => (-0.15, -0.4, -0.05, 0.6, 1.5),
         };
-        HumanRange { rest, min, max, leader_scale, help_scale: 0.5, harm_scale: 1.5 }
+        HumanRange { rest, min, max, p_fade, leader_scale, help_scale: 0.5, harm_scale: 1.5 }
     }
 }
 
@@ -145,18 +149,27 @@ pub enum Role {
     /// An AI with attitudes, playing by them.
     Ai(Personality),
     /// A human seat (or an agent standing in for one): AIs treat it by the difficulty's range.
-    /// It has no attitudes of its own.
-    Human(Difficulty),
+    /// It has no attitudes of its own. The range is the difficulty's, unless overridden by
+    /// `h_*` spec keys (for calibration).
+    Human(Difficulty, HumanRange),
 }
 
 impl Role {
     pub fn to_json(&self) -> Value {
         match self {
             Role::Ai(p) => json!({"role": "ai", "personality": p}),
-            Role::Human(d) => json!({"role": "human", "difficulty": d}),
+            Role::Human(d, r) => {
+                if *r == d.range() {
+                    json!({"role": "human", "difficulty": d})
+                } else {
+                    json!({"role": "human", "difficulty": d, "range": r})
+                }
+            }
         }
     }
 }
+
+const HUMAN_KEYS: &[&str] = &["h_rest", "h_min", "h_max", "h_fade", "h_leader", "h_help", "h_harm"];
 
 const ATT_KEYS: &[&str] = &[
     "att_rest", "att_decay", "att_kharm", "att_khelp", "att_min", "att_max", "att_fade", "att_leader", "att_fear",
@@ -165,7 +178,8 @@ const ATT_KEYS: &[&str] = &[
 
 /// Split the attitude keys out of an agent spec's params: `personality=NAME` (a preset),
 /// `attitudes=true` (the neutral preset), `att_*=x` overrides (each implies `neutral` if no
-/// personality is named), or `human=easy|normal|hard` (the seat counts as a human). Returns the
+/// personality is named), or `human=easy|normal|hard` (the seat counts as a human; `h_rest`,
+/// `h_min`, `h_max`, `h_fade`, `h_leader`, `h_help`, `h_harm` override its range). Returns the
 /// role, if any, and the remaining params for the agent itself.
 pub fn split_spec(params: &JsonMap<String, Value>) -> Result<(Option<Role>, JsonMap<String, Value>), String> {
     let mut rest = params.clone();
@@ -183,7 +197,26 @@ pub fn split_spec(params: &JsonMap<String, Value>) -> Result<(Option<Role>, Json
             return Err("a human seat (human=...) has no attitudes of its own".into());
         }
         let d = h.as_str().and_then(Difficulty::parse).ok_or("human must be easy, normal or hard")?;
-        return Ok((Some(Role::Human(d)), rest));
+        let mut r = d.range();
+        for k in HUMAN_KEYS {
+            if let Some(v) = rest.remove(*k) {
+                let x = v.as_f64().ok_or_else(|| format!("{k} must be a number"))?;
+                match *k {
+                    "h_rest" => r.rest = x,
+                    "h_min" => r.min = x,
+                    "h_max" => r.max = x,
+                    "h_fade" => r.p_fade = x,
+                    "h_leader" => r.leader_scale = x,
+                    "h_help" => r.help_scale = x,
+                    "h_harm" => r.harm_scale = x,
+                    _ => unreachable!(),
+                }
+            }
+        }
+        if r.min > r.max || r.p_fade <= 0.0 {
+            return Err("human range: need h_min <= h_max and h_fade > 0".into());
+        }
+        return Ok((Some(Role::Human(d, r)), rest));
     }
     let on = match &enabled {
         None => personality.is_some() || !overrides.is_empty(),
@@ -290,7 +323,9 @@ impl AttitudeView {
         }
         let k = i * self.n + j;
         let b = self.beta[k];
-        let faded = if b > 0.0 { b * (1.0 - p[j] / self.p_fade[k]).max(0.0) } else { b };
+        // Only one player can win: friendship fades as j nears winning, and ends when j is the
+        // last opponent (otherwise a friendly AI and a weak human could stall forever).
+        let faded = if b > 0.0 && alive > 2 { b * (1.0 - p[j] / self.p_fade[k]).max(0.0) } else { b.min(0.0) };
         faded - self.leader[k] * lead(p[j], alive)
     }
 
@@ -424,7 +459,7 @@ impl Diplomacy {
         for i in 0..n {
             for j in 0..n {
                 if i != j {
-                    if let Some((rest, _, _, _)) = d.target_params(i, j) {
+                    if let Some((rest, ..)) = d.target_params(i, j) {
                         d.beta[i * n + j] = rest;
                     }
                 }
@@ -441,26 +476,20 @@ impl Diplomacy {
         &self.roles
     }
 
-    /// For AI i toward j: (rest, min, max, leader weight), with the human range if j is human.
-    /// `None` if i isn't an AI with attitudes.
-    fn target_params(&self, i: usize, j: usize) -> Option<(f64, f64, f64, f64)> {
+    /// For AI i toward j: (rest, min, max, leader weight, p_fade), with the human range if j
+    /// is human. `None` if i isn't an AI with attitudes.
+    fn target_params(&self, i: usize, j: usize) -> Option<(f64, f64, f64, f64, f64)> {
         let Some(Role::Ai(p)) = &self.roles[i] else { return None };
         Some(match &self.roles[j] {
-            Some(Role::Human(d)) => {
-                let r = d.range();
-                (r.rest, r.min, r.max, p.leader * r.leader_scale)
-            }
-            _ => (p.rest, p.beta_min, p.beta_max, p.leader),
+            Some(Role::Human(_, r)) => (r.rest, r.min, r.max, p.leader * r.leader_scale, r.p_fade),
+            _ => (p.rest, p.beta_min, p.beta_max, p.leader, p.p_fade),
         })
     }
 
     fn kappas(&self, i: usize, j: usize) -> (f64, f64) {
         let Some(Role::Ai(p)) = &self.roles[i] else { return (0.0, 0.0) };
         match &self.roles[j] {
-            Some(Role::Human(d)) => {
-                let r = d.range();
-                (p.kappa_harm * r.harm_scale, p.kappa_help * r.help_scale)
-            }
+            Some(Role::Human(_, r)) => (p.kappa_harm * r.harm_scale, p.kappa_help * r.help_scale),
             _ => (p.kappa_harm, p.kappa_help),
         }
     }
@@ -481,8 +510,8 @@ impl Diplomacy {
                 v.active[i] = true;
                 v.sensitivity[i] = p.sensitivity;
                 for j in 0..n {
-                    if let Some((_, _, _, leader)) = self.target_params(i, j) {
-                        v.p_fade[i * n + j] = p.p_fade;
+                    if let Some((_, _, _, leader, fade)) = self.target_params(i, j) {
+                        v.p_fade[i * n + j] = fade;
                         v.leader[i * n + j] = leader;
                     }
                 }
@@ -663,7 +692,7 @@ impl Diplomacy {
                     let pd = self.pending.swap_remove(k);
                     let q = prev as usize;
                     let (kh, _) = self.kappas(j, q);
-                    let (_, lo, hi, _) = self.target_params(j, q).unwrap();
+                    let (_, lo, hi, ..) = self.target_params(j, q).unwrap();
                     let b = &mut self.beta[j * n + q];
                     *b = (*b + kh * RETAKE_REFUND * pd.harm).clamp(lo, hi);
                     // Undo the harm still waiting for the next update first.
@@ -703,7 +732,7 @@ impl Diplomacy {
                 if j == i || !s.alive[j] {
                     continue;
                 }
-                let (rest0, lo, hi, _) = self.target_params(i, j).unwrap();
+                let (rest0, lo, hi, ..) = self.target_params(i, j).unwrap();
                 let (kh, kp) = self.kappas(i, j);
                 let rest = rest0 + pers.fear * (self.p[j] - self.p[i]).max(0.0) - pers.prey * (self.p[i] - self.p[j]).max(0.0);
                 let k = i * n + j;
@@ -767,7 +796,8 @@ mod tests {
         assert_eq!((p.name.as_str(), p.decay, p.kappa_harm), ("vengeful", 0.5, 8.0));
         assert_eq!(rest.len(), 1);
         assert!(matches!(spec("greedy:att_leader=1").unwrap().0, Some(Role::Ai(p)) if p.name == "neutral" && p.leader == 1.0));
-        assert!(matches!(spec("greedy:human=easy").unwrap().0, Some(Role::Human(Difficulty::Easy))));
+        assert!(matches!(spec("greedy:human=easy").unwrap().0, Some(Role::Human(Difficulty::Easy, r)) if r == Difficulty::Easy.range()));
+        assert!(matches!(spec("greedy:human=hard,h_rest=-0.1").unwrap().0, Some(Role::Human(Difficulty::Hard, r)) if r.rest == -0.1));
         assert!(spec("greedy").unwrap().0.is_none());
         assert!(spec("greedy:attitudes=false,personality=neutral").unwrap().0.is_none());
         assert!(spec("greedy:personality=nope").is_err());
@@ -802,16 +832,19 @@ mod tests {
             leader: vec![0.0, leader, 0.0, 0.0],
             sensitivity: vec![2.5, 0.0],
             active: vec![true, false],
-            p: vec![0.5, 0.5],
+            // A third player still in the game (only its P(win) matters here).
+            p: vec![0.4, 0.3, 0.3],
         }
     }
 
     #[test]
     fn friendship_fades_near_a_win() {
         let v = view(0.3, 0.6, 0.0);
-        assert!((v.beta_eff(0, 1, &[0.7, 0.3], 2) - 0.15).abs() < 1e-12);
-        assert_eq!(v.beta_eff(0, 1, &[0.3, 0.6], 2), 0.0);
-        assert_eq!(v.beta_eff(0, 1, &[0.1, 0.9], 2), 0.0);
+        assert!((v.beta_eff(0, 1, &[0.7, 0.3], 3) - 0.15).abs() < 1e-12);
+        assert_eq!(v.beta_eff(0, 1, &[0.3, 0.6], 3), 0.0);
+        assert_eq!(v.beta_eff(0, 1, &[0.1, 0.9], 3), 0.0);
+        // With j the last opponent, friendship is over.
+        assert_eq!(v.beta_eff(0, 1, &[0.7, 0.3], 2), 0.0);
         // Hostility doesn't fade.
         let v = view(-0.3, 0.6, 0.0);
         assert_eq!(v.beta_eff(0, 1, &[0.1, 0.9], 2), -0.3);

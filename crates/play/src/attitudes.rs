@@ -55,7 +55,7 @@ impl AttitudeOptions {
     /// A human seat under a difficulty: AIs treat it by the difficulty's attitude range.
     pub fn wrap_human(&self, agent: Box<dyn Agent>) -> Result<Box<dyn Agent>, String> {
         Ok(match self.difficulty()? {
-            Some(d) => Box::new(AttitudeAgent { inner: agent, role: Role::Human(d) }),
+            Some(d) => Box::new(AttitudeAgent { inner: agent, role: Role::Human(d, d.range()) }),
             None => agent,
         })
     }
