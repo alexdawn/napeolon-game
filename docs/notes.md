@@ -616,3 +616,51 @@ With joining by choice the result depends on the card rule: retreat-aware odds w
 ## Compressed run logs (2026-11-26)
 
 Run logs older than an hour were gzipped in place (`pigz`), which took the runs folders from about 35 GB to 6 GB. Everything that reads logs accepts `.jsonl.gz`: the viewer (by gzip magic bytes, via `DecompressionStream`), `arena features` (directories are searched for `*.jsonl` and `*.jsonl.gz`), tournament `--resume` (a log gzipped after it finished still counts), and the Python stats tools (`tools/logio.py`). To compress new runs: `find runs/x -name '*.jsonl' -print0 | xargs -0 pigz`.
+
+### Step 4: unit types (2026-11-27)
+
+Unit types as in `docs/rules-napoleonic.md` ("Unit types: implemented (step 4)"): infantry, cavalry and artillery; Shogun-style phased combat (opening salvo by both sides' artillery, then a ranged and a melee phase each round); pursuit from cavalry only; `raise` for cavalry and artillery (which fill the armies' rows first); typed occupy and fortify. Greedy raises a 6-point bundle of guns or horse for an army near an enemy when its simulated attack odds beat 6 infantry by 0.02; hahn, wolf and aggressive place infantry only. Same mixed field, maps and seeds as step 3 (greedy, aggressive, hahn, wolf; twin-seas, gen-1-42, europe-napoleonic; 30 deals, seed 17; forage, marshals and battles on; 360 games per row). Scripts: `runs/units.sh`; unit columns from `tools/unit_stats.py`, battle columns from `tools/marshal_stats.py`.
+
+**Scores** (score = draw = decisive unless noted; ±0.02):
+
+| run | turns | turn limit | greedy | aggressive | wolf | hahn |
+|---|---|---|---|---|---|---|
+| escalating, no unit types (step 3) | 94 | 0% | .543 | .438 | .628 | .392 |
+| escalating, cavalry 2 | 89 | 0% | **.681** | .539 | .454 | .327 |
+| escalating, cavalry 3 | 91 | 1% | **.681** | .529 | .450 | .341 |
+| fixed, no unit types (step 3) | 93 | 0% | .569 | .435 | .629 | .367 |
+| fixed, cavalry 2 | 98 | 0% | **.607** | .551 | .488 | .354 |
+| fixed, cavalry 3 | 99 | 0% | **.618** | .540 | .488 | .355 |
+
+**What greedy buys and fields** (per game; the others buy no cavalry or artillery):
+
+| run | points: infantry / cavalry / artillery | cavalry share of points | artillery share of points | cavalry / artillery raised | cavalry share of army units | artillery share of army units | pursuit hits by greedy |
+|---|---|---|---|---|---|---|---|
+| escalating, cavalry 2 | 459 / 6.3 / 39.7 | 1.2% | 7.9% | 3.1 / 19.8 | 4.9% | 24.4% | 1.74 |
+| escalating, cavalry 3 | 496 / 5.1 / 39.6 | 0.9% | 7.3% | 1.7 / 19.8 | 3.2% | 24.1% | 1.04 |
+| fixed, cavalry 2 | 235 / 2.6 / 27.7 | 1.0% | 10.5% | 1.3 / 13.9 | 5.0% | 34.0% | 0.31 |
+| fixed, cavalry 3 | 234 / 2.0 / 28.6 | 0.8% | 10.8% | 0.7 / 14.3 | 2.1% | 35.8% | 0.11 |
+
+**Battles** (per game):
+
+| run | army-army (attacker wins) | skirmishes (attacker wins) | joins att / def | retreats att / def | combat losses | retreating share (pursuit) |
+|---|---|---|---|---|---|---|
+| escalating, step 3 | 40.1 (64%) | 218 (79%) | 15.7 / 39.8 | 10.1 / 10.8 | 1,273 | 4.6% (1.2%) |
+| escalating, cavalry 2 | 35.1 (53%) | 204 (73%) | 14.5 / 29.6 | 15.0 / 6.2 | 1,127 | 5.2% (0.2%) |
+| escalating, cavalry 3 | 35.1 (53%) | 204 (73%) | 14.3 / 29.7 | 14.9 / 6.2 | 1,130 | 5.1% (0.1%) |
+| fixed, step 3 | 19.3 (65%) | 202 (79%) | 6.6 / 13.1 | 2.5 / 1.5 | 728 | 1.0% (0.3%) |
+| fixed, cavalry 2 | 24.7 (58%) | 195 (73%) | 10.0 / 16.2 | 8.9 / 2.8 | 741 | 2.1% (0.0%) |
+| fixed, cavalry 3 | 24.8 (58%) | 196 (73%) | 9.9 / 16.3 | 8.9 / 2.9 | 742 | 2.1% (0.0%) |
+
+**Greedy against infantry-only greedy** (`greedy:raise=false`, which still uses the typed odds; 180 games per row, two of each in every game):
+
+| cards | cavalry 2 | cavalry 3 |
+|---|---|---|
+| escalating | **.575** / .425 | **.582** / .418 |
+| fixed | **.565** / .435 | **.565** / .435 |
+
+- **Greedy buys artillery, almost no cavalry.** About 8-11% of its points go on guns (a quarter to a third of its army units), about 1% on horse. Artillery wins the comparison because it fires in the salvo and every ranged phase, before melee, and supports an infantry; cavalry's attack of 3 doesn't match that at the same price, and pursuit is not in greedy's estimate. Cavalry is mostly bought once an army's gun row is full. At cost 3 greedy raises about half as much cavalry (3.1 to 1.7 a game, escalating) and its pursuit hits fall from 1.7 to 1.0 a game; nothing else moves.
+- **Pursuit is now a small effect:** 0.1-0.2% of combat losses come from pursuit dice (1.2% with the step-3 stand-in), since only greedy has cavalry. Retreats still cost the free round.
+- **Types help greedy a lot:** +0.14 (escalating) and +0.04/+0.05 (fixed) in the mixed field, and +0.15/+0.13 head to head against infantry-only greedy. Part of the mixed-field gain also comes from the typed odds (all opponents keep count-based odds and Risk-table rules, which misjudge typed battles). Wolf drops most (.628 to .454 with escalating cards).
+- **Attackers win fewer army battles** (64% to 53%, escalating) and retreat more (10 to 15 a game): defence 2 for every type against attack 1 for unsupported infantry makes defending stronger than in Risk dice, and the defender now retreats less (6 vs 11).
+- **Cavalry cost 2 vs 3 makes no difference to scores** (all within 0.01), because cavalry barely matters to how the agents play.

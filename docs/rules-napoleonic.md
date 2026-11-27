@@ -227,9 +227,26 @@ It's a real decision for the AI, with long-term consequences: which theatre the 
 - **Experience:** a won army battle gives the attacking lead marshal a level; a battle the attacker loses or retreats from gives the defending marshal one.
 - **Logs:** actions `continue_battle`, `retreat_battle`; events `army_losses` (a joined army's losses at its own territory), `pursuit` (losses of a retreating side, with how many came from pursuit dice), `retreat`; each round's `battle` event carries the losses on the attacker's origin and the target. See `docs/log-format.md`.
 
-## Unit types: design for step 4 (for review, 2026-11-26)
+## Unit types: implemented (step 4, 2026-11-27)
 
-A pinned-down, Axis & Allies-simple version of "Unit types" and "The army sheet" above, fitted to the engine as it stands (territory totals with army overlays). Behind a `RulesConfig.units` flag, needing marshals and battles. Not implemented yet.
+`RulesConfig.units` (off by default, needs marshals and battles; omitted from serialised configs when default): `enabled`, `cavalry_cost` (2), `artillery_cost` (2), `cavalry_row` (6), `artillery_row` (6). It implements the design below, with the user's decisions (2026-11-27) and these choices:
+
+- **State:** territory totals stay the truth (`armies[t]`); `GameState.cavalry[t]` / `artillery[t]` and each marshal's `cavalry` / `artillery` say how many of those units are of each type (the rest are infantry). A garrison's composition is the territory's minus its armies'.
+- **Raising:** `raise { territory, unit, count }` costs `count * cost` points; `place` stays infantry. Infantry fills the garrison first, then armies (as before); **cavalry and artillery fill the armies' rows first**, then the garrison (they are bought for the armies; with garrison-first, a raise next to a garrison with room would never reach the army). Rows: at most 6 cavalry and 6 artillery per army, 18 units in all; overflow spills like any placement.
+- **Typed moves (decided):** `occupy_units { units }` and `fortify_units { from, to, units }` take any mix `[infantry, cavalry, artillery]` within the usual limits (free garrison units, one unit left behind, garrison cap). Plain `occupy` / `fortify` with a count move the default mix (infantry first, guns kept back). The unit left behind (garrison attacks, army marches) is the cheapest: an infantry if there is one, then an artillery. `legal_actions` lists the default plus a few candidate mixes (`units::candidate_mixes`: infantry first, cavalry forward, guns first) of the maximum count, so search stays small; `apply` accepts any legal mix, so a UI can offer per-type counters.
+- **Combat (one model for battles, blitzes and skirmishes):** Shogun-style phases with A&A dice (`crates/engine/src/units.rs`). An opening salvo by both sides' artillery (army battles and blitzes); each round a ranged phase (artillery, both sides at once) then a melee phase (infantry and cavalry), casualties removed after each phase (infantry, then artillery, then cavalry; across a side, from the largest holder of each type; joined defending armies before the target). Attack: infantry 1 (2 when supported, one per artillery), cavalry 3, artillery 2; defence 2 for all. An army battle round is now one ranged plus one melee phase (the first also has the salvo); `attack` is one round with every free garrison unit, `blitz` the salvo plus rounds to the end. If both sides would be wiped out in the same phase the defender keeps its last unit (no territory is left empty).
+- **Retreat:** the retreating side takes a free round (every unit of the winning side fires once at its value) and then **pursuit from cavalry only** (each of the winner's cavalry rolls once more at 3). The step-3 stand-in (`free_hit`, `pursuit_share`, `pursuit_hit`) is unused with unit types.
+- **Odds:** the engine's standing rules (defender joining and retreat) and agents use `units::estimate`: 256 simulated battles per pair of compositions, on a seed derived from the forces (deterministic, never drawing from the game's dice), cached per thread.
+- **Attrition** takes infantry first, across the garrison and the armies there (then artillery, then cavalry).
+- **Naval cargo is untyped:** loading takes plain counts (types are dropped cheapest first if a garrison runs out of infantry) and lands infantry. The Napoleonic rules are not meant for naval maps yet.
+- **Agents:** greedy (`crates/ai/src/greedy_units.rs`) raises for armies near an enemy: it compares what 6 points buy (6 infantry, or as many cavalry or artillery as they pay for, within the army's room, rows and forage) by the simulated chance of the army winning an attack against an all-infantry defender sized so the infantry option wins about half the time, and raises the typed bundle if it beats infantry by 0.02 (`greedy:raise=false` plays infantry only). Its army attack, march, join and retreat decisions use the typed estimate. Hahn, wolf, aggressive and MCTS place infantry only and keep their count-based rules (MCTS ignores raises and typed moves).
+- **Logs** (`docs/log-format.md`): `placed.unit`, `battle.by_unit`, `moved.units`, `army_moved.units`, `by_unit` on `army_losses`, `pursuit`, `attrition`; the marshals snapshot carries `cavalry` / `artillery`, `setup` the per-territory arrays, `turn_end` each player's `units`. Old logs read as before. `arena features` replays the types (checked against `turn_end.units`) and adds `cavalry_share`, `artillery_share`, `gun_support`; the viewer's army badge shows `⚔12: 8i 2c 2a`.
+
+Results are in `docs/notes.md` ("Step 4: unit types").
+
+### The design as reviewed (2026-11-26)
+
+A pinned-down, Axis & Allies-simple version of "Unit types" and "The army sheet" above, fitted to the engine as it stands (territory totals with army overlays). Where the implementation differs (phased combat, typed moves, bombardment by both sides, raised units filling army rows first), the list above wins.
 
 **Three types, no elites in the first version.**
 
@@ -262,11 +279,7 @@ Each unit rolls one d6 per round and hits on its value or less (attack for the a
 - The viewer's army badge shows the composition (`⚔12: 8i 2c 2a`).
 - New features: cavalry share and artillery share of a player's units, and the armies' mean gun support.
 
-**Open questions for review.**
-- Elites now or after the basic types are measured?
-- Fixed-order moves for garrisons (infantry first) or a typed fortify action?
-- Bombardment by both sides (as here) or by the attacker only (as in A&A)?
-- Are 1 / 2 / 2 points the right costs, or should cavalry cost more than artillery?
+**Review answers (user, 2026-11-27).** Elites later; typed moves in any mix (agents use a few candidate mixes); artillery fires for both sides; Shogun-style phases (salvo, then ranged and melee phases each round); only cavalry pursues; cavalry cost a parameter, measured at 2 and 3.
 
 ## Mercenaries
 
