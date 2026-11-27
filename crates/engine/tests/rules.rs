@@ -173,6 +173,28 @@ fn reinforcement_rules() {
     assert_eq!(s.reinforcement(0), 4 + 2 + 3 + 3);
     // The minimum of 3 applies.
     assert_eq!(s.reinforcement(1), 3.max(s.territory_count[1] / 3));
+
+    // Upkeep: one army less per `upkeep` armies held, down to 1.
+    let mut rules = RulesConfig { upkeep: 10, ..Default::default() };
+    s.rules = Arc::new(rules.clone());
+    for t in 0..25 {
+        s.armies[t] = if s.owner[t] == 0 { 5 } else { 1 };
+    }
+    assert_eq!(s.army_total(0), 60);
+    assert_eq!(s.reinforcement(0), 12 - 6);
+    rules.upkeep = 4;
+    s.rules = Arc::new(rules);
+    assert_eq!(s.reinforcement(0), 1);
+    assert!(!serde_json::to_string(&RulesConfig::default()).unwrap().contains("upkeep"));
+}
+
+#[test]
+fn upkeep_games_keep_invariants() {
+    let map = twin_seas();
+    for seed in 0..20 {
+        let rules = RulesConfig { upkeep: 5 + seed as u32, max_rounds: 60, ..Default::default() };
+        random_game(map.clone(), rules, 3 + (seed % 3) as u8, seed);
+    }
 }
 
 #[test]

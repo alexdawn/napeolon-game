@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Asymmetric naval maps: sea power matters, but land still decides.
+
+Usage: python3 tools/mapbuild/naval_maps.py [--out maps]
+
+Writes four maps (deterministic; no dependencies beyond the standard library):
+- mainland-islands: a large mainland and four smaller islands offshore.
+- world-naval: two unequal continents (an "Americas" of two lobes joined by an isthmus, and a
+  larger "Eurasia-Africa"), an ocean between them, and two offshore islands.
+- inland-sea: a ring of land around an inner sea with an island in it; the land route goes
+  around, and the sea is the shortcut.
+- europe-naval: `europe-napoleonic` with sea zones, and the long sea lanes removed (Britain is
+  no longer joined to the continent by land, so invading it takes ships). The shapes file is
+  copied, so the viewer draws the real borders.
+
+Generated maps are built on a 10 px grid: each landmass is a union of ellipses and boxes; its
+territories are a restricted Voronoi partition of points scattered on it (cells that touch
+are adjacent); regions grow from far-apart seeds; sea zones are a flood-fill partition of the
+water from scattered seeds; a territory coasts every sea zone its cells touch. Region bonuses
+follow `arena mapgen`, (size + 2 * exposed territories) / 3.5, where exposed means a land border
+with another region or a coast, scaled by 0.75 (most territories here are coastal).
+"""
+import argparse
+import json
+import math
+import os
+import random
+import shutil
+
+STEP = 10
+
+# ---------------------------------------------------------------------------------------------
+# Names (same flavour as the Rust generator).
+ONSETS = ["b", "br", "c", "d", "dr", "f", "g", "gr", "h", "k", "l", "m", "n", "p", "r", "s", "st", "t", "th", "v", "w", "z"]
+VOWELS = ["a", "e", "i", "o", "u", "ae", "ia", "ou"]
+CODAS = ["", "", "n", "r", "s", "l", "th", "nd", "rk", "m"]
+SUFFIXES = ["", "", "", "ford", "mere", "holm", "vale", "wick", "moor", "gate"]
+
+
+def syllable(rng):
+    return rng.choice(ONSETS) + rng.choice(VOWELS) + rng.choice(CODAS)
+
+
+def place_name(rng, used):
+    while True:
+        n = (syllable(rng) + (syllable(rng) if rng.random() < 0.5 else "") + rng.choice(SUFFIXES)).capitalize()
+        if n not in used:
+            used.add(n)
+            return n
+
+
+def region_name(rng, used):
+    while True:
+        n = (syllable(rng) + syllable(rng)).capitalize() + rng.choice(["ia", "land", "mark", "a"])
+        if n not in used:
+            used.add(n)
+            return n
+
+
+# ---------------------------------------------------------------------------------------------
+# Shapes.
+def ellipse(cx, cy, rx, ry):
+    return lambda x, y: ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1.0
+
+
+def box(x0, y0, x1, y1):
+    return lambda x, y: x0 <= x <= x1 and y0 <= y <= y1
+
+
+def build(spec, seed):
+    """spec: id, name, width, height, landmasses [{name, shapes, minus, territories,
+    regions, region_names?}], sea_spacing. Returns a map dict."""
+    rng = random.Random(seed)
+    W, H = spec["width"], spec["height"]
+    gw, gh = int(W // STEP), int(H // STEP)
+    cells = [(i, j) for j in range(gh) for i in range(gw)]
+    centre = lambda c: (c[0] * STEP + STEP / 2, c[1] * STEP + STEP / 2)
+    land = {}
+    for li, lm in enumerate(spec["landmasses"]):
+        for c in cells:
+            x, y = centre(c)
+            if c not in land and any(f(x, y) for f in lm["shapes"]) and not any(f(x, y) for f in lm.get("minus", [])):
+                land[c] = li
+    used = set()
+
+    # Territory points per landmass: dart throwing, spacing relaxed until all fit.
+    pts, pt_land = [], []
+    for li, lm in enumerate(spec["landmasses"]):
+        mine = [c for c in cells if land.get(c) == li]
+        n = lm["territories"]
+        d = math.sqrt(len(mine) * STEP * STEP / n) * 0.8
+        while True:
+            got, tries = [], 0
+            while len(got) < n and tries < 20000:
+                c = rng.choice(mine)
+                p = centre(c)
+                if all((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 >= d * d for q in got):
+                    got.append(p)
+                tries += 1
+            if len(got) == n:
+                break
+            d *= 0.92
+        pts += got
+        pt_land += [li] * n
+    nt = len(pts)
+
+    # Restricted Voronoi: each land cell to the nearest point of its landmass.
+    owner = {}
+    for c, li in land.items():
+        x, y = centre(c)
+        owner[c] = min((t for t in range(nt) if pt_land[t] == li), key=lambda t: (pts[t][0] - x) ** 2 + (pts[t][1] - y) ** 2)
+    adj = set()
+    for (i, j), t in owner.items():
+        for di, dj in ((1, 0), (0, 1)):
+            u = owner.get((i + di, j + dj))
+            if u is not None and u != t:
+                if pt_land[u] != pt_land[t]:
+                    raise SystemExit(f"{spec['id']}: landmasses {pt_land[t]} and {pt_land[u]} touch; move them apart")
+                adj.add((min(t, u), max(t, u)))
+    # Move each point to its cell's centroid (for drawing), keeping it on land.
+    for t in range(nt):
+        cs = [c for c, o in owner.items() if o == t]
+        if not cs:
+            raise SystemExit(f"{spec['id']}: territory {t} has no cells; change the seed")
+        mx = sum(centre(c)[0] for c in cs) / len(cs)
+        my = sum(centre(c)[1] for c in cs) / len(cs)
+        best = min(cs, key=lambda c: (centre(c)[0] - mx) ** 2 + (centre(c)[1] - my) ** 2)
+        pts[t] = (round(centre(best)[0]), round(centre(best)[1]))
+
+    nbrs = [[] for _ in range(nt)]
+    for a, b in adj:
+        nbrs[a].append(b)
+        nbrs[b].append(a)
+
+    # Regions per landmass: far-apart seeds (graph distance), smallest region grows first.
+    region = [-1] * nt
+    regions = []
+    for li, lm in enumerate(spec["landmasses"]):
+        mine = [t for t in range(nt) if pt_land[t] == li]
+        k = lm["regions"]
+        seeds = [rng.choice(mine)]
+        while len(seeds) < k:
+            dist = bfs_dist(nbrs, seeds)
+            seeds.append(max(mine, key=lambda t: (dist[t], rng.random())))
+        base = len(regions)
+        for r, sd in enumerate(seeds):
+            region[sd] = base + r
+            regions.append({"members": [sd]})
+        left = len(mine) - k
+        while left:
+            order = sorted(range(base, base + k), key=lambda r: (len(regions[r]["members"]), rng.random()))
+            for r in order:
+                cand = sorted({m for t in regions[r]["members"] for m in nbrs[t] if region[m] == -1})
+                if cand:
+                    m = rng.choice(cand)
+                    region[m] = r
+                    regions[r]["members"].append(m)
+                    left -= 1
+                    break
+            else:
+                raise SystemExit("region growth stuck (landmass not connected?)")
+        names = lm.get("region_names")
+        for r in range(k):
+            regions[base + r]["name"] = names[r] if names else region_name(rng, used)
+
+    # Sea zones: seeds scattered on water, flood fill from all seeds at once.
+    water = [c for c in cells if c not in land]
+    sp = spec["sea_spacing"]
+    seeds = []
+    for _ in range(20000):
+        c = rng.choice(water)
+        p = centre(c)
+        if all((p[0] - centre(q)[0]) ** 2 + (p[1] - centre(q)[1]) ** 2 >= sp * sp for q in seeds):
+            seeds.append(c)
+    zone = {c: z for z, c in enumerate(seeds)}
+    frontier = list(seeds)
+    while frontier:
+        nxt = []
+        rng.shuffle(frontier)
+        for (i, j) in frontier:
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                c = (i + di, j + dj)
+                if 0 <= c[0] < gw and 0 <= c[1] < gh and c not in land and c not in zone:
+                    zone[c] = zone[(i, j)]
+                    nxt.append(c)
+        frontier = nxt
+    coasts, sea_adj = set(), set()
+    for (i, j), z in zone.items():
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                c = (i + di, j + dj)
+                if c in owner:
+                    coasts.add((owner[c], z))
+                elif c in zone and zone[c] != z and (di == 0 or dj == 0):
+                    a, b = sorted((z, zone[c]))
+                    sea_adj.add((a, b))
+    # Drop zones no territory coasts (open ocean far from land) unless they join others.
+    coasted = {z for _, z in coasts}
+    keep = [z for z in range(len(seeds)) if z in coasted]
+    # Reconnect through dropped zones: a dropped zone joins all its kept neighbours pairwise.
+    adjz = {z: set() for z in range(len(seeds))}
+    for a, b in sea_adj:
+        adjz[a].add(b)
+        adjz[b].add(a)
+    for z in range(len(seeds)):
+        if z not in coasted:
+            ks = sorted(adjz[z])
+            for a in ks:
+                for b in ks:
+                    if a < b:
+                        sea_adj.add((a, b))
+                        adjz[a].add(b)
+                        adjz[b].add(a)
+    remap = {z: k for k, z in enumerate(keep)}
+    sea_names = spec.get("sea_names", {})
+    seas = []
+    for z in keep:
+        cs = [c for c, zz in zone.items() if zz == z]
+        mx = sum(centre(c)[0] for c in cs) / len(cs)
+        my = sum(centre(c)[1] for c in cs) / len(cs)
+        best = min(cs, key=lambda c: (centre(c)[0] - mx) ** 2 + (centre(c)[1] - my) ** 2)
+        seas.append({"id": remap[z], "name": place_name(rng, used) + " " + rng.choice(["Sea", "Sound", "Deep", "Bight", "Gulf"]), "x": round(centre(best)[0]), "y": round(centre(best)[1])})
+    coasts = sorted((t, remap[z]) for t, z in coasts if z in remap)
+    sea_adj = sorted({(remap[a], remap[b]) for a, b in sea_adj if a in remap and b in remap and a != b})
+
+    # Bonuses.
+    coastal = {t for t, _ in coasts}
+    out_regions = []
+    for r, reg in enumerate(regions):
+        m = reg["members"]
+        exposed = sum(1 for t in m if t in coastal or any(region[u] != r for u in nbrs[t]))
+        bonus = max(1, round((len(m) + 2 * exposed) / 3.5 * spec.get("bonus_scale", 1.0)))
+        out_regions.append({"id": r, "name": reg["name"], "bonus": bonus})
+    terr = [{"id": t, "name": place_name(rng, used), "region": region[t], "x": pts[t][0], "y": pts[t][1]} for t in range(nt)]
+    return {
+        "id": spec["id"],
+        "name": spec["name"],
+        "width": W,
+        "height": H,
+        "regions": out_regions,
+        "territories": terr,
+        "adjacency": sorted([a, b] for a, b in adj),
+        "seas": seas,
+        "coasts": [list(c) for c in coasts],
+        "sea_adjacency": [list(e) for e in sea_adj],
+    }
+
+
+def bfs_dist(nbrs, srcs):
+    d = [10**9] * len(nbrs)
+    q = list(srcs)
+    for s in srcs:
+        d[s] = 0
+    for t in q:
+        for u in nbrs[t]:
+            if d[u] > d[t] + 1:
+                d[u] = d[t] + 1
+                q.append(u)
+    return d
+
+
+SPECS = [
+    (
+        {
+            "id": "mainland-islands",
+            "name": "Mainland and islands",
+            "width": 1000,
+            "height": 700,
+            "bonus_scale": 0.75,
+            "sea_spacing": 170,
+            "landmasses": [
+                {"shapes": [ellipse(420, 360, 330, 250), ellipse(250, 230, 150, 120), ellipse(560, 520, 180, 110)], "territories": 30, "regions": 5},
+                {"shapes": [ellipse(870, 150, 75, 90)], "territories": 4, "regions": 1},
+                {"shapes": [ellipse(880, 500, 70, 75)], "territories": 3, "regions": 1},
+                {"shapes": [ellipse(105, 640, 75, 45)], "territories": 3, "regions": 1},
+                {"shapes": [ellipse(560, 60, 90, 38)], "territories": 2, "regions": 1},
+            ],
+        },
+        11,
+    ),
+    (
+        {
+            "id": "world-naval",
+            "name": "Two worlds",
+            "width": 1000,
+            "height": 700,
+            "bonus_scale": 0.75,
+            "sea_spacing": 150,
+            "landmasses": [
+                # Americas: a northern and a southern lobe joined by an isthmus.
+                {"shapes": [ellipse(170, 190, 130, 140), ellipse(230, 520, 85, 140), box(185, 300, 215, 400)], "territories": 14, "regions": 3},
+                # Eurasia-Africa: one larger continent.
+                {"shapes": [ellipse(700, 200, 260, 150), ellipse(620, 500, 110, 160), box(560, 300, 700, 380)], "territories": 26, "regions": 5},
+                # Offshore islands: one off the big continent, one off the Americas.
+                {"shapes": [ellipse(375, 110, 38, 50)], "territories": 2, "regions": 1},
+                {"shapes": [ellipse(390, 420, 55, 32)], "territories": 2, "regions": 1},
+            ],
+        },
+        5,
+    ),
+    (
+        {
+            "id": "inland-sea",
+            "name": "Inland sea",
+            "width": 1000,
+            "height": 700,
+            "bonus_scale": 0.75,
+            "sea_spacing": 190,
+            "landmasses": [
+                {"shapes": [box(0, 0, 1000, 700)], "minus": [ellipse(500, 350, 300, 190)], "territories": 34, "regions": 6},
+                {"shapes": [ellipse(560, 380, 70, 40)], "territories": 2, "regions": 1},
+            ],
+        },
+        3,
+    ),
+]
+
+# Europe: sea zones placed by hand on `europe-napoleonic` (coordinates in its 1000 x 1095 frame).
+EUROPE_SEAS = [
+    ("North Atlantic", 95, 420, ["Ireland", "Scotland"]),
+    ("Irish Sea", 195, 505, ["Ireland", "Wales", "Northern England", "Scotland"]),
+    ("English Channel", 230, 615, ["Southern England", "Brittany and Normandy", "Île-de-France and Picardy", "Brabant and Flanders"]),
+    ("North Sea", 345, 455, ["Scotland", "Northern England", "Southern England", "Holland", "Brabant and Flanders", "Westphalia and Hanover", "Denmark", "Norway"]),
+    ("Bay of Biscay", 160, 735, ["Brittany and Normandy", "Aquitaine", "León and Galicia"]),
+    ("Iberian Atlantic", 30, 905, ["Portugal", "León and Galicia", "Andalusia", "Morocco"]),
+    ("Western Mediterranean", 275, 930, ["Andalusia", "Morocco", "Aragon and Catalonia", "Languedoc", "Provence and Corsica", "Sardinia"]),
+    ("Tyrrhenian Sea", 480, 885, ["Sardinia", "Provence and Corsica", "Piedmont", "Tuscany", "Papal States", "Naples", "Sicily"]),
+    ("Adriatic Sea", 545, 800, ["Lombardy-Venetia", "Papal States", "Naples", "Illyria", "Albania and Epirus"]),
+    ("Ionian Sea", 620, 960, ["Sicily", "Naples", "Albania and Epirus", "Greece"]),
+    ("Aegean Sea", 765, 900, ["Greece", "Macedonia", "Rumelia", "Anatolia"]),
+    ("Black Sea", 830, 735, ["Rumelia", "Moldavia", "Crimea and the Steppe", "Anatolia"]),
+    ("Baltic Sea", 565, 405, ["Denmark", "Sweden", "Brandenburg", "Pomerania and Posen", "East Prussia", "Lithuania", "Livonia", "Finland", "Ingria"]),
+]
+EUROPE_SEA_ADJ = [
+    ("North Atlantic", "Irish Sea"), ("North Atlantic", "North Sea"), ("North Atlantic", "English Channel"),
+    ("North Atlantic", "Bay of Biscay"), ("North Atlantic", "Iberian Atlantic"), ("Irish Sea", "English Channel"),
+    ("English Channel", "North Sea"), ("English Channel", "Bay of Biscay"), ("Bay of Biscay", "Iberian Atlantic"),
+    ("Iberian Atlantic", "Western Mediterranean"), ("Western Mediterranean", "Tyrrhenian Sea"),
+    ("Western Mediterranean", "Ionian Sea"), ("Tyrrhenian Sea", "Ionian Sea"), ("Adriatic Sea", "Ionian Sea"),
+    ("Ionian Sea", "Aegean Sea"), ("Aegean Sea", "Black Sea"), ("North Sea", "Baltic Sea"),
+]
+# Land links over long water that ships now take over (short straits stay).
+EUROPE_DROP = [
+    ("Southern England", "Île-de-France and Picardy"), ("Southern England", "Brittany and Normandy"),
+    ("Southern England", "Holland"), ("Ireland", "Wales"), ("Finland", "Livonia"), ("Brandenburg", "Sweden"),
+    ("Naples", "Albania and Epirus"), ("Denmark", "Norway"), ("Illyria", "Papal States"), ("Piedmont", "Sardinia"),
+]
+
+
+def europe(src_dir, out_dir):
+    m = json.load(open(os.path.join(src_dir, "europe-napoleonic.json")))
+    ids = {t["name"]: t["id"] for t in m["territories"]}
+    drop = {tuple(sorted((ids[a], ids[b]))) for a, b in EUROPE_DROP}
+    before = len(m["adjacency"])
+    m["adjacency"] = [e for e in m["adjacency"] if tuple(sorted(e)) not in drop]
+    assert before - len(m["adjacency"]) == len(drop), "a dropped lane was not in the map"
+    sid = {name: i for i, (name, *_rest) in enumerate(EUROPE_SEAS)}
+    m["seas"] = [{"id": i, "name": n, "x": x, "y": y} for i, (n, x, y, _) in enumerate(EUROPE_SEAS)]
+    m["coasts"] = sorted([ids[t], i] for i, (_, _, _, ts) in enumerate(EUROPE_SEAS) for t in ts)
+    m["sea_adjacency"] = sorted(sorted([sid[a], sid[b]]) for a, b in EUROPE_SEA_ADJ)
+    m["id"] = "europe-naval"
+    m["name"] = "Europe (naval)"
+    write(m, out_dir)
+    shapes = json.load(open(os.path.join(src_dir, "europe-napoleonic.shapes.json")))
+    shapes["id"] = "europe-naval"
+    with open(os.path.join(out_dir, "europe-naval.shapes.json"), "w") as f:
+        json.dump(shapes, f, separators=(",", ":"))
+
+
+def write(m, out_dir):
+    path = os.path.join(out_dir, m["id"] + ".json")
+    with open(path, "w") as f:
+        json.dump(m, f, indent=1, ensure_ascii=False)
+        f.write("\n")
+    print(f"{path}: {len(m['territories'])} territories, {len(m['regions'])} regions, {len(m['seas'])} seas, "
+          f"{len(m['adjacency'])} land edges, {len(m['coasts'])} coasts")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default="maps")
+    a = ap.parse_args()
+    for spec, seed in SPECS:
+        write(build(spec, seed), a.out)
+    europe("maps", a.out)
+
+
+if __name__ == "__main__":
+    main()

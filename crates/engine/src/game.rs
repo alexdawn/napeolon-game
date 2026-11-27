@@ -265,7 +265,17 @@ impl GameState {
             .filter(|&r| self.owns_region(p, r))
             .map(|r| self.map.region_bonus(r))
             .sum();
-        base + bonus
+        let income = base + bonus;
+        match self.rules.upkeep {
+            0 => income,
+            d => income.saturating_sub(self.army_total(p) / d).max(1),
+        }
+    }
+
+    /// Armies `p` has on its territories and aboard its transports.
+    pub fn army_total(&self, p: PlayerId) -> u32 {
+        let land: u32 = (0..self.owner.len()).filter(|&t| self.owner[t] == p).map(|t| self.armies[t]).sum();
+        land + self.ships.iter().filter(|s| s.owner == p).map(|s| s.cargo).sum::<u32>()
     }
 
     pub fn ship(&self, id: ShipId) -> Option<&Ship> {

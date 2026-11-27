@@ -117,6 +117,10 @@ pub struct GreedyConfig {
     /// the one-turn transport play runs while no plan is in force.
     #[serde(skip_serializing_if = "is_true")]
     pub inv_exclusive: bool,
+    /// Beachhead hold against all adjacent enemy stacks plus the amphibious threat, not just
+    /// the biggest stack (`greedy_invasion::inv_hold`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub inv_hold_all: bool,
     /// After a landing, keep the plan going with reinforcement waves (income placed on the
     /// island, spare port armies ferried over) until the island's weakest territory of ours
     /// reaches `inv_safety`.
@@ -212,6 +216,7 @@ impl Default for GreedyConfig {
             inv_max_turns: INV_MAX_TURNS,
             inv_exclusive: true,
             inv_waves: false,
+            inv_hold_all: false,
             inv_safety: 1.0,
         }
     }

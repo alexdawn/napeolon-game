@@ -182,8 +182,10 @@ impl GreedyAgent {
             && !s.rules.forage.enabled
     }
 
-    /// Armies the beachhead on `t` must keep to survive the counter-attack: the biggest enemy
-    /// stack next to it plus its owner's next reinforcements, which come before ours.
+    /// Armies the beachhead on `t` must keep to survive the counter-attack: `inv_hold` times the
+    /// biggest enemy stack next to it plus its owner's next reinforcements, which come before
+    /// ours. With `inv_hold_all`: `inv_hold` times all adjacent enemy stacks plus the largest
+    /// next reinforcement among their owners, plus the amphibious threat.
     fn inv_hold(&self, s: &GameState, t: TerritoryId) -> f64 {
         let me = s.current;
         let biggest = s
@@ -194,7 +196,28 @@ impl GreedyAgent {
             .map(|&n| s.armies[n as usize] - 1 + s.reinforcement(s.owner[n as usize]))
             .max()
             .unwrap_or(0);
-        (self.cfg.inv_hold * biggest as f64).max(2.0)
+        if !self.cfg.inv_hold_all {
+            return (self.cfg.inv_hold * biggest as f64).max(2.0);
+        }
+        // Every adjacent enemy stack (they may all attack), the largest of their owners' next
+        // reinforcements, and the amphibious threat from enemy transports in reach.
+        let land: u32 = s
+            .map
+            .neighbours(t)
+            .iter()
+            .filter(|&&n| s.owner[n as usize] != me)
+            .map(|&n| s.armies[n as usize] - 1)
+            .sum();
+        let income = s
+            .map
+            .neighbours(t)
+            .iter()
+            .filter(|&&n| s.owner[n as usize] != me)
+            .map(|&n| s.reinforcement(s.owner[n as usize]))
+            .max()
+            .unwrap_or(0);
+        let amph = SeaMap::new(s).map_or(0.0, |sea| sea.threat_to(s, t, me));
+        (self.cfg.inv_hold * (land + income) as f64 + amph).max(2.0)
     }
 
     /// Fewest transports whose chain landing on `def` defenders meets the plan's standard.

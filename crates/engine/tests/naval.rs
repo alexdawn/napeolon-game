@@ -111,9 +111,12 @@ fn building_costs_points_and_needs_an_own_coast() {
     let f = build(&mut s, NORTHERN_GULF, ShipKind::Fleet);
     assert_eq!(s.pool, 3);
     build(&mut s, NORTHERN_GULF, ShipKind::Transport);
+    assert_eq!(s.pool, 2);
+    build(&mut s, NORTHERN_GULF, ShipKind::Transport);
     assert_eq!(s.pool, 1);
-    // A fleet (3) no longer fits in the pool; a transport (2) neither.
-    assert!(s.check(&Action::Build { zone: NORTHERN_GULF, ship_kind: ShipKind::Transport }).is_err());
+    // A fleet (3) no longer fits in the pool; a transport (1) still does.
+    assert!(s.check(&Action::Build { zone: NORTHERN_GULF, ship_kind: ShipKind::Fleet }).is_err());
+    assert!(s.check(&Action::Build { zone: NORTHERN_GULF, ship_kind: ShipKind::Transport }).is_ok());
     apply(&mut s, Action::Place { territory: HORSEFIELD, count: 1 });
     assert_eq!(s.phase, Phase::Attack);
     // Built this turn: no moves yet.
@@ -137,7 +140,7 @@ fn building_costs_points_and_needs_an_own_coast() {
 
 #[test]
 fn loading_and_unloading_rules() {
-    let mut s = position(2);
+    let mut s = position(1);
     let tr = build(&mut s, NORTHERN_GULF, ShipKind::Transport);
     assert_eq!(s.phase, Phase::Attack);
     // A fresh transport may load (it just can't move); capacity 2, one army stays behind.
@@ -171,7 +174,7 @@ fn loading_and_unloading_rules() {
 
 #[test]
 fn amphibious_assault_conquers_and_earns_a_card() {
-    let mut s = position(2);
+    let mut s = position(1);
     let tr = build(&mut s, NORTHERN_GULF, ShipKind::Transport);
     apply(&mut s, Action::Load { ship: tr, from: KHANATE, count: 2 });
     next_round(&mut s);
@@ -187,7 +190,7 @@ fn amphibious_assault_conquers_and_earns_a_card() {
     assert!(s.conquered_this_turn);
     assert_eq!(s.phase, Phase::Attack);
     // A failed landing loses the cargo and leaves the defender in place.
-    let mut s = position(2);
+    let mut s = position(1);
     let tr = build(&mut s, NORTHERN_GULF, ShipKind::Transport);
     apply(&mut s, Action::Load { ship: tr, from: KHANATE, count: 1 });
     next_round(&mut s);
