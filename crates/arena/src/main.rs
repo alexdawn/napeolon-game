@@ -57,6 +57,10 @@ enum Cmd {
         /// rest (implies --logs). Results are the same as an uninterrupted run.
         #[arg(long)]
         resume: bool,
+        /// Leave decision traces out of the logs (smaller, faster; fine for outcome and
+        /// attitude analysis).
+        #[arg(long)]
+        no_trace: bool,
         #[arg(long)]
         threads: Option<usize>,
         #[arg(long)]
@@ -163,7 +167,7 @@ fn main() {
             );
             println!("log: {}", out.display());
         }
-        Cmd::Tournament { maps, agents, players, deals, seed, out, logs, resume, threads, rules } => {
+        Cmd::Tournament { maps, agents, players, deals, seed, out, logs, resume, no_trace, threads, rules } => {
             let logs = logs || resume;
             if let Some(t) = threads {
                 rayon::ThreadPoolBuilder::new().num_threads(t).build_global().unwrap();
@@ -179,7 +183,7 @@ fn main() {
                 seed,
                 rules: parse_rules(&rules),
                 log_dir: logs.then(|| out.join("logs")),
-                trace: logs,
+                trace: logs && !no_trace,
                 resume,
             };
             for a in &spec.agents {

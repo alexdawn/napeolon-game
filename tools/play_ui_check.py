@@ -324,6 +324,8 @@ def play_game(c, url, seats, rules, seed, speed, rnd, shots, tag, map_file='maps
     shot('end')
     stats['end'] = c.js("document.getElementById('end-title').textContent")
     stats['replay'] = c.js("document.getElementById('end-replay').getAttribute('href')")
+    # Attitudes panel (difficulty defaults to Normal): one row per living AI that plays by attitudes, per living human.
+    stats['attitude_rows'] = c.js("document.getElementById('attitude-panel').hidden ? 0 : document.querySelectorAll('#attitude-panel .att-row').length")
     return stats
 
 
@@ -360,6 +362,9 @@ def main():
                 assert all(got.get(k, 0) > 0 for k in ('build', 'load', 'move_ship')), f'{tag}: naval actions {got}'
                 assert got.get('unload', 0) + got.get('landing', 0) > 0, f'{tag}: never unloaded or landed: {got}'
 
+            if tag == 'setup2' and not s['attitude_rows']:
+                ok = False
+                print('setup2: no attitude rows shown')
         errs = c.errors()
         if errs:
             ok = False

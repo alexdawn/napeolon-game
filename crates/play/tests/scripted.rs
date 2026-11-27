@@ -174,7 +174,7 @@ fn run_game_on(map_file: &str, name: &str, seats: Vec<SeatSpec>, rules: Value, s
     let root = root();
     let dir = tmp_dir(name);
     let log = dir.join("game.jsonl");
-    let req = NewGame { map: map_file.into(), seats: seats.clone(), seed: Some(seed), rules: Some(rules.clone()) };
+    let req = NewGame { map: map_file.into(), seats: seats.clone(), seed: Some(seed), rules: Some(rules.clone()), attitudes: Default::default() };
     let s = Session::start(name.into(), &root, &req, Some(log.clone())).unwrap();
     let map = Arc::new(Map::load(&root.join(map_file)).unwrap());
     let rules: RulesConfig = serde_json::from_value(rules).unwrap();
@@ -264,7 +264,7 @@ fn naval_hot_seat_archipelago() {
 fn setup_errors() {
     let root = root();
     let start = |map: &str, seats: Vec<SeatSpec>, rules: Option<Value>| {
-        Session::start("x".into(), &root, &NewGame { map: map.into(), seats, seed: Some(1), rules }, None).map(|_| ())
+        Session::start("x".into(), &root, &NewGame { map: map.into(), seats, seed: Some(1), rules, attitudes: Default::default() }, None).map(|_| ())
     };
     // Naval maps are playable; the marshal, forage and battle rulesets are not offered.
     start("maps/twin-seas-naval.json", vec![human("a"), ai("greedy")], None).unwrap();

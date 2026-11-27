@@ -4,6 +4,7 @@
 //! string is also the agent's identity in tournament results, so parameter variants of one
 //! algorithm can be compared and tuned.
 
+pub mod attitudes;
 pub mod baseline;
 pub mod features;
 pub mod greedy;
@@ -39,6 +40,9 @@ pub struct ActContext {
     /// The caller is logging decision traces. Agents should skip building them when this is
     /// false.
     pub trace: bool,
+    /// Public attitudes, given only to seats that play by them (`attitudes::Role::Ai`).
+    /// `None` means play as without attitudes.
+    pub attitudes: Option<std::sync::Arc<attitudes::AttitudeView>>,
 }
 
 pub struct Decision {
@@ -104,6 +108,10 @@ pub trait Agent: Send {
     /// Every action's events, including those caused by other players.
     fn notify(&mut self, _events: &[Event]) {}
     fn end_game(&mut self, _result: &GameResult) {}
+    /// The seat's attitude role (`attitudes::AttitudeAgent` sets it), if any.
+    fn attitude_role(&self) -> Option<&attitudes::Role> {
+        None
+    }
 }
 
 /// Parsed agent spec, `kind[:key=value,key=value...]`.
@@ -134,8 +142,19 @@ impl AgentSpec {
 
 pub const AGENT_KINDS: &[&str] = &["random", "passive", "aggressive", "greedy", "mcts", "hahn", "wolf"];
 
+/// Build an agent from its spec. Attitude keys (`personality`, `attitudes`, `att_*`, `human`;
+/// see `attitudes::split_spec`) wrap the agent in an `attitudes::AttitudeAgent`.
 pub fn build_agent(spec: &AgentSpec) -> Result<Box<dyn Agent>, String> {
-    let params = Value::Object(spec.params.clone());
+    let (role, params) = attitudes::split_spec(&spec.params)?;
+    let agent = build_plain(spec, params)?;
+    Ok(match role {
+        Some(role) => Box::new(attitudes::AttitudeAgent { inner: agent, role }),
+        None => agent,
+    })
+}
+
+fn build_plain(spec: &AgentSpec, params: JsonMap<String, Value>) -> Result<Box<dyn Agent>, String> {
+    let params = Value::Object(params);
     let bad = |e: serde_json::Error| format!("bad params for {}: {e}", spec.kind);
     Ok(match spec.kind.as_str() {
         "random" => Box::new(baseline::RandomAgent::default()),

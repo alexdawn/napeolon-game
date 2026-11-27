@@ -113,6 +113,8 @@ Caveats:
 
 ## Opponent dynamics and diplomacy
 
+**Implemented (branch `attitudes`):** attitudes (reciprocity measured as ΔP(win)), personalities, leader pressure and human difficulty levels; see docs/attitudes.md. The paragraphs below are the original plan.
+
 Behaviour between players breaks into three parts. Each lives in a different component.
 
 1. **Position features (evaluation).** Things visible on the board right now:

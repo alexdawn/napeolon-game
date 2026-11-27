@@ -81,13 +81,18 @@ impl Default for HahnConfig {
 pub struct HahnAgent {
     cfg: HahnConfig,
     rng: Rng,
+    /// Public attitudes, when this seat plays by them (see `attack`).
+    att: Option<std::sync::Arc<crate::attitudes::AttitudeView>>,
 }
 
 impl HahnAgent {
     pub fn new(cfg: HahnConfig) -> Self {
-        HahnAgent { cfg, rng: Rng::new(0) }
+        HahnAgent { cfg, rng: Rng::new(0), att: None }
     }
 }
+
+/// With attitudes, Hahn skips targets whose `attack_mult` is below this.
+pub const HAHN_SKIP_MULT: f64 = 0.4;
 
 /// Border Security Ratio of an owned territory (0 for inner territories).
 /// Unit types: the typed P(win) that stands in for "outnumbers" (High Chance Attack).
@@ -158,6 +163,33 @@ impl HahnAgent {
                         _ => false,
                     })
                     .collect();
+                if let Some(att) = &self.att {
+                    // Attitudes: drop targets it is too friendly with, then pick at random
+                    // weighted by attack_mult squared (keeps the random character).
+                    let me = s.current;
+                    let w: Vec<(Action, f64)> = opts
+                        .iter()
+                        .filter_map(|&a| match a {
+                            Action::Blitz { to, .. } => {
+                                let m = att.attack_mult(me, s.owner[to as usize]);
+                                (m >= HAHN_SKIP_MULT).then_some((a, m * m))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let total: f64 = w.iter().map(|x| x.1).sum();
+                    if w.is_empty() {
+                        return Action::EndAttack;
+                    }
+                    let mut r = self.rng.f64() * total;
+                    for (a, x) in &w {
+                        if r < *x {
+                            return *a;
+                        }
+                        r -= x;
+                    }
+                    return w.last().unwrap().0;
+                }
                 // Random origin among those with a target, then a random target from it.
                 let mut origins: Vec<TerritoryId> = opts
                     .iter()
@@ -218,8 +250,9 @@ impl Agent for HahnAgent {
     fn new_game(&mut self, _seat: PlayerId, _state: &GameState, seed: u64) {
         self.rng = Rng::new(seed);
     }
-    fn act(&mut self, obs: Observation, legal: &[Action], _ctx: &ActContext) -> Decision {
+    fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
         let s = obs.state;
+        self.att = ctx.attitudes.clone();
         if let Some(t) = best_trade(s, legal) {
             return Decision::new(t);
         }

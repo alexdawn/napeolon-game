@@ -97,6 +97,14 @@ pub fn play_match(
     }
 
     let ctx = ActContext { trace: trace && log.is_some(), ..Default::default() };
+    // Attitudes (docs/attitudes.md): a tracker only if some seat has a role, so default play
+    // is unchanged.
+    let roles: Vec<Option<ai::attitudes::Role>> = agents.iter().map(|a| a.attitude_role().cloned()).collect();
+    let mut diplomacy = ai::attitudes::Diplomacy::new(&state, roles.clone());
+    if let Some(d) = diplomacy.as_mut() {
+        d.record = log.is_some();
+    }
+    let plays_by_attitudes = |seat: PlayerId| matches!(roles[seat as usize], Some(ai::attitudes::Role::Ai(_)));
     let mut legal = Vec::new();
     let mut events = Vec::new();
     let mut decisions = 0u64;
@@ -106,12 +114,22 @@ pub fn play_match(
         let seat = state.current;
         let (turn, round, phase) = (state.turn, state.round, state.phase.name());
         let t0 = Instant::now();
-        let decision = agents[seat as usize].act(state.observe(seat), &legal, &ctx);
+        let decision = match &diplomacy {
+            Some(d) if plays_by_attitudes(seat) => {
+                let c = ActContext { attitudes: Some(d.view()), ..ctx.clone() };
+                agents[seat as usize].act(state.observe(seat), &legal, &c)
+            }
+            _ => agents[seat as usize].act(state.observe(seat), &legal, &ctx),
+        };
         agent_time_us[seat as usize] += t0.elapsed().as_micros() as u64;
         events.clear();
+        let before = diplomacy.as_ref().map(|_| state.clone());
         state
             .apply(decision.action, &mut dice, &mut events)
             .map_err(|error| MatchError::Illegal { seat, error })?;
+        if let (Some(d), Some(b)) = (diplomacy.as_mut(), before.as_ref()) {
+            d.observe(b, &state);
+        }
         for a in agents.iter_mut() {
             a.notify(&events);
         }
@@ -142,6 +160,9 @@ pub fn play_match(
                         engine::units::add(&mut units[state.owner[t as usize] as usize], &state.kinds_at(t));
                     }
                     end["units"] = json!(units);
+                }
+                if let Some(d) = diplomacy.as_mut() {
+                    end["attitudes"] = d.log_block();
                 }
                 write_line(w, &end)?;
             }

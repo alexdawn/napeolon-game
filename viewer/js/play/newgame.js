@@ -1,6 +1,7 @@
 // New-game form: map, seats (human or AI with presets and a free-text spec), seed, rules.
 import { seatColor } from '../colors.js';
 import { PRESETS, presetSpec, matchPreset, usesTime, DEFAULT_TIME_MS } from './presets.js';
+import { PERSONALITIES, personalitySelect, attitudeConfig } from './attitudes-form.js';
 
 const $ = (id) => document.getElementById(id);
 const STORE = 'play.form.v1';
@@ -48,6 +49,7 @@ export class NewGameForm {
   /** Fill the form from the server's options and the last saved settings. */
   setOptions(options) {
     this.maps = options.maps || [];
+    this.personalities = options.personalities || PERSONALITIES;
     const sel = $('f-map');
     sel.textContent = '';
     for (const m of this.maps) {
@@ -70,7 +72,7 @@ export class NewGameForm {
 
   save() {
     const fields = {};
-    for (const id of ['f-time', 'f-seed', 'f-cards', 'f-setup', 'f-fortify', 'f-rules']) fields[id] = $(id).value;
+    for (const id of ['f-time', 'f-seed', 'f-cards', 'f-setup', 'f-fortify', 'f-rules', 'f-difficulty']) if ($(id)) fields[id] = $(id).value;
     try { localStorage.setItem(STORE, JSON.stringify({ map: $('f-map').value, seats: this.seatData, fields })); } catch { /* ignore */ }
   }
 
@@ -139,7 +141,7 @@ export class NewGameForm {
           clearTimeout(this.validateTimers.get(i));
           this.validateTimers.set(i, setTimeout(() => this.validateSeat(i), 400));
         });
-        body.append(preset, spec, msg);
+        body.append(preset, personalitySelect(s, i, this.personalities), spec, msg);
       }
       typeSel.addEventListener('change', () => {
         s.type = typeSel.value;
@@ -214,6 +216,7 @@ export class NewGameForm {
         : { type: 'ai', spec: (s.spec || '').trim() })),
       seed: seedText ? Number(seedText) : null,
       rules: this.rules(),
+      ...attitudeConfig(this.seatData),
     };
   }
 

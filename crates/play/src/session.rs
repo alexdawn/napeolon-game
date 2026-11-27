@@ -32,6 +32,9 @@ pub struct NewGame {
     pub seed: Option<u64>,
     /// Rules config object; missing fields take their defaults.
     pub rules: Option<Value>,
+    /// Difficulty and AI personalities (`attitudes.rs`).
+    #[serde(flatten)]
+    pub attitudes: crate::attitudes::AttitudeOptions,
 }
 
 /// A problem with a new-game request, pointing at the offending field where possible.
@@ -277,6 +280,11 @@ impl Session {
             return Err(SetupError::new(Some("seats".into()), "the map has fewer territories than players"));
         }
         let rules = parse_rules(req.rules.as_ref()).map_err(|e| SetupError::new(Some("rules".into()), e))?;
+        let seed = req.seed.unwrap_or_else(|| {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            engine::rng::mix(t.as_nanos() as u64, 0x9E37) % 1_000_000_000
+        });
+        req.attitudes.difficulty().map_err(|e| SetupError::new(Some("difficulty".into()), e))?;
         let hub = Arc::new(Hub { shared: Mutex::new(Shared::default()), cond: Condvar::new() });
         let mut agents: Vec<Box<dyn Agent>> = Vec::new();
         let mut labels = Vec::new();
@@ -291,20 +299,22 @@ impl Session {
                     }
                     let (tx, rx) = channel();
                     humans.insert(i as PlayerId, tx);
-                    agents.push(Box::new(HumanAgent { name: name.clone(), hub: hub.clone(), rx }));
+                    let agent = req.attitudes.wrap_human(Box::new(HumanAgent { name: name.clone(), hub: hub.clone(), rx }));
+                    agents.push(agent.map_err(|e| SetupError::new(Some("difficulty".into()), e))?);
                     labels.push(name);
                 }
                 SeatSpec::Ai { spec } => {
-                    let (agent, label) = build_ai(spec).map_err(|e| SetupError::new(Some(format!("seat {}", i + 1)), e))?;
+                    let seat_err = |e| SetupError::new(Some(format!("seat {}", i + 1)), e);
+                    // The label stays the spec as given; a personality added for the difficulty
+                    // shows in the header config.
+                    let with_att = req.attitudes.ai_spec(spec, i, seed).map_err(seat_err)?;
+                    let (agent, label) = build_ai(spec).map_err(seat_err)?;
+                    let agent = if with_att == spec.as_str() { agent } else { build_ai(&with_att).map_err(seat_err)?.0 };
                     agents.push(agent);
                     labels.push(label);
                 }
             }
         }
-        let seed = req.seed.unwrap_or_else(|| {
-            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-            engine::rng::mix(t.as_nanos() as u64, 0x9E37) % 1_000_000_000
-        });
         let file = match &log_path {
             Some(p) => {
                 if let Some(d) = p.parent() {

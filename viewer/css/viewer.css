@@ -432,3 +432,19 @@ pre.raw { font-size: 11px; background: var(--surface-2); padding: 6px; border-ra
 .interactive .sea-zone.target .sea-body { stroke: var(--hl); stroke-width: 3.5px; stroke-dasharray: 4 3; fill: var(--sea); fill-opacity: 0.25; }
 .interactive .ship-stack.selected .ship-badge-bg { stroke: var(--hl); stroke-width: 3px; }
 .names text.ship-note { fill: var(--sea); font-style: normal; font-weight: 600; }
+
+/* Attitudes panel (docs/attitudes.md) */
+.attitude-panel { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border, rgba(127,127,127,.25)); font-size: 12.5px; }
+.attitude-panel .att-title { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-2); margin-bottom: 4px; }
+.attitude-panel .att-target { color: var(--text-3); margin: 4px 0 2px; }
+.attitude-panel .att-row { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; padding: 1px 0; }
+.attitude-panel .att-row .sw { width: 9px; height: 9px; border-radius: 2px; display: inline-block; flex: none; align-self: center; }
+.attitude-panel .att-name { color: var(--text); }
+.attitude-panel .att-label { font-weight: 600; }
+.attitude-panel .att-why { color: var(--text-3); }
+.attitude-panel .att-friendly .att-label { color: #1baf7a; }
+.attitude-panel .att-warm .att-label { color: #58a55c; }
+.attitude-panel .att-neutral .att-label { color: var(--text-2); }
+.attitude-panel .att-wary .att-label { color: #d08a1e; }
+.attitude-panel .att-hostile .att-label { color: #d6453d; }
+.attitude-panel .att-pers { color: var(--text-3); }

@@ -34,6 +34,16 @@
         <div><input id="f-players" type="number" min="2" max="8" value="3"></div>
       </div>
 
+      <div class="form-grid">
+        <label for="f-difficulty" title="How the AIs treat human players: not how well they play">Difficulty</label>
+        <div><select id="f-difficulty">
+          <option value="easy">Easy: the AIs like you and forgive you</option>
+          <option value="normal" selected>Normal: a fair share of goodwill</option>
+          <option value="hard">Hard: the AIs hold grudges and gang up on you</option>
+          <option value="off">Off: no attitudes</option>
+        </select>
+          <div class="field-note">AIs remember who hurt and who helped them. Each AI seat also has a personality.</div></div>
+      </div>
       <h3>Seats</h3>
       <div class="field-note seats-note">With two or more human seats, a "Start &lt;name&gt;'s turn" screen hides the cards before each human turn, so players can share one screen.</div>
       <div id="f-seats" class="seats"></div>
@@ -126,6 +136,7 @@
       <div class="card legends">
         <div id="player-legend" class="player-legend"></div>
         <div id="region-legend" class="region-legend"></div>
+        <div id="attitude-panel" class="attitude-panel" hidden></div>
       </div>
     </section>
 

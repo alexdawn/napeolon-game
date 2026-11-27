@@ -5,6 +5,7 @@ import { LineChart } from './chart.js';
 import { Timeline } from './timeline.js';
 import { ActionLog, DecisionPanel, PlayerLegend, RegionLegend, ResultBanner, resultText } from './panels.js';
 import { seatColor } from './colors.js';
+import { AttitudePanel } from './attitudes.js';
 import { turnGroups, buildTrail, summarizeTurn } from './trail.js';
 import { analyzeShapes, isShapesFile, shapesPathFor } from './shapes.js';
 import { REPO_ROOT, fetchText, fetchLogText, fileText, fillChartLegend } from './common.js';
@@ -81,6 +82,7 @@ document.addEventListener('keydown', (e) => {
 
 const decisionPanel = new DecisionPanel($('decision'));
 const playerLegend = new PlayerLegend($('player-legend'));
+const attitudePanel = new AttitudePanel($('attitude-panel'));
 const regionLegend = new RegionLegend($('region-legend'));
 const resultBanner = new ResultBanner($('result-banner'));
 
@@ -128,6 +130,7 @@ function render(pos) {
   const seat = line ? line.player : app.log.setup?.current;
   playerLegend.update(state, app.nSeats, seat);
   regionLegend.update(state, app.namer);
+  attitudePanel.update(app.log, pos);
   chart.setMarker(line ? line.turn : 0);
   resultBanner.show(pos === app.replay.length && app.log.result);
   renderStatus(line, seat);
@@ -321,6 +324,7 @@ function start(initialPos) {
   mapView.setMap(map, app.namer, shapeInfo);
   mapView.header = log.header; // marshal ruleset: rules for army trains in tooltips
   playerLegend.setPlayers(h, app.nSeats, app.namer);
+  attitudePanel.setPlayers(h, app.nSeats, app.namer, { color: seatColor });
   regionLegend.setMap(map);
   chart.setData(log.turnEnds, app.nSeats, app.namer);
   fillChartLegend(chartLegend, app.nSeats, app.namer);
