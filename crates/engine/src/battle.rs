@@ -203,9 +203,29 @@ impl BattleOdds {
     }
 
     /// `(expected attacker survivors, expected defender survivors)`.
+    ///
+    /// Beyond the table size: when the other side fits in half the table, the battle is the
+    /// table's `max` battle with the extra armies added to the big side (exact while the big
+    /// side still rolls its full dice, which it does unless it loses nearly all of `max`).
+    /// Otherwise both sides are scaled down as in `p_win` and the survivors scaled back up.
     pub fn expected_survivors(&self, a: u32, d: u32) -> (f64, f64) {
-        let i = self.idx(a.min(self.max as u32), d.min(self.max as u32));
-        (self.e_att[i], self.e_def[i])
+        let max = self.max as u32;
+        if a <= max && d <= max {
+            let i = self.idx(a, d);
+            return (self.e_att[i], self.e_def[i]);
+        }
+        if d <= max / 2 && a > max {
+            let i = self.idx(max, d);
+            return (self.e_att[i] + (a - max) as f64, self.e_def[i]);
+        }
+        if a <= max / 2 && d > max {
+            let i = self.idx(a, max);
+            return (self.e_att[i], self.e_def[i] + (d - max) as f64);
+        }
+        let s = self.max as f64 / a.max(d) as f64;
+        let (a2, d2) = (((a as f64) * s).round() as u32, ((d as f64) * s).round().max(1.0) as u32);
+        let i = self.idx(a2, d2);
+        (self.e_att[i] / s, self.e_def[i] / s)
     }
 
     pub fn roll_table(&self, att: u8, def: u8) -> &[(u8, u8, f64)] {
@@ -581,6 +601,23 @@ mod tests {
             }
             assert!((q / n - pj).abs() < 1e-12, "outcome {j}");
         }
+    }
+
+    #[test]
+    fn expected_survivors_beyond_the_table() {
+        // A small table against a big one standing in for the exact answer.
+        let (small, big) = (BattleOdds::new(40), BattleOdds::new(240));
+        for &(a, d) in &[(60u32, 5u32), (200, 20), (15, 100), (5, 200), (100, 60), (230, 200), (60, 90)] {
+            let (ea, ed) = small.expected_survivors(a, d);
+            let (xa, xd) = big.expected_survivors(a, d);
+            // Losses within 10% of the exact losses (or 1 army).
+            let tol = |x: f64| (0.1 * x).max(1.0);
+            assert!((ea - xa).abs() <= tol(a as f64 - xa), "{a}v{d} attacker {ea} vs {xa}");
+            assert!((ed - xd).abs() <= tol(d as f64 - xd), "{a}v{d} defender {ed} vs {xd}");
+        }
+        // The old clamp charged a 1000-army blitz on 3 defenders about 920 losses.
+        let o = BattleOdds::new(80);
+        assert!(1000.0 - o.expected_survivors(1000, 3).0 < 5.0);
     }
 
     #[test]

@@ -31,7 +31,8 @@ enum Cmd {
         /// Include agents' decision traces in the log.
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         trace: bool,
-        /// Rules config as JSON (fields from RulesConfig; missing fields use defaults).
+        /// Rules config as JSON (fields from RulesConfig; missing fields from the standard rules,
+        /// which have fixed cards: pass {"card_bonus":"escalating"} for escalating).
         #[arg(long)]
         rules: Option<String>,
     },
@@ -63,6 +64,7 @@ enum Cmd {
         no_trace: bool,
         #[arg(long)]
         threads: Option<usize>,
+        /// Rules config as JSON, as for `play` (fixed cards unless card_bonus is given).
         #[arg(long)]
         rules: Option<String>,
     },
@@ -129,8 +131,11 @@ fn load_map(p: &Path) -> Arc<Map> {
 
 fn parse_rules(s: &Option<String>) -> Arc<RulesConfig> {
     Arc::new(match s {
-        Some(j) => serde_json::from_str(j).unwrap_or_else(|e| panic!("bad --rules: {e}")),
-        None => RulesConfig::default(),
+        // Fixed cards unless the JSON sets card_bonus (RulesConfig::standard).
+        Some(j) => serde_json::from_str(j)
+            .and_then(|v| RulesConfig::from_json_standard(&v))
+            .unwrap_or_else(|e| panic!("bad --rules: {e}")),
+        None => RulesConfig::standard(),
     })
 }
 

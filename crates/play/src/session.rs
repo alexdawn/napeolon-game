@@ -71,12 +71,13 @@ pub fn build_ai(spec: &str) -> Result<(Box<dyn Agent>, String), String> {
 
 /// Parse a rules object, rejecting keys the engine doesn't know (serde would ignore them).
 pub fn parse_rules(v: Option<&Value>) -> Result<RulesConfig, String> {
-    let Some(v) = v else { return Ok(RulesConfig::default()) };
+    // Missing fields come from the standard rules (fixed cards).
+    let Some(v) = v else { return Ok(RulesConfig::standard()) };
     if v.is_null() {
-        return Ok(RulesConfig::default());
+        return Ok(RulesConfig::standard());
     }
     let Some(obj) = v.as_object() else { return Err("rules must be a JSON object".into()) };
-    let rules: RulesConfig = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+    let rules = RulesConfig::from_json_standard(v).map_err(|e| e.to_string())?;
     let mut known = serde_json::to_value(RulesConfig::default()).unwrap();
     known["naval"] = json!({});
     for k in obj.keys() {

@@ -299,6 +299,21 @@ impl NavalRules {
     }
 }
 
+#[cfg(test)]
+mod standard_tests {
+    use super::*;
+
+    #[test]
+    fn standard_rules_use_fixed_cards() {
+        assert_eq!(RulesConfig::default().card_bonus, CardBonus::Escalating);
+        assert_eq!(RulesConfig::standard().card_bonus, CardBonus::Fixed);
+        let r = RulesConfig::from_json_standard(&serde_json::json!({"fortify": "adjacent"})).unwrap();
+        assert_eq!(r, RulesConfig { fortify: FortifyMode::Adjacent, ..RulesConfig::standard() });
+        let e = RulesConfig::from_json_standard(&serde_json::json!({"card_bonus": "escalating"})).unwrap();
+        assert_eq!(e, RulesConfig::default());
+    }
+}
+
 fn is_zero(x: &u32) -> bool {
     *x == 0
 }
@@ -328,6 +343,23 @@ impl Default for RulesConfig {
 }
 
 impl RulesConfig {
+    /// The standard rules where games are set up (the arena CLI, the play server): the default
+    /// with fixed card bonuses. `Default` stays escalating, so stored rules, golden logs and
+    /// tests keep their meaning; escalating is still available as `card_bonus: "escalating"`.
+    pub fn standard() -> Self {
+        RulesConfig { card_bonus: CardBonus::Fixed, ..Default::default() }
+    }
+
+    /// Rules from a JSON object, with missing fields from `standard()` (so fixed cards unless
+    /// `card_bonus` is given). Other fields default as in `Default`, which is the same.
+    pub fn from_json_standard(v: &serde_json::Value) -> Result<Self, serde_json::Error> {
+        let mut v = v.clone();
+        if let Some(o) = v.as_object_mut() {
+            o.entry("card_bonus").or_insert_with(|| serde_json::json!(CardBonus::Fixed));
+        }
+        serde_json::from_value(v)
+    }
+
     pub fn starting_armies(&self, players: usize, territories: usize) -> u32 {
         if let Some(n) = self.initial_armies {
             return n;

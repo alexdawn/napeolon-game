@@ -104,7 +104,9 @@ impl Personality {
 pub enum Difficulty {
     Easy,
     Normal,
+    /// Unbiased: AIs treat a human exactly as they treat each other.
     Hard,
+    Expert,
 }
 
 /// What a difficulty level sets for β toward a human seat.
@@ -120,6 +122,13 @@ pub struct HumanRange {
     /// Multiply κ_help and κ_harm toward the human (slow trust, fast grudges).
     pub help_scale: f64,
     pub harm_scale: f64,
+    /// Multiplies β' toward the human in MCTS utilities (`AttitudeView::utilities`). MCTS weighs
+    /// a friend's P(win) against its own, which reacts to β far less than a heuristic's attack
+    /// multiplier, so the biased levels push it harder. 1 at Hard.
+    pub mcts_gain: f64,
+    /// Hard: ignore the fields above and use the AI's own personality toward the human, as
+    /// toward any AI (rest, range, p_fade, leader pressure, κ). `h_*` overrides turn it off.
+    pub unbiased: bool,
 }
 
 impl Difficulty {
@@ -128,18 +137,32 @@ impl Difficulty {
             "easy" => Some(Difficulty::Easy),
             "normal" => Some(Difficulty::Normal),
             "hard" => Some(Difficulty::Hard),
+            "expert" => Some(Difficulty::Expert),
             _ => None,
         }
     }
     pub fn range(self) -> HumanRange {
-        let (rest, min, max, p_fade, leader_scale) = match self {
-            // Calibrated with a greedy stand-in for the human against 3 heuristic AIs
-            // (docs/attitudes.md): about 60% / 25% / 10% wins.
-            Difficulty::Easy => (0.5, 0.3, 0.8, 0.9, 0.0),
-            Difficulty::Normal => (0.1, -0.15, 0.35, 0.6, 0.6),
-            Difficulty::Hard => (-0.15, -0.4, -0.05, 0.6, 1.5),
+        // Calibrated with a greedy stand-in for the human, fixed cards (docs/attitudes.md).
+        let (rest, min, max, p_fade, leader_scale, mcts_gain) = match self {
+            Difficulty::Easy => (0.5, 0.3, 0.8, 0.9, 0.0, 1.0),
+            Difficulty::Normal => (0.1, -0.15, 0.35, 0.6, 0.6, 1.0),
+            // The neutral personality's values; with `unbiased` the AI's own personality is used.
+            Difficulty::Hard => {
+                return HumanRange {
+                    rest: 0.0,
+                    min: -0.3,
+                    max: 0.3,
+                    p_fade: 0.6,
+                    leader_scale: 1.0,
+                    help_scale: 1.0,
+                    harm_scale: 1.0,
+                    mcts_gain: 1.0,
+                    unbiased: true,
+                }
+            }
+            Difficulty::Expert => (-0.15, -0.4, -0.05, 0.6, 1.5, 1.0),
         };
-        HumanRange { rest, min, max, p_fade, leader_scale, help_scale: 0.5, harm_scale: 1.5 }
+        HumanRange { rest, min, max, p_fade, leader_scale, help_scale: 0.5, harm_scale: 1.5, mcts_gain, unbiased: false }
     }
 }
 
@@ -169,7 +192,7 @@ impl Role {
     }
 }
 
-const HUMAN_KEYS: &[&str] = &["h_rest", "h_min", "h_max", "h_fade", "h_leader", "h_help", "h_harm"];
+const HUMAN_KEYS: &[&str] = &["h_rest", "h_min", "h_max", "h_fade", "h_leader", "h_help", "h_harm", "h_mcts"];
 
 const ATT_KEYS: &[&str] = &[
     "att_rest", "att_decay", "att_kharm", "att_khelp", "att_min", "att_max", "att_fade", "att_leader", "att_fear",
@@ -178,8 +201,9 @@ const ATT_KEYS: &[&str] = &[
 
 /// Split the attitude keys out of an agent spec's params: `personality=NAME` (a preset),
 /// `attitudes=true` (the neutral preset), `att_*=x` overrides (each implies `neutral` if no
-/// personality is named), or `human=easy|normal|hard` (the seat counts as a human; `h_rest`,
-/// `h_min`, `h_max`, `h_fade`, `h_leader`, `h_help`, `h_harm` override its range). Returns the
+/// personality is named), or `human=easy|normal|hard|expert` (the seat counts as a human;
+/// `h_rest`, `h_min`, `h_max`, `h_fade`, `h_leader`, `h_help`, `h_harm`, `h_mcts` override its
+/// range, and make Hard use that range instead of each AI's personality). Returns the
 /// role, if any, and the remaining params for the agent itself.
 pub fn split_spec(params: &JsonMap<String, Value>) -> Result<(Option<Role>, JsonMap<String, Value>), String> {
     let mut rest = params.clone();
@@ -196,11 +220,12 @@ pub fn split_spec(params: &JsonMap<String, Value>) -> Result<(Option<Role>, Json
         if personality.is_some() || enabled.is_some() || !overrides.is_empty() {
             return Err("a human seat (human=...) has no attitudes of its own".into());
         }
-        let d = h.as_str().and_then(Difficulty::parse).ok_or("human must be easy, normal or hard")?;
+        let d = h.as_str().and_then(Difficulty::parse).ok_or("human must be easy, normal, hard or expert")?;
         let mut r = d.range();
         for k in HUMAN_KEYS {
             if let Some(v) = rest.remove(*k) {
                 let x = v.as_f64().ok_or_else(|| format!("{k} must be a number"))?;
+                r.unbiased = false;
                 match *k {
                     "h_rest" => r.rest = x,
                     "h_min" => r.min = x,
@@ -209,6 +234,7 @@ pub fn split_spec(params: &JsonMap<String, Value>) -> Result<(Option<Role>, Json
                     "h_leader" => r.leader_scale = x,
                     "h_help" => r.help_scale = x,
                     "h_harm" => r.harm_scale = x,
+                    "h_mcts" => r.mcts_gain = x,
                     _ => unreachable!(),
                 }
             }
@@ -298,6 +324,8 @@ pub struct AttitudeView {
     /// p_fade and leader weight per (i, j) (the leader weight already scaled for human j).
     pub p_fade: Vec<f64>,
     pub leader: Vec<f64>,
+    /// Multiplier on β'ᵢⱼ in `utilities` (the difficulty's `mcts_gain` for human j, else 1).
+    pub mcts_gain: Vec<f64>,
     pub sensitivity: Vec<f64>,
     /// Seats that play by attitudes (AI roles).
     pub active: Vec<bool>,
@@ -329,7 +357,9 @@ impl AttitudeView {
         faded - self.leader[k] * lead(p[j], alive)
     }
 
-    /// Every player's utility `uᵢ = pᵢ + Σⱼ β'ᵢⱼ·pⱼ` (just pᵢ for inactive seats).
+    /// Every player's utility `uᵢ = pᵢ + Σⱼ gᵢⱼ·β'ᵢⱼ·pⱼ` (just pᵢ for inactive seats), with
+    /// gᵢⱼ the difficulty's MCTS gain toward a human j (1 otherwise). It applies to every row,
+    /// since the heuristic seats MCTS models react to β through their attack multipliers.
     pub fn utilities(&self, p: &[f64], out: &mut Vec<f64>) {
         let alive = p.iter().filter(|&&x| x > 0.0).count();
         out.clear();
@@ -338,7 +368,7 @@ impl AttitudeView {
             if self.active[i] {
                 for j in 0..self.n {
                     if j != i && p[j] > 0.0 {
-                        u += self.beta_eff(i, j, p, alive) * p[j];
+                        u += self.mcts_gain[i * self.n + j] * self.beta_eff(i, j, p, alive) * p[j];
                     }
                 }
             }
@@ -449,6 +479,7 @@ impl Diplomacy {
                 beta: Vec::new(),
                 p_fade: Vec::new(),
                 leader: Vec::new(),
+                mcts_gain: Vec::new(),
                 sensitivity: Vec::new(),
                 active: Vec::new(),
                 p: Vec::new(),
@@ -481,7 +512,7 @@ impl Diplomacy {
     fn target_params(&self, i: usize, j: usize) -> Option<(f64, f64, f64, f64, f64)> {
         let Some(Role::Ai(p)) = &self.roles[i] else { return None };
         Some(match &self.roles[j] {
-            Some(Role::Human(_, r)) => (r.rest, r.min, r.max, p.leader * r.leader_scale, r.p_fade),
+            Some(Role::Human(_, r)) if !r.unbiased => (r.rest, r.min, r.max, p.leader * r.leader_scale, r.p_fade),
             _ => (p.rest, p.beta_min, p.beta_max, p.leader, p.p_fade),
         })
     }
@@ -489,7 +520,7 @@ impl Diplomacy {
     fn kappas(&self, i: usize, j: usize) -> (f64, f64) {
         let Some(Role::Ai(p)) = &self.roles[i] else { return (0.0, 0.0) };
         match &self.roles[j] {
-            Some(Role::Human(_, r)) => (p.kappa_harm * r.harm_scale, p.kappa_help * r.help_scale),
+            Some(Role::Human(_, r)) if !r.unbiased => (p.kappa_harm * r.harm_scale, p.kappa_help * r.help_scale),
             _ => (p.kappa_harm, p.kappa_help),
         }
     }
@@ -501,6 +532,7 @@ impl Diplomacy {
             beta: self.beta.clone(),
             p_fade: vec![1.0; n * n],
             leader: vec![0.0; n * n],
+            mcts_gain: vec![1.0; n * n],
             sensitivity: vec![0.0; n],
             active: vec![false; n],
             p: self.p.clone(),
@@ -513,6 +545,9 @@ impl Diplomacy {
                     if let Some((_, _, _, leader, fade)) = self.target_params(i, j) {
                         v.p_fade[i * n + j] = fade;
                         v.leader[i * n + j] = leader;
+                    }
+                    if let Some(Role::Human(_, r)) = &self.roles[j] {
+                        v.mcts_gain[i * n + j] = r.mcts_gain;
                     }
                 }
             }
@@ -797,7 +832,10 @@ mod tests {
         assert_eq!(rest.len(), 1);
         assert!(matches!(spec("greedy:att_leader=1").unwrap().0, Some(Role::Ai(p)) if p.name == "neutral" && p.leader == 1.0));
         assert!(matches!(spec("greedy:human=easy").unwrap().0, Some(Role::Human(Difficulty::Easy, r)) if r == Difficulty::Easy.range()));
-        assert!(matches!(spec("greedy:human=hard,h_rest=-0.1").unwrap().0, Some(Role::Human(Difficulty::Hard, r)) if r.rest == -0.1));
+        assert!(matches!(spec("greedy:human=hard,h_rest=-0.1").unwrap().0, Some(Role::Human(Difficulty::Hard, r)) if r.rest == -0.1 && !r.unbiased));
+        assert!(matches!(spec("greedy:human=hard").unwrap().0, Some(Role::Human(Difficulty::Hard, r)) if r.unbiased));
+        assert!(matches!(spec("greedy:human=expert").unwrap().0, Some(Role::Human(Difficulty::Expert, r)) if r.rest == -0.15));
+        assert!(spec("greedy:human=brutal").is_err());
         assert!(spec("greedy").unwrap().0.is_none());
         assert!(spec("greedy:attitudes=false,personality=neutral").unwrap().0.is_none());
         assert!(spec("greedy:personality=nope").is_err());
@@ -824,12 +862,31 @@ mod tests {
         assert_eq!(update(0.5, r.rest, 0.85, 10.0, 0.0, r.min, r.max), 0.3);
     }
 
+    #[test]
+    fn hard_treats_humans_like_ais() {
+        // Seat 0 an AI (vengeful), seat 1 a human on Hard, seat 2 an AI: 0's parameters toward
+        // 1 and 2 are the same, and differ on Expert.
+        let map = Arc::new(Map::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/twin-seas.json"))).unwrap());
+        let s = GameState::new(map, Arc::new(RulesConfig::default()), 3, 1);
+        let vengeful = Role::Ai(Personality::preset("vengeful").unwrap());
+        let roles = |d: Difficulty| vec![Some(vengeful.clone()), Some(Role::Human(d, d.range())), Some(vengeful.clone())];
+        let hard = Diplomacy::new(&s, roles(Difficulty::Hard)).unwrap();
+        assert_eq!(hard.target_params(0, 1), hard.target_params(0, 2));
+        assert_eq!(hard.kappas(0, 1), hard.kappas(0, 2));
+        let v = hard.view();
+        assert_eq!(v.mcts_gain[1], 1.0);
+        let expert = Diplomacy::new(&s, roles(Difficulty::Expert)).unwrap();
+        assert_ne!(expert.target_params(0, 1), expert.target_params(0, 2));
+        assert_eq!(expert.beta(0, 1), -0.15);
+    }
+
     fn view(beta: f64, p_fade: f64, leader: f64) -> AttitudeView {
         AttitudeView {
             n: 2,
             beta: vec![0.0, beta, 0.0, 0.0],
             p_fade: vec![1.0, p_fade, 1.0, 1.0],
             leader: vec![0.0, leader, 0.0, 0.0],
+            mcts_gain: vec![1.0; 4],
             sensitivity: vec![2.5, 0.0],
             active: vec![true, false],
             // A third player still in the game (only its P(win) matters here).

@@ -10,7 +10,8 @@ test('every personality has a note', () => {
   for (const p of PERSONALITIES) assert.ok(PERSONALITY_NOTES[p], p);
 });
 
-const RANGES = { easy: [0.3, 0.8], normal: [-0.15, 0.35], hard: [-0.4, -0.05] };
+// Hard uses each AI's own personality range (widest: vengeful -0.5, fearful 0.5).
+const RANGES = { easy: [0.3, 0.8], normal: [-0.15, 0.35], hard: [-0.5, 0.5], expert: [-0.4, -0.05] };
 
 test('live server: difficulty sets roles and ranges', { skip: !process.env.PLAY_URL }, async () => {
   const URL_ = process.env.PLAY_URL;
@@ -20,7 +21,7 @@ test('live server: difficulty sets roles and ranges', { skip: !process.env.PLAY_
   const bad = await post('/api/new', { map: 'maps/gen-1-42.json', seats: [{ type: 'human' }, { type: 'ai', spec: 'greedy' }], difficulty: 'brutal' });
   assert.equal(bad.field, 'difficulty');
   const rand = rng(7);
-  for (const difficulty of ['easy', 'normal', 'hard']) {
+  for (const difficulty of ['easy', 'normal', 'hard', 'expert']) {
     let v = await post('/api/new', { map: 'maps/gen-1-42.json', seed: 3, rules: { max_rounds: 25 }, difficulty,
       seats: [{ type: 'human', name: 'A' }, { type: 'ai', spec: 'greedy' }, { type: 'ai', spec: 'wolf' }],
       personalities: [null, 'vengeful', null] });

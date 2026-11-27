@@ -125,9 +125,9 @@ impl App {
             ("GET", "/api/options") => Ok(ok(json!({
                 "maps": self.list_maps(),
                 "agent_kinds": ai::AGENT_KINDS,
-                "default_rules": RulesConfig::default(),
+                "default_rules": RulesConfig::standard(),
                 "personalities": ai::attitudes::PERSONALITIES,
-                "difficulties": ["off", "easy", "normal", "hard"],
+                "difficulties": ["off", "easy", "normal", "hard", "expert"],
             }))),
             ("POST", "/api/validate") => {
                 let v = json_body()?;
