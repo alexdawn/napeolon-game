@@ -613,3 +613,18 @@ Neutral in score (both within ±0.02) and worse in attrition with escalating car
 ## Compressed run logs (2026-11-26)
 
 Run logs older than an hour were gzipped in place (`pigz`), which took the runs folders from about 35 GB to 6 GB. Everything that reads logs accepts `.jsonl.gz`: the viewer (by gzip magic bytes, via `DecompressionStream`), `arena features` (directories are searched for `*.jsonl` and `*.jsonl.gz`), tournament `--resume` (a log gzipped after it finished still counts), and the Python stats tools (`tools/logio.py`). To compress new runs: `find runs/x -name '*.jsonl' -print0 | xargs -0 pigz`.
+
+## Naval invasion follow-up waves (2026-11-27)
+
+Details and full tables are in `docs/rules-naval.md` ("Follow-up waves").
+
+**Added:**
+- `greedy:inv_waves` (default off) with `inv_safety` (1.0). After a landing, the plan places reinforcements on our weakest territory on the island and ferries spare port armies over; the escort clears a blocked ferry sea when the odds allow. It stops once every territory of ours there is safe: armies / (land + amphibious threat + the neighbours' next reinforcements + 1) ≥ `inv_safety`.
+- `tools/island_stats.py`: islands taken and held, beachheads, seats eliminated and turn-limit rate per agent, from logs.
+
+**Why the WIP waves phase never ran:** it ended when the landing sea held enemy fleets, which it almost always does after a landing. Placing on the beachhead needs no ship. A further 6 of 15 beachheads fall on the defender's next turn, before any wave.
+
+**Results** (160 games per pairing):
+- Archipelago, all games at the turn limit: on vs off 0.499. Against old 0.418 (off 0.430), wolf 0.797 (0.796), hahn 0.505 (0.459). Islands held go up by 10–20%: 138 vs 124 against old, 198 vs 167 against hahn.
+- Twin-seas-naval: neutral everywhere (on vs off 0.501; turn-limit rates the same).
+- **The stalemate is economic, not tactical.** Rule experiments (waves vs old): bigger transports (6 or 10) give plans 13.5–14 territories a seat against 6–6.5, but every game still hits the turn limit. Fixed cards change nothing. Only upkeep together with bigger transports ends games: upkeep income − ⌊armies/10⌋ + fixed cards + capacity 6 gives 26 of 160 decisive, all won by the invader. Upkeep was a throwaway hack, reverted; no default rules were changed.

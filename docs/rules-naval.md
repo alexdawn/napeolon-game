@@ -213,9 +213,66 @@ Placement scores (turn-limit games rank by territories, then armies) understate 
 - **Twin-seas-naval:** plans tie the old play head-to-head, and games are more often decisive (63 vs 73 of 80 self-play games hit the turn limit). Against wolf the old one-turn play was better (0.495 vs 0.452, about 1.5 se; 8,014 beachheads vs 479). Short straits suit quick single landings, and plans retreat often there: 11,030 armies unloaded at home against wolf.
 
 **Next:**
-- Plans with several steps: follow a beachhead up with reinforcement waves from the port, and keep the plan going until the island falls.
+- ~~Plans with several steps: follow a beachhead up with reinforcement waves from the port~~ (done: `inv_waves`, below; neutral on score).
 - Late-game economics on archipelagos: a decisive game probably needs rules (a stack cap, upkeep, or larger transports) as much as a smarter attacker.
 - Cut retreat churn on twin-seas: load only when the landing coast can't be reinforced by land.
+
+### Follow-up waves (2026-11-27)
+
+`greedy:inv_waves` (default **off**; `inv_safety`, default 1.0). After the landing turn the plan goes on instead of ending:
+- **Reinforce:** all placements on our weakest territory on the island (the lowest safety).
+- **Attack:** loaded transports sail to the ferry sea and unload; the next wave loads from the port's coasts (each coast keeps its own threat as a reserve); empty transports go back to the staging sea. When enemy fleets sit in the ferry sea, the escort enters it one fleet at a time if it clears the sea with P ≥ 0.6. Otherwise nothing sails, and anything aboard is unloaded on the port.
+- **Fortify:** spare stacks move to the port, as before the landing.
+- **Safety** of a territory: armies / (land threat + amphibious threat from `sea.rs` + the largest next reinforcement of a neighbouring enemy + 1).
+- **Ending:** every territory of ours on the island reaches `inv_safety`, or the beachhead is lost, or `inv_turns` own turns pass (anything aboard is delivered first). After that, normal play takes the rest of the island over land.
+- A home emergency hands reinforce and fortify back to normal play, as before.
+
+**Why the WIP phase almost never ran:** the first version also ended when no coast of ours on the island could be reached through a sea free of enemy fleets. After a landing, the defender's own fleets almost always move into the landing sea. Traces (4 self-play games): of 15 plans that ended after a landing, 8 ended for that reason, 6 because the beachhead had fallen before our next turn, and 1 because it was safe. Placing on the beachhead needs no ship, so a blocked sea now only stops the ferrying. With that fix, 11 of 17 plans end safe and 5 end because the beachhead fell. Waves can't help those 5, since the beachhead falls on the defender's turn right after the landing.
+
+**Results** (80 deals = 160 games per pairing, same seeds for waves on and off; held = regions owned at the end that the seat didn't start with, taken = regions it came to own whole at some point; `tools/island_stats.py`).
+
+Archipelago (`deal_regions`). Every game hits the turn limit, so there are no decisive games:
+
+| matchup | waves on | waves off |
+|---|---|---|
+| vs `invasions=false` | 0.418 ± .023; draw 0.493; held 138 (taken 149) vs 16 | 0.430 ± .024; draw 0.495; held 124 (140) vs 19 |
+| vs wolf | 0.797 ± .014; draw 0.545; held 425 (491); 44 wolf seats out | 0.796 ± .014; draw 0.527; held 404 (464); 29 wolf seats out |
+| vs hahn | 0.505 ± .025; draw 0.490; held 198 (229) | 0.459 ± .025; draw 0.495; held 167 (188) |
+| on vs off | 0.499 ± .021; draw 0.496; held 78 vs 68; taken 98 vs 95 | 0.501 |
+
+`inv_safety` sweep, waves on vs off on the archipelago: 0.6 → 0.505 (held 69 vs 64), 1.0 → 0.499 (78 vs 68), 1.5 → 0.504 (82 vs 67), 2.5 → 0.509 (84 vs 68). All are within noise on score, and islands held rise a little with the threshold.
+
+Twin-seas-naval:
+
+| matchup | waves on | waves off |
+|---|---|---|
+| vs `invasions=false` | 0.505 ± .020; draw 0.519; decisive 0.566 (66); 127/160 TL | 0.506 ± .020; draw 0.516; decisive 0.559 (62); 129/160 TL |
+| vs wolf | 0.458 ± .021; draw 0.501; decisive 0.611 (60); 130/160 TL | 0.463 ± .021; draw 0.502; decisive 0.599 (54); 133/160 TL |
+| vs hahn | 0.516 ± .020; draw 0.552; decisive 0.646 (82); 119/160 TL | 0.509 ± .020; draw 0.546; decisive 0.643 (84); 118/160 TL |
+| on vs off | 0.501 ± .021; draw 0.501; decisive 0.521 (48); 136/160 TL | 0.499 |
+
+(Decisive scores count seat-games, so (66) is 33 decisive games.)
+
+**Conclusion:** waves hold about 10–20% more islands (archipelago: 138 vs 124 against old, 425 vs 404 against wolf, 198 vs 167 against hahn) and may help against hahn (+0.046, under 2 se). Elsewhere they are neutral on score, and they don't touch the stalemate: still 160/160 turn-limit games on the archipelago. That is why the flag stays off by default.
+
+**The archipelago stalemate is economic.** With waves on against old, landings won by 25-round bucket (40 games) are 165, 70, 20, 2, then nothing after round 100. At the end the four players hold about 6,800 armies between them. Rule experiments, waves on vs `invasions=false`, 160 games each. Upkeep was a throwaway environment-variable hack, since reverted: income − ⌊own armies / d⌋, at least 1.
+
+| rules | score | draw | TL | decisive games | held (waves / old) | territories | old seats out |
+|---|---|---|---|---|---|---|---|
+| default | 0.418 | 0.493 | 160 | 0 | 138 / 16 | 10.6 / 9.4 | 0 |
+| fixed cards | 0.418 | 0.489 | 160 | 0 | 134 / 20 | 10.5 / 9.5 | 0 |
+| transports carry 6 | 0.612 | 0.495 | 160 | 0 | 299 / 15 | 13.5 / 6.5 | 14 |
+| transports carry 10 | 0.651 | 0.519 | 160 | 0 | 302 / 21 | 14.1 / 5.9 | 29 |
+| fixed + carry 6 | 0.612 | 0.482 | 160 | 0 | 357 / 12 | 13.9 / 6.1 | 24 |
+| upkeep d=20 | 0.469 | 0.502 | 160 | 0 | 150 / 8 | 11.2 / 8.8 | 4 |
+| upkeep 20 + carry 6 | 0.660 | 0.523 | 157 | 3 | 400 / 22 | 13.9 / 6.1 | 36 |
+| upkeep 20 + fixed + carry 6 | 0.640 | 0.535 | 148 | 12 | 479 / 17 | 14.7 / 5.3 | 69 |
+| upkeep 10 + fixed + carry 6 | 0.637 | 0.552 | 134 | 26 (all won by waves) | 507 / 21 | 15.0 / 5.0 | 95 |
+
+- Bigger transports keep conquest going late (carry 10: landings won per bucket 330, 205, 87, 42, 23, 13, 7, 3) and double the plans' territorial edge, but no game ends.
+- Fixed cards alone change nothing: the end-of-game army total only drops from ~6,800 to ~5,700.
+- Upkeep is what makes games end, and only together with bigger transports.
+- Under these rules, waves on vs off is still a tie: carry 6 gives 0.486 ± .021; upkeep 10 + fixed + carry 6 gives 0.497 ± .020 (5 decisive games).
 
 **Viewer:** naval logs replay in the viewer (`viewer/README.md`, "Naval games"): sea zones, coast links and sea lanes on the map, per-owner ship badges with cargo, ship moves and landings in the turn trail, and action-log text for every naval action and event. Demo games are in `viewer/samples/naval-*.jsonl`.
 

@@ -27,8 +27,15 @@
 //!   With a home emergency (a territory threatened by much more than it holds), reinforcements go
 //!   to normal play that turn and the plan waits.
 //!
-//! Done: once we own a territory in the target region the plan ends, and normal play (land
-//! borders now) takes over.
+//! Done: the plan ends after its landing turn, and normal play (land borders now) takes over.
+//!
+//! **Waves** (`inv_waves`, default off): after the landing the plan goes on. Each turn it
+//! places reinforcements on our weakest territory on the island, ferries spare port armies over
+//! (the escort clears an enemy fleet out of the ferry sea when the odds allow), and brings empty
+//! transports back, until every territory of ours on the island reaches safety `inv_safety`
+//! (armies over land and amphibious threat plus the neighbours' next reinforcements, +1), the
+//! beachhead is lost, or `inv_turns` own turns pass. Normal play then takes the rest of the
+//! island.
 
 use crate::greedy::{odds, GreedyAgent};
 use crate::sea::SeaMap;
@@ -97,7 +104,18 @@ struct Status {
     /// Waves phase (after the landing): the territory of ours on the island to reinforce and
     /// the sea to reach it by, and whether the island is safe (deliver what is aboard, then
     /// end).
-    waves: Option<(TerritoryId, SeaId, bool)>,
+    waves: Option<Wave>,
+}
+
+/// The waves phase's targets this turn.
+#[derive(Clone, Copy, Debug)]
+struct Wave {
+    /// Our weakest territory on the island (placements go there).
+    place: TerritoryId,
+    /// Where a wave is ferried: territory and sea (the port's sea when there is none).
+    ferry: (TerritoryId, SeaId),
+    /// The island is safe (or the phase ran out): deliver what is aboard, then end.
+    done: bool,
 }
 
 thread_local! {
@@ -441,21 +459,47 @@ impl GreedyAgent {
         let np = s.num_players as u32;
         let cap = s.rules.naval.transport_capacity;
         let zone = plan.zone;
-        let owned: Vec<TerritoryId> = s.map.region_members(plan.region).iter().copied().filter(|&t| s.owner[t as usize] == me).collect();
-        let weakest = owned.iter().filter_map(|&t| self.inv_safety_of(s, sea, t)).fold(f64::INFINITY, f64::min);
-        // The weakest of ours on the island that a wave can reach this turn.
-        let target = owned
+        let owned: Vec<TerritoryId> = s
+            .map
+            .region_members(plan.region)
             .iter()
-            .filter_map(|&t| {
-                let y = s.map.coast_seas(t).iter().copied().filter(|&y| sea.d(zone, y) <= sea.moves && !s.enemy_fleets_in(y, me)).min_by_key(|&y| sea.d(zone, y))?;
-                Some((t, y, self.inv_safety_of(s, sea, t).unwrap_or(f64::INFINITY)))
+            .copied()
+            .filter(|&t| s.owner[t as usize] == me)
+            .collect();
+        let safety = |t| self.inv_safety_of(s, sea, t).unwrap_or(f64::INFINITY);
+        // The weakest of ours on the island: placements go there directly.
+        let weakest = owned
+            .iter()
+            .map(|&t| (t, safety(t)))
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        // Where a wave can be ferried: the weakest territory with a coast in sailing range,
+        // preferring seas free of enemy fleets (a blocked one may be cleared by the escort).
+        let ferry = owned
+            .iter()
+            .flat_map(|&t| {
+                s.map
+                    .coast_seas(t)
+                    .iter()
+                    .copied()
+                    .filter(|&y| sea.d(zone, y) <= sea.moves)
+                    .map(move |y| (t, y))
             })
-            .min_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
-        let done = weakest >= self.cfg.inv_safety || target.is_none() || s.turn.saturating_sub(landed) > self.cfg.inv_turns * np;
-        let aboard = s.ships.iter().any(|sh| sh.owner == me && sh.kind == ShipKind::Transport && sh.cargo > 0);
+            .min_by(|a, b| {
+                (s.enemy_fleets_in(a.1, me), safety(a.0), sea.d(zone, a.1), a.0)
+                    .partial_cmp(&(s.enemy_fleets_in(b.1, me), safety(b.0), sea.d(zone, b.1), b.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        let done = weakest.is_none_or(|w| w.1 >= self.cfg.inv_safety)
+            || s.turn.saturating_sub(landed) > self.cfg.inv_turns * np;
+        let aboard = s
+            .ships
+            .iter()
+            .any(|sh| sh.owner == me && sh.kind == ShipKind::Transport && sh.cargo > 0);
         if done && !aboard {
             return None;
         }
+        let place = weakest.map_or(port, |w| w.0);
+        let (ft, fy) = ferry.unwrap_or((place, zone));
         let mut st = Status {
             plan: plan.clone(),
             best: Landing { t: port, y: zone, k: 0, defenders: 0 },
@@ -469,8 +513,8 @@ impl GreedyAgent {
             cost: 0.0,
             readiness: 0.0,
             emergency: false,
-            retreat: target.is_none(),
-            waves: Some(target.map_or((port, zone, true), |(t, y, _)| (t, y, done))),
+            retreat: aboard && ferry.is_none_or(|f| !wave_sea_open(s, sea, me, zone, f.1)),
+            waves: Some(Wave { place, ferry: (ft, fy), done }),
         };
         for sh in s.ships.iter().filter(|sh| sh.owner == me && sh.zone == zone && sh.kind == ShipKind::Transport) {
             st.transports += 1;
@@ -488,41 +532,55 @@ impl GreedyAgent {
     }
 
     /// The waves phase's action now.
-    fn inv_wave_action(&self, s: &GameState, st: &Status, legal: &[Action], (target, y, done): (TerritoryId, SeaId, bool)) -> Option<Action> {
+    fn inv_wave_action(&self, s: &GameState, st: &Status, legal: &[Action], w: Wave) -> Option<Action> {
         let me = s.current;
         let cap = s.rules.naval.transport_capacity;
         let zone = st.plan.zone;
         let port = self.inv_port(s, zone)?;
         let legal_has = |a: &Action| legal.contains(a);
         let sea = SeaMap::new(s)?;
-        let next_hop = |from: SeaId, to: SeaId| s.map.sea_neighbours(from).iter().copied().filter(|&n| sea.d(n, to) < sea.d(from, to) && !s.enemy_fleets_in(n, me)).min();
-        match s.phase {
-            Phase::Reinforce | Phase::PlaceAfterTrade if !done && !st.emergency => legal
+        let (ft, fy) = w.ferry;
+        // Next sea toward `to`; transports avoid enemy fleets, fleets may enter `to` to fight.
+        let next_hop = |from: SeaId, to: SeaId, fight: bool| {
+            s.map
+                .sea_neighbours(from)
                 .iter()
-                .filter(|a| matches!(a, Action::Place { territory, .. } if *territory == target))
+                .copied()
+                .filter(|&n| sea.d(n, to) < sea.d(from, to) && (!s.enemy_fleets_in(n, me) || (fight && n == to)))
+                .min()
+        };
+        let try_a = |a: Action| legal_has(&a).then_some(a);
+        match s.phase {
+            Phase::Reinforce | Phase::PlaceAfterTrade if !w.done && !st.emergency => legal
+                .iter()
+                .filter(|a| matches!(a, Action::Place { territory, .. } if *territory == w.place))
                 .max_by_key(|a| if let Action::Place { count, .. } = a { *count } else { 0 })
                 .copied(),
             Phase::Attack => {
-                // Deliver what is aboard: unload on the island (or, with nowhere to go, on the
-                // port), sailing there first.
-                let ready = |sh: &&engine::Ship| sh.owner == me && sh.kind == ShipKind::Transport && sh.cargo > 0 && sh.loaded_turn != s.turn;
-                for sh in s.ships.iter().filter(ready) {
-                    let (dest_t, dest_y) = if st.retreat { (port, zone) } else { (target, y) };
-                    if sh.zone == dest_y {
-                        let a = Action::Unload { ship: sh.id, to: dest_t };
-                        if legal_has(&a) {
+                // Clear the ferry sea with the escort, one fleet at a time, while the odds hold.
+                if !st.retreat && s.enemy_fleets_in(fy, me) && wave_sea_open(s, &sea, me, zone, fy) {
+                    for sh in s.ships.iter().filter(|sh| sh.owner == me && sh.kind == ShipKind::Fleet && sh.zone == zone && sh.moves_left > 0) {
+                        if let Some(a) = next_hop(sh.zone, fy, true).and_then(|n| try_a(Action::MoveShip { ship: sh.id, to: n })) {
                             return Some(a);
-                        }
-                    } else if sh.moves_left > 0 && sea.d(sh.zone, dest_y) <= sh.moves_left {
-                        if let Some(n) = next_hop(sh.zone, dest_y) {
-                            let a = Action::MoveShip { ship: sh.id, to: n };
-                            if legal_has(&a) {
-                                return Some(a);
-                            }
                         }
                     }
                 }
-                if !done {
+                // Deliver what is aboard: unload on the island (or, when the sea is shut, on
+                // the port), sailing there first.
+                let ready = |sh: &&engine::Ship| sh.owner == me && sh.kind == ShipKind::Transport && sh.cargo > 0 && sh.loaded_turn != s.turn;
+                let (dest_t, dest_y) = if st.retreat { (port, zone) } else { (ft, fy) };
+                for sh in s.ships.iter().filter(ready) {
+                    if sh.zone == dest_y {
+                        if let Some(a) = try_a(Action::Unload { ship: sh.id, to: dest_t }) {
+                            return Some(a);
+                        }
+                    } else if sh.moves_left > 0 && sea.d(sh.zone, dest_y) <= sh.moves_left {
+                        if let Some(a) = next_hop(sh.zone, dest_y, false).and_then(|n| try_a(Action::MoveShip { ship: sh.id, to: n })) {
+                            return Some(a);
+                        }
+                    }
+                }
+                if !w.done && !st.retreat {
                     // Load the next wave from the port's coasts (keeping a reserve against
                     // their own threat).
                     if let Some(sh) = s.ships.iter().find(|sh| sh.owner == me && sh.zone == zone && sh.kind == ShipKind::Transport && !sh.moved && sh.cargo < cap) {
@@ -536,25 +594,21 @@ impl GreedyAgent {
                             .filter(|x| x.1 > 0)
                             .max_by_key(|x| (x.1, std::cmp::Reverse(x.0)));
                         if let Some((from, spare)) = best {
-                            let a = Action::Load { ship: sh.id, from, count: (cap - sh.cargo).min(spare) };
-                            if legal_has(&a) {
-                                return Some(a);
-                            }
-                        }
-                    }
-                    // Bring empty transports back to the staging sea.
-                    for sh in s.ships.iter().filter(|sh| sh.owner == me && sh.kind == ShipKind::Transport && sh.cargo == 0 && sh.zone != zone && sh.moves_left > 0) {
-                        if let Some(n) = next_hop(sh.zone, zone) {
-                            let a = Action::MoveShip { ship: sh.id, to: n };
-                            if legal_has(&a) {
+                            if let Some(a) = try_a(Action::Load { ship: sh.id, from, count: (cap - sh.cargo).min(spare) }) {
                                 return Some(a);
                             }
                         }
                     }
                 }
+                // Bring empty transports back to the staging sea.
+                for sh in s.ships.iter().filter(|sh| sh.owner == me && sh.kind == ShipKind::Transport && sh.cargo == 0 && sh.zone != zone && sh.moves_left > 0) {
+                    if let Some(a) = next_hop(sh.zone, zone, false).and_then(|n| try_a(Action::MoveShip { ship: sh.id, to: n })) {
+                        return Some(a);
+                    }
+                }
                 None
             }
-            Phase::Fortify if !done && !st.emergency => {
+            Phase::Fortify if !w.done && !st.emergency => {
                 let comp = s.owned_components(me);
                 let (from, count) = s
                     .owned_by(me)
@@ -984,6 +1038,16 @@ fn escort_need(s: &GameState, sea: &SeaMap, me: engine::PlayerId, zone: SeaId) -
         .unwrap_or(MAX_ESCORT)
 }
 
+/// Can a wave reach sea `y` from `zone`: free of enemy fleets, or our fleets in `zone` clear
+/// them (entering one at a time) with P >= 0.6.
+fn wave_sea_open(s: &GameState, sea: &SeaMap, me: engine::PlayerId, zone: SeaId, y: SeaId) -> bool {
+    if !s.enemy_fleets_in(y, me) {
+        return true;
+    }
+    let theirs: u32 = (0..s.num_players).filter(|&q| q != me).map(|q| sea.fleets(q, y)).sum();
+    crate::sea::chain_clear(s, sea.fleets(me, zone), theirs) >= 0.6
+}
+
 /// The plan's state for one decision (opaque outside this module).
 pub(crate) struct InvasionStatus(Status);
 
@@ -1045,7 +1109,7 @@ mod debug_waves {
         let rules: RulesConfig = serde_json::from_str(r#"{"setup":"deal_regions"}"#).unwrap();
         let mut counts = std::collections::BTreeMap::new();
         for seed in 0..4 {
-            let mut agents: Vec<GreedyAgent> = (0..4).map(|_| GreedyAgent::new(GreedyConfig::default())).collect();
+            let mut agents: Vec<GreedyAgent> = (0..4).map(|_| GreedyAgent::new(GreedyConfig { inv_waves: true, ..GreedyConfig::default() })).collect();
             let mut s = GameState::new(map.clone(), Arc::new(rules.clone()), 4, seed);
             for (i, a) in agents.iter_mut().enumerate() {
                 a.new_game(i as u8, &s, seed);
@@ -1063,13 +1127,17 @@ mod debug_waves {
                             let saf: Vec<Option<f64>> = owned.iter().map(|&t| agents[p].inv_safety_of(&s, &sea, t)).collect();
                             let key = if owned.is_empty() { "ended: lost" } else if saf.iter().all(|x| x.is_none_or(|v| v >= 1.0)) { "ended: safe" } else { "ended: other" };
                             *counts.entry(key.to_string()).or_insert(0) += 1;
+                            let zone = plan.zone;
+                            let reach: Vec<String> = owned.iter().map(|&t| format!("{t}:{:?}", s.map.coast_seas(t).iter().map(|&y| (y, sea.d(zone, y), s.enemy_fleets_in(y, me))).collect::<Vec<_>>())).collect();
+                            let aboard = s.ships.iter().filter(|sh| sh.owner == me && sh.kind == engine::ShipKind::Transport && sh.cargo > 0).count();
+                            eprintln!("DROP turn {} p{p} zone {zone} moves {} port {:?} reach {reach:?} aboard {aboard} phase {:?}", s.turn, sea.moves, agents[p].inv_port(&s, zone), s.phase);
                             if seed == 0 { eprintln!("turn {} p{p} landed {lt} at {turn}: owned {owned:?} safety {saf:?} owner of landed {}", s.turn, s.owner[lt as usize]); }
                         }
                     }
                 }
                 let info = agents[p].inv_override(&s, &legal).and_then(|(st, a)| st.0.waves.map(|w| (w, a)));
                 let a = agents[p].act(s.observe(s.current), &legal, &ActContext::default()).action;
-                if let Some(((t, _, done), pa)) = info {
+                if let Some((super::Wave { place: t, done, .. }, pa)) = info {
                     let kind = format!("{:?}", a).split(' ').next().unwrap().to_string();
                     let from_plan = pa == Some(a);
                     *counts.entry(format!("waves done={done} plan={from_plan} {kind}")).or_insert(0) += 1;

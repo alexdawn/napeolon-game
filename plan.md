@@ -326,8 +326,9 @@ Paused by the user to make room for attitudes and difficulty (branch `attitudes`
 
 **Naval follow-up waves** (branch `naval-heuristics`, worktree `../strategy-game-naval2`)
 - Done, not merged: multi-turn invasion plans (`c5afb4d`, `greedy:invasions`, default on). Archipelago: islands taken 95 vs 19, beats Wolf .81 and Hahn .43, but every game still hits the turn limit and it loses head-to-head to old greedy (.39) on the turn-limit tie-break (draw score level).
-- WIP (`8ab22ba`): follow-up waves in `greedy_invasion.rs`: after a landing, keep sending waves from the staging port until the beachhead's safety score passes a threshold (flag `greedy:inv_waves`). Found: the waves phase almost never runs because plans end right after the landing turn; was adding trace output to find why.
-- To do: fix plan ending, measure (islands taken and held, turn-limit rate, decisive games; draw score next to the main score), then consider a rule change for the archipelago stalemate (stack cap, upkeep or bigger transports).
+- Done, not merged: follow-up waves (`greedy:inv_waves`, default off; `inv_safety` 1.0). The WIP phase never ran because it ended whenever enemy fleets sat in the landing sea; now placements go straight to the beachhead and only the ferrying waits. Neutral on score on both maps (on vs off 0.499 / 0.501); 10–20% more islands held on the archipelago; still 100% turn limit there. See `docs/rules-naval.md`, "Follow-up waves".
+- Rule experiments (archipelago, waves vs old): bigger transports (6–10) alone: 0% decisive. Upkeep (income − armies/10) + fixed cards + transports of 6: 16% decisive (26/160, all won by the invader). Upkeep was an env-var hack, reverted.
+- To do (needs the user's decision): an upkeep rule option (off by default) and an archipelago rules preset with bigger transports; try a stack cap. Hold beachheads better at landing time (6 of 15 fall on the defender's next turn, before any wave).
 
 **Human play on naval maps** (branch `human-naval`, worktree `../strategy-game-human-naval`): finished (`d6e987d`), not merged. Open questions: one marker per ship (suggested yes); moves left in the log (suggested not yet).
 

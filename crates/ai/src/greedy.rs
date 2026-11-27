@@ -120,7 +120,7 @@ pub struct GreedyConfig {
     /// After a landing, keep the plan going with reinforcement waves (income placed on the
     /// island, spare port armies ferried over) until the island's weakest territory of ours
     /// reaches `inv_safety`.
-    #[serde(skip_serializing_if = "is_true")]
+    #[serde(skip_serializing_if = "is_false")]
     pub inv_waves: bool,
     /// Safety at which the waves stop: armies / (adjacent enemy armies + amphibious threat +
     /// the adjacent enemies' next reinforcements + 1).
@@ -163,6 +163,9 @@ fn is_default_commit_turns(x: &u32) -> bool {
 
 fn is_true(x: &bool) -> bool {
     *x
+}
+fn is_false(x: &bool) -> bool {
+    !*x
 }
 const RETREAT_P: f64 = 0.3;
 fn is_default_retreat(x: &f64) -> bool {
@@ -208,7 +211,7 @@ impl Default for GreedyConfig {
             inv_stuck: INV_STUCK,
             inv_max_turns: INV_MAX_TURNS,
             inv_exclusive: true,
-            inv_waves: true,
+            inv_waves: false,
             inv_safety: 1.0,
         }
     }
