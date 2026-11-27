@@ -117,6 +117,15 @@ pub struct GreedyConfig {
     /// the one-turn transport play runs while no plan is in force.
     #[serde(skip_serializing_if = "is_true")]
     pub inv_exclusive: bool,
+    /// After a landing, keep the plan going with reinforcement waves (income placed on the
+    /// island, spare port armies ferried over) until the island's weakest territory of ours
+    /// reaches `inv_safety`.
+    #[serde(skip_serializing_if = "is_true")]
+    pub inv_waves: bool,
+    /// Safety at which the waves stop: armies / (adjacent enemy armies + amphibious threat +
+    /// the adjacent enemies' next reinforcements + 1).
+    #[serde(skip_serializing_if = "is_one")]
+    pub inv_safety: f64,
 }
 
 const COMMIT_BONUS: f64 = 0.25;
@@ -199,6 +208,8 @@ impl Default for GreedyConfig {
             inv_stuck: INV_STUCK,
             inv_max_turns: INV_MAX_TURNS,
             inv_exclusive: true,
+            inv_waves: true,
+            inv_safety: 1.0,
         }
     }
 }
