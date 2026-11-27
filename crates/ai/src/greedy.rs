@@ -164,6 +164,10 @@ pub struct GreedyAgent {
     /// Naval commitments (target per loaded transport), kept by `act` only. A greedy used as
     /// a search policy never acts, so it plans without memory.
     pub(crate) commits: Vec<crate::greedy_naval::Commit>,
+    /// Public attitudes (`ActContext::attitudes`): scale target values by
+    /// `AttitudeView::attack_mult` of the acting player toward the owner. Set by `act`, or by
+    /// a search that uses greedy as its policy.
+    pub att: Option<std::sync::Arc<crate::attitudes::AttitudeView>>,
 }
 
 struct Scored {
@@ -198,7 +202,7 @@ fn argmax(cands: &[Scored]) -> usize {
 
 impl GreedyAgent {
     pub fn new(cfg: GreedyConfig) -> Self {
-        GreedyAgent { cfg, me: 0, commits: Vec::new() }
+        GreedyAgent { cfg, me: 0, commits: Vec::new(), att: None }
     }
 
     /// Value of conquering `to`, ignoring the cost of the battle. Reasons are collected into
@@ -232,6 +236,13 @@ impl GreedyAgent {
         if s.territory_count[owner as usize] == 1 {
             v += self.cfg.elimination_value + s.hands[owner as usize].len() as f64;
             say(&|| "eliminates player".into());
+        }
+        if let Some(att) = &self.att {
+            let m = att.attack_mult(me, owner);
+            if m != 1.0 {
+                v *= m;
+                say(&|| format!("attitude x{m:.2}"));
+            }
         }
         v
     }
@@ -749,6 +760,7 @@ impl Agent for GreedyAgent {
 
     fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
         let s = obs.state;
+        self.att = ctx.attitudes.clone();
         let cands = match self.decide(s, legal, ctx.trace) {
             Choice::Fixed(a) => return Decision::new(a),
             Choice::Scored(c) => c,

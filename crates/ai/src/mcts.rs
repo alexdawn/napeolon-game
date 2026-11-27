@@ -553,6 +553,11 @@ impl MctsAgent {
         let (mut untried, mut scored, mut priors): (Vec<usize>, Vec<(Action, f64)>, Vec<f64>) =
             (Vec::new(), Vec::new(), Vec::new());
         let quiet = ActContext::default();
+        // Attitudes: back up each player's utility (its own β, public) instead of its P(win),
+        // and let the greedy priors and rollouts weigh targets by each mover's attitudes.
+        let att = ctx.attitudes.clone();
+        self.greedy.att = att.clone();
+        let mut util = Vec::new();
 
         let mut it = 0;
         while it < iterations {
@@ -712,7 +717,11 @@ impl MctsAgent {
             sum_horizon += (s.turn - root_turn) as u64;
 
             // Backpropagation.
-            let r = self.evaluate(&s);
+            let mut r = self.evaluate(&s);
+            if let Some(v) = &att {
+                v.utilities(&r, &mut util);
+                std::mem::swap(&mut r, &mut util);
+            }
             for &id in &path {
                 let n = &mut self.nodes[id as usize];
                 n.visits += 1;

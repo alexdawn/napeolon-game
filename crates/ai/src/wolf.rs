@@ -88,13 +88,19 @@ impl Default for WolfConfig {
 
 pub struct WolfAgent {
     cfg: WolfConfig,
+    /// Public attitudes, when this seat plays by them (see `blitz_value`).
+    att: Option<std::sync::Arc<crate::attitudes::AttitudeView>>,
 }
 
 impl WolfAgent {
     pub fn new(cfg: WolfConfig) -> Self {
-        WolfAgent { cfg }
+        WolfAgent { cfg, att: None }
     }
 }
+
+/// With attitudes, a blitz on j gains `(attack_mult − 1) · P(win) · WOLF_ATTITUDE_UNIT`
+/// (about the evaluation value of a typical conquest).
+pub const WOLF_ATTITUDE_UNIT: f64 = 0.1;
 
 /// Plans in force for this decision.
 struct Plans {
@@ -280,6 +286,9 @@ impl WolfAgent {
         if plans.complete_target && plans.target == Some(s.map.region_of(to)) {
             v += self.cfg.w_plan_continent * p;
         }
+        if let Some(att) = &self.att {
+            v += (att.attack_mult(me, owner) - 1.0) * p * WOLF_ATTITUDE_UNIT;
+        }
         v
     }
 
@@ -339,8 +348,9 @@ impl Agent for WolfAgent {
     fn config(&self) -> serde_json::Value {
         serde_json::to_value(&self.cfg).unwrap()
     }
-    fn act(&mut self, obs: Observation, legal: &[Action], _ctx: &ActContext) -> Decision {
+    fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
         let s = obs.state;
+        self.att = ctx.attitudes.clone();
         if let Some(t) = best_trade(s, legal) {
             return Decision::new(t);
         }

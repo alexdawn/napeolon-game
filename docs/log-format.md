@@ -182,6 +182,20 @@ This line holds per-player summary stats, so charts can be drawn without replayi
 
 Arrays are indexed by seat. `income` is the reinforcement each player would get at the start of their next turn, not counting cards.
 
+#### `attitudes` (optional)
+
+Only in games where some seat has an attitude role (docs/attitudes.md); logs without it read as before. The header's `players[].config` then has an `attitude` object for those seats: `{"role":"ai","personality":{...}}` or `{"role":"human","difficulty":"easy"}`.
+
+```json
+"attitudes":{"beta":[[0,-0.12,0.05],[0,0,0],[0.3,-0.2,0]],"p_win":[0.41,0.33,0.26],
+  "incidents":[{"turn":3,"from":0,"to":2,"delta":-0.087,"kind":"bonus","region":"Westmarch","text":"broke its Westmarch bonus"},
+               {"turn":3,"from":0,"to":1,"delta":0.012,"kind":"help","victims":[2],"text":"hit P2"}]}
+```
+
+- `beta[i][j]`: seat i's attitude toward seat j at the end of the turn (positive friendly, negative hostile). Rows of seats without attitudes (humans, plain agents) are 0.
+- `p_win[p]`: P(win) from the learned evaluation at the start of the turn (0 for eliminated players).
+- `incidents`: what moved an attitude during the turn, each at least 0.003 in P(win). `from` acted, `to` is the seat whose attitude it moves, `delta` is the change in `to`'s P(win) (negative is harm). `kind` is `bonus` (broke a region bonus, with `region`), `took` (took a territory, with `territory`), `attacked` (an attack without a conquest), `help` (hit someone else, listed in `victims`, which raised `to`'s P(win)) or `retook` (`to` took back a territory `from` had taken; half that harm is forgiven). `text` says what `from` did, as `to` would put it; incidents are only logged toward seats with attitudes.
+
 ### Naval games (version 2)
 
 Games on a map with sea zones (see `docs/rules-naval.md`) write `"version": 2, "ruleset": "naval"` in the header. Everything above still applies; version 2 adds:
