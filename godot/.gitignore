@@ -1,0 +1,4 @@
+# Godot import cache and the built Rust library (tools/godot_build.sh)
+.godot/
+bin/
+/screenshots/

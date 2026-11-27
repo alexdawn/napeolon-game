@@ -1,0 +1,19 @@
+[package]
+name = "strategy-godot"
+description = "Godot 4 bindings (gdext) for the engine: MapData now, sessions and replays later"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+name = "strategy_godot"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+engine = { path = "../engine" }
+serde.workspace = true
+serde_json.workspace = true
+earcut = "=0.4.12"
+# Pinned: gdext still breaks its API between minor versions. `api-4-6` selects the prebuilt
+# Godot 4.6 extension API, so no libclang or Godot binary is needed at build time.
+godot = { version = "=0.5.6", features = ["api-4-6"] }

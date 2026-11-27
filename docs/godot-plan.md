@@ -1,6 +1,6 @@
 # Plan: a Godot front end for the Rust engine and agents
 
-Status: draft for review (2026-11-27). Nothing here is built yet. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
+Status: accepted; M0 (except the `play` split) and M1 built on branch `godot` (2026-11-27), see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
 
 Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, then (2) plays every ruleset the engine has (classic, naval, Napoleonic, later the Europe scenario) with humans and AI seats. The Rust crates stay the only implementation of the rules and the agents. The arena keeps running headless from the same crates.
 
@@ -9,6 +9,29 @@ Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, 
 - Godot **4.6.1** stable: binary at `~/Downloads/Godot_v4.6.1-stable_linux.x86_64` (not on PATH), export templates in `~/.local/share/godot/export_templates/4.6.1.stable`. Your other projects (`~/rail`, `~/signal`) are GDScript on the GL Compatibility renderer, and `~/signal` already has a web export.
 - Rust 1.100 stable at `~/.cargo/bin`.
 - Current upstream: Godot 4.6.3 is the latest maintenance release, and 4.7 is in beta. godot-rust (**gdext**) is on the **0.5.x** line, which supports Godot 4.2 and later, 4.6 included.
+
+## Progress
+
+### M0 and M1 (branch `godot`, 2026-11-27)
+
+Built and checked:
+- **`crates/godot`** (package `strategy-godot`, lib `strategy_godot`, `cdylib` + `rlib`). Pinned `godot = "=0.5.6"` with feature **`api-4-6`**: gdext 0.5 ships prebuilt extension APIs selected by `api-4-2` … `api-4-7` features, so no libclang or Godot binary is needed to build. Any 4.6.x runtime works with it (the runtime banner shows `API v4.6.stable, runtime v4.6.1`). Triangulation uses `earcut = "=0.4.12"`. Depends only on `engine` for now.
+- It is a workspace member but **not a default member**, so `cargo test` / `cargo test --release` at the root build and test only engine, ai, arena and play, as before. Build it with `cargo build -p strategy-godot` or `tools/godot_build.sh`; its unit tests run with `cargo test -p strategy-godot` (they need no Godot). A first debug build of gdext takes about 2 minutes.
+- **`MapData`** (RefCounted): `MapData.load(map_path, shapes_path)` (empty shapes path: the sibling `.shapes.json` if present) goes through `engine::map::Map::load`. Exposes territories (name, region, label point, neighbours, coast seas), regions (name, bonus, members), adjacency, seas (name, position, neighbours, coasts), coast and sea-to-sea links, and from the shapes: rings, filled pieces (outer ring plus holes, triangulated in Rust), bbox, region-border and coast polylines, land edges vs sea lanes (the `shapes.js` analysis ported), `node_radius()` as the viewer sizes nodes, and hit tests `territory_at(pos)` (even-odd over rings, or nearest node on maps without shapes) and `sea_at(pos, radius)`. `MapData.list_maps(dir)` lists map files. Pure geometry lives in `crates/godot/src/geometry.rs` with tests, including one over every shaped map in `maps/` (triangle area matches the even-odd area; every label point hits its own territory).
+- **`godot/`**: Godot 4.6 project, GL Compatibility. `strategy.gdextension` points at `res://bin/libstrategy_godot.so`, which `tools/godot_build.sh` copies there (so the project doesn't depend on the cargo target dir). The map browser (`scripts/main.gd`, `map_view.gd`, `link_layer.gd`) draws every map in `maps/` at load time: a `Polygon2D` per filled piece (holes cut, multi-part territories), `Line2D` outlines, coasts and region borders kept at constant screen width, region-coloured flat fills, labels that scale with zoom (region names when territory names would be too small), dashed sea lanes, sea zones as markers with coast and sea links, and the node-and-edge drawing (region halos, dashed cross-region edges) for maps without shapes. Pan (drag), zoom (wheel, pinch), `F` to fit, hover tooltip (name, region and bonus, neighbours, coasts), click to select (resolved in Rust). A picker switches maps.
+- **Checks:** `tools/godot_check.sh` builds the library, imports the project and runs `godot/tests/smoke.gd` headless: every map loads, counts match the JSON (parsed separately in GDScript), node counts match (`Polygon2D` = pieces, `Line2D` = rings + border lines, labels), label points hit their territory, a click at the screen centre and the tooltip resolve. 238 checks pass. Screenshots of every map were taken with `-- --screenshot-all DIR` (needs a display; headless has no renderer).
+
+How to build and run: see `godot/README.md`. In short: `tools/godot_build.sh`, then `$GODOT --path godot --import` once, then `$GODOT --path godot`.
+
+Findings:
+- Label anchors: the maps' own `x, y` already lie inside their shapes on every shaped map (tested), so no pole-of-inaccessibility pass was needed.
+- Holes: 1 ring in Europe, 5 in Japan, none elsewhere. Earcut handles them; Godot's `Polygon2D.polygons` takes the triangles directly.
+- `japan-provinces.shapes.json` has many shared borders whose vertices don't match exactly, so the coast/border analysis splits them into many short runs (2,646 `Line2D`s vs 439 for GB) and some inland borders draw as coast. The web viewer does the same; it is a data issue for the map builder, not a renderer one.
+- 2D MSAA isn't supported on GL Compatibility (Godot warns), so lines are antialiased per draw call instead.
+- Godot 4.6.3: upgrading is a binary swap (same `api-4-6` feature) plus new export templates (about 1 GB) for M7. Not downloaded yet.
+
+Not done yet (deferred on purpose):
+- **The `play` split** (session code apart from its HTTP server) waits until the `difficulty` branch, which edits `crates/play`, has merged. It belongs to the start of M4, together with `GameSession`, which must stay a session interface (see "Keeping network multiplayer possible").
 
 ## 1. Integration options
 

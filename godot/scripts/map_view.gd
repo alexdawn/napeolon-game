@@ -1,0 +1,233 @@
+## Draws a map procedurally from a MapData (Rust): territory polygons, borders, labels, sea
+## zones and links, or nodes and edges for maps without shapes. Drawing only: every number
+## here (shapes, borders, which adjacencies are sea lanes, hit tests) comes from MapData.
+class_name MapView
+extends Node2D
+
+const LinkLayer := preload("res://scripts/link_layer.gd")
+
+## Flat region colours (the web viewer's --region-N palette), lightened for fills.
+const REGION_COLOURS := [
+	Color("#6b8fb3"), Color("#b3876b"), Color("#7aa37a"), Color("#a37aa3"),
+	Color("#b3a36b"), Color("#6ba3a3"), Color("#a36b6b"), Color("#8a8a8a"),
+]
+const OUTLINE := Color(1, 1, 1, 0.85)
+const COAST := Color("#77766f")
+const REGION_BORDER := Color("#45443f")
+const HIGHLIGHT := Color("#0b0b0b")
+const LABEL_FONT_SIZE := 16
+
+## Screen widths in pixels; Line2D widths are divided by the zoom to keep them constant.
+const OUTLINE_PX := 0.8
+const COAST_PX := 1.1
+const REGION_BORDER_PX := 2.2
+const HIGHLIGHT_PX := 2.5
+
+var data: MapData
+var node_radius := 10.0
+var name_size := 11.0  # territory name size in map units (as the viewer sizes it)
+var zoom := 1.0
+
+var territory_nodes: Array[Node2D] = []  # per territory: parent of its Polygon2D pieces
+var territory_labels: Array[Node2D] = []
+var region_labels: Array[Node2D] = []
+var sea_labels: Array[Node2D] = []
+var lines: Array[Line2D] = []  # every Line2D, with its screen width in meta "px"
+var links: LinkLayer
+var hovered := -1
+var selected := -1
+var _highlight: Node2D
+
+
+static func region_colour(r: int) -> Color:
+	return REGION_COLOURS[posmod(r, REGION_COLOURS.size())]
+
+
+static func fill_colour(r: int) -> Color:
+	return region_colour(r).lerp(Color.WHITE, 0.35)
+
+
+## Remove everything and draw `md`.
+func build(md: MapData) -> void:
+	for c in get_children():
+		remove_child(c)
+		c.queue_free()
+	territory_nodes.clear()
+	territory_labels.clear()
+	region_labels.clear()
+	sea_labels.clear()
+	lines.clear()
+	hovered = -1
+	selected = -1
+	data = md
+	node_radius = md.node_radius()
+	var spacing := node_radius / 0.32
+	name_size = clampf(spacing * 0.2, 7.0, 13.0) if md.has_shapes() else 11.5
+
+	var shapes := _layer("Shapes")
+	var outlines := _layer("Outlines")
+	var borders := _layer("Borders")
+	links = LinkLayer.new()
+	links.name = "Links"
+	add_child(links)
+	_highlight = _layer("Highlight")
+	var labels := _layer("Labels")
+
+	var n := md.territory_count()
+	for t in n:
+		var tn := Node2D.new()
+		tn.name = "T%d" % t
+		shapes.add_child(tn)
+		territory_nodes.append(tn)
+		var col := fill_colour(md.territory_region(t))
+		for k in md.territory_piece_count(t):
+			tn.add_child(_polygon(md.territory_piece_points(t, k), md.territory_piece_triangles(t, k), col))
+		for ring in md.territory_rings(t):
+			outlines.add_child(_line(ring, OUTLINE, OUTLINE_PX, true))
+	for l in md.coast_lines():
+		borders.add_child(_line(l, COAST, COAST_PX, false))
+	for l in md.region_border_lines():
+		borders.add_child(_line(l, REGION_BORDER, REGION_BORDER_PX, false))
+	links.setup(md, node_radius)
+
+	# Labels: territories at their label point (below the node on node maps), seas under
+	# their marker, regions at the centre of their label points (above them on node maps).
+	for t in n:
+		var lab := _label(md.territory_name(t), md.territory_label_point(t), Color("#1d1d1b"))
+		lab.name = "L%d" % t
+		labels.add_child(lab)
+		territory_labels.append(lab)
+	for z in md.sea_count():
+		var lab := _label(md.sea_name(z), md.sea_position(z), Color("#1f5f96"))
+		labels.add_child(lab)
+		sea_labels.append(lab)
+	for r in md.region_count():
+		var mem := md.region_members(r)
+		var c := Vector2.ZERO
+		var top := INF
+		for t in mem:
+			var p := md.territory_label_point(t)
+			c += p
+			top = minf(top, p.y)
+		c /= maxf(1.0, mem.size())
+		if not md.has_shapes():
+			c.y = top - node_radius * 1.6 - 10.0
+		var lab := _label(md.region_name(r).to_upper(), c, region_colour(r).darkened(0.45))
+		labels.add_child(lab)
+		region_labels.append(lab)
+	set_zoom(zoom)
+
+
+## Keep line widths and label sizes constant on screen, and thin out labels when zoomed out.
+func set_zoom(z: float) -> void:
+	zoom = z
+	for l in lines:
+		l.width = l.get_meta("px") / z
+	if links == null or data == null:
+		return
+	links.set_zoom(z)
+	var name_px := minf(14.0, name_size * z)
+	var show_names := name_px >= 7.0 or not data.has_shapes()
+	var label_scale := Vector2.ONE * (maxf(name_px, 9.0) / LABEL_FONT_SIZE / z)
+	# Names sit on the label point (shape maps) or under the marker (nodes and seas).
+	var below := 0.0 if data.has_shapes() else links.node_r() + 9.0 / z
+	for t in territory_labels.size():
+		var lab := territory_labels[t]
+		lab.visible = show_names
+		lab.scale = label_scale
+		lab.position = data.territory_label_point(t) + Vector2(0, below)
+	for zi in sea_labels.size():
+		var lab := sea_labels[zi]
+		lab.visible = show_names
+		lab.scale = label_scale
+		lab.position = data.sea_position(zi) + Vector2(0, links.sea_r() + 9.0 / z)
+	for lab in region_labels:
+		# Region names stand in for territory names when those are hidden (shape maps).
+		lab.visible = not show_names or not data.has_shapes()
+		lab.scale = Vector2.ONE * (12.0 / LABEL_FONT_SIZE / z)
+
+
+## Hover feedback: lighten the territory under the mouse.
+func set_hovered(t: int) -> void:
+	if t == hovered:
+		return
+	if hovered >= 0 and hovered < territory_nodes.size():
+		territory_nodes[hovered].modulate = Color.WHITE
+	hovered = t
+	if t >= 0 and t < territory_nodes.size():
+		territory_nodes[t].modulate = Color(1.12, 1.12, 1.12)
+	links.hovered = t
+	links.queue_redraw()
+
+
+## Selection outline (the territory's rings, or its node on node maps).
+func set_selected(t: int) -> void:
+	selected = t
+	for c in _highlight.get_children():
+		lines.erase(c)
+		c.queue_free()
+	links.selected = t
+	links.queue_redraw()
+	if t < 0 or data == null:
+		return
+	for ring in data.territory_rings(t):
+		_highlight.add_child(_line(ring, HIGHLIGHT, HIGHLIGHT_PX, true))
+	set_zoom(zoom)
+
+
+func map_rect() -> Rect2:
+	return Rect2(Vector2.ZERO, data.get_size()) if data else Rect2(0, 0, 1000, 700)
+
+
+func count_polygons() -> int:
+	var k := 0
+	for tn in territory_nodes:
+		k += tn.get_child_count()
+	return k
+
+
+func _layer(n: String) -> Node2D:
+	var l := Node2D.new()
+	l.name = n
+	add_child(l)
+	return l
+
+
+func _polygon(points: PackedVector2Array, tris: PackedInt32Array, col: Color) -> Polygon2D:
+	var p := Polygon2D.new()
+	p.polygon = points
+	var polys := []
+	for i in range(0, tris.size(), 3):
+		polys.append(PackedInt32Array([tris[i], tris[i + 1], tris[i + 2]]))
+	p.polygons = polys
+	p.color = col
+	return p
+
+
+func _line(points: PackedVector2Array, col: Color, px: float, closed: bool) -> Line2D:
+	var l := Line2D.new()
+	l.points = points
+	l.closed = closed
+	l.default_color = col
+	l.joint_mode = Line2D.LINE_JOINT_ROUND
+	l.set_meta("px", px)
+	l.width = px / zoom
+	lines.append(l)
+	return l
+
+
+## A label centred on `at`, drawn at a fixed font size and scaled by set_zoom().
+func _label(text: String, at: Vector2, col: Color) -> Node2D:
+	var holder := Node2D.new()
+	holder.position = at
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", LABEL_FONT_SIZE)
+	l.add_theme_color_override("font_color", col)
+	l.add_theme_color_override("font_outline_color", Color(1, 1, 1, 0.9))
+	l.add_theme_constant_override("outline_size", 5)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.add_child(l)
+	l.reset_size()
+	l.position = -l.size * 0.5
+	return holder
