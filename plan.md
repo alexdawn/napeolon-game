@@ -340,6 +340,18 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
 - Code that indexes per-player arrays by owner needs a guard, because a neutral owner isn't a player index. The places: stats, features, attitudes, viewer colours and the play page.
 - The alternative, a passive seat that never moves, needs no engine work. But it adds a turn slot and an extra placement to every result. It also enters the duplicate seat rotation, the learned evaluation's softmax, attitudes and MCTS. Every per-seat statistic would need it filtered out.
 
+**Update (2026-11-28, second round):**
+- **One scenario only.** No 6-nation variant and no land-only variant: the Napoleonic Europe game is the 7-nation scenario on `europe-naval`.
+- **Trade zones:** the Channel, North Sea, North Atlantic (Britain) and Iberian Atlantic (Spain), 1 each, to start. Add others later if needed: the Baltic, the Mediterranean.
+- **Reform instead of a timed or territorial lift:** Russia starts with a small income penalty and can *spend* points to "reform" and remove it. The Ottomans get the same mechanic (historically Selim III's Nizam-i Cedid reforms), with their own penalty and cost. Both are tuned in playtesting.
+- **Transport capacity 3** on Europe. Groups of ships fight as one side (combined fleet battles).
+- **Minor powers instead of true neutrals** (replaces decision 7). The neutral territories (German states, Italian states, Scandinavia) are held by a minor-powers seat, run by a cheap agent, not MCTS.
+  - The agent's weights are very different from the majors: hold and maintain its garrisons, and retake lost home territories. It never expands.
+  - Because minors act little and predictably, MCTS can model them with that fixed policy, without branching on them.
+  - Results and statistics must mark minor seats, so they're excluded from scoring and per-seat comparisons.
+  - Later: alliances and diplomacy with the minors.
+- **Greedy:** after all branches are merged, make the compactness fix the default (`compact_weight=1`, `attack_threshold=0.7`) together with the big-stack fix. Then regenerate the golden logs, redo the difficulty calibration, and refit the learned evaluation.
+
 **To playtest:**
 - per-nation balance (target 0.35–0.65 mean placement);
 - VP sudden death at 9 of 16 and the 30-round limit;
