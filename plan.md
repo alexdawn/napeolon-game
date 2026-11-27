@@ -329,7 +329,7 @@ Queued in two parts:
 1. Napoleonic play on any map, after the `difficulty` branch merges (it edits the same play files).
 2. The Europe scenario: nation choice, trade zones, reform, and later ship groups, after Europe phase 1 (and phase 4 for ship groups).
 
-**May be superseded:** the user is considering going straight to a Godot prototype instead of polishing the web play page. The plan for that is `docs/godot-plan.md`.
+**Superseded (2026-11-28):** the web play page is frozen; this UI will be built in the Godot prototype instead (`docs/godot-plan.md`, phase 2).
 
 # Europe ruleset: decisions and playtest questions (2026-11-28)
 

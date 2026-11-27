@@ -1,0 +1,199 @@
+# Plan: a Godot front end for the Rust engine and agents
+
+Status: draft for review (2026-11-27). Nothing here is built yet. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
+
+Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, then (2) plays every ruleset the engine has (classic, naval, Napoleonic, later the Europe scenario) with humans and AI seats. The Rust crates stay the only implementation of the rules and the agents. The arena keeps running headless from the same crates.
+
+## Local environment
+
+- Godot **4.6.1** stable: binary at `~/Downloads/Godot_v4.6.1-stable_linux.x86_64` (not on PATH), export templates in `~/.local/share/godot/export_templates/4.6.1.stable`. Your other projects (`~/rail`, `~/signal`) are GDScript on the GL Compatibility renderer, and `~/signal` already has a web export.
+- Rust 1.100 stable at `~/.cargo/bin`.
+- Current upstream: Godot 4.6.3 is the latest maintenance release, and 4.7 is in beta. godot-rust (**gdext**) is on the **0.5.x** line, which supports Godot 4.2 and later, 4.6 included.
+
+## 1. Integration options
+
+| | (a) gdext native library | (b) Godot as a client of `play` | (c1) WASM web build | (c2) headless sidecar |
+|---|---|---|---|---|
+| What it is | `engine`, `ai` and the session code linked into a `cdylib` that Godot loads. GDScript calls Rust classes. | Godot talks HTTP (or a new WebSocket) to `cargo run -p play`, like `play.html` does. | (a) compiled to `wasm32-unknown-emscripten` for a Godot web export. | (b), but Godot starts and stops the `play` binary itself (`OS.create_process`), talking over stdin/stdout or localhost. |
+| Effort to first game | Medium: bindings plus a build setup. | Low: the API exists. But Godot has to rebuild the JS replay state (`log.js`, `naval.js`, `armies.js`, about 1,100 lines) in GDScript. | (a) plus nightly Rust, `-Zbuild-std`, Emscripten 3.1.74, two builds (threads and no threads). | (b) plus process management and packaging two binaries. |
+| Performance and threads | Native speed. MCTS runs on a plain Rust thread, so the UI never blocks. | Native speed in the server. Polling or long-poll latency is fine for a turn-based game. | Single thread unless the page is cross-origin isolated (threads build). Expect MCTS to be 1.5–3x slower. Small think times hide it. | Same as (b). |
+| Determinism and logs | `play_match` and the log writer are reused unchanged, so logs are the same as in the arena. Replays can run through the engine itself instead of a second, hand-written state model. | Same logs. The replay state is a third implementation (Rust, JS, GDScript). | Same as (a). Logs have to go to `user://` and then to a download, since there is no filesystem. | Same as (b). |
+| Debugging | Two languages in one process. A Rust panic would abort Godot, so catch it at the boundary. Hot reload works (`reloadable = true`). | Easy to debug each side apart (curl the API). | Hardest: browser consoles, wasm stack traces. | Like (b), plus process lifecycle bugs. |
+| Desktop and web | Linux and Windows native: one `.so` and one `.dll`. No web on its own. | Desktop only in practice. A web build would need a hosted server. | Web only. Pairs with (a). | Desktop only. |
+| Single source of truth | Yes. Everything is Rust: legal moves, prompts, odds, replay. | Rules yes, replay state no. | Yes. | Rules yes, replay state no. |
+
+**Recommendation: (a) gdext**, with a thin Rust crate `crates/godot` (a `cdylib`) that depends on `engine`, `ai`, `arena` and `play`. It is the only option where the GDScript side has no game logic at all: the prompt, the odds, the replay state and the redaction all come from Rust. Plan for (c1) as a later, optional milestone: the crates are nearly WASM-ready (see the risks), and none of the design below stops it. Keep (b) as a fallback: if the gdext build becomes a pain in week one, the same Godot UI can talk to `play` over HTTP, because the GDScript layer only sees `Dictionary` and `Array` values in the same shape as the existing JSON API.
+
+Small refactor first: move `Session`, `HumanAgent`, `Tee`, `redact` and `Prompt` so they don't depend on the HTTP code. They nearly are already (`api.rs` is "independent of the transport"). `crates/play` then becomes a library used by both the HTTP server and `crates/godot`. There is no fork of the session logic.
+
+## 2. Architecture
+
+```
+Godot (GDScript): scenes, input, animation, panels
+   │ calls / signals: Dictionary and Array values, PackedInt32Array for per-territory arrays
+crates/godot  (gdext cdylib, about 600–900 lines)
+   │  GameSession, ReplayLog, MapData, OddsTable classes
+crates/play   (Session, HumanAgent, Prompt, redact, attitudes): unchanged logic
+crates/arena  (play_match, log writer)   crates/ai   crates/engine
+```
+
+### Classes exposed to GDScript
+
+All are `#[derive(GodotClass)] #[class(base=RefCounted)]`, with only plain data crossing the boundary.
+
+- **`MapData`**: `load(map_path, shapes_path) -> MapData`. Returns the territories, regions, seas, adjacency, coasts and sea lanes, plus the shape rings as `PackedVector2Array`s. It also does the work `shapes.js` does today: which adjacencies are land borders and which are sea lanes, and a label anchor per territory (the pole of inaccessibility, worked out in Rust once).
+- **`GameSession`** (live play) wraps `play::Session`.
+  - `start(new_game: Dictionary) -> Error|OK`, which takes the same fields as `POST /api/new`.
+  - `poll() -> Dictionary`, called from `_process`. It never blocks and returns `{lines, prompt, prompt_id, finished, error}`, like `Session::snapshot(since, None)`.
+  - `submit(action: Dictionary, prompt_id) -> String` (empty means accepted). The action uses the log's action JSON (`{"kind":"blitz","from":4,"to":7}`), so actions, logs and prompts share one vocabulary.
+  - `state_view(seat) -> Dictionary`: the redacted current state for drawing (owners, armies, unit mix, ships, armies of marshals, battle in progress).
+  - `abandon()`.
+  - Optionally, a signal `changed` emitted with `call_deferred` from the game thread, so idle frames don't need to poll. Polling a mutex at 60 Hz costs nothing, though, so start with `poll()`.
+- **`ReplayLog`** (viewer): `open(path)`, which handles `.jsonl` and `.jsonl.gz` (add `flate2`), then re-runs the actions through `GameState::apply` with `RngDice::for_game(seed)`, the way `arena features` already does (`rows_from_log`, which reports divergence). It keeps a `GameState` checkpoint every N actions, so `state_at(pos)` and `seek` are cheap. It also returns `lines()` for the log panel, `turn_starts()` for the timeline, `chart_series()` from the `turn_end` lines, and `marks(turn)` for the trail. **This retires `log.js`, `naval.js`, `armies.js` and `trail.js` as state code.** Fallback: when the replay diverges (old logs, older engine versions), switch to applying the logged events, a port of `applyEvent`, or just refuse and say why. Decide after testing the sample logs (`viewer/samples/*.jsonl`).
+- **`OddsTable`**: `battle(att, def) -> {p_win, expected_survivors}`, plus the typed, naval and landing odds the prompt already uses (`fleet_battle_outcome` etc.).
+- **Prompt**: not a class. `poll()` returns `play::prompt::Prompt` as a `Dictionary`, using serde to JSON and then to `Variant` (one helper, `json_to_variant`). The prompt already carries ranges (`place.max`, `occupy.min/max`, `attack[].max_dice`, `fortify[].max`, `ships[]` with moves and loads), so GDScript only maps clicks to the ranges it's given. The Napoleonic fields (march targets, join choices, battle state, raise limits, typed occupy and fortify) go into `Prompt` in Rust, for both front ends.
+
+### Threads and pacing
+
+- `play_match` already runs on its own `std::thread` with `HumanAgent` blocking on a channel. Keep exactly that. The game thread never touches a Godot object, which is gdext's main threading rule, and the reason we don't need gdext's `experimental-threads` feature. MCTS can use its own threads freely.
+- Pacing stays a UI concern, as on the play page today: the session produces AI lines as fast as the agents decide, and GDScript queues them, playing one every 0.7 s (longer for conquests). It offers speeds (slow / normal / fast / instant) and "Skip to my turn" (`S`). Human input stays disabled until the queue reaches the live prompt. A human's own actions apply at once.
+- Tweens animate an army count changing, a march arrow drawing and a ship sailing. The queue makes each step's animation finish, or get cut short, before the next one.
+
+### Hidden information and hot seat
+
+- Redaction already lives in Rust (`play::session::redact`): opponents' drawn cards become null, and decision traces shrink to the one-line summary. Godot only ever receives `ui_lines`. The log file on disk keeps everything.
+- The prompt carries only the prompted seat's hand. `state_view(seat)` leaves out other hands, keeping only counts.
+- Hot seat cover: with two or more human seats, a full-screen `CanvasLayer` ("Start Alice's turn") appears before each human prompt, except in setup, as on the web page. The hand panel is hidden while the cover is up. The AI playback that comes before it plays under the cover, or shows only after "Start", as a setting.
+- AIs still see the whole state (a known limit, noted in `docs/tasks/human-player.md`). That is unchanged by Godot.
+
+### Map JSON and shapes to scenes, procedurally at load time
+
+- One `Map` scene (`Node2D`), built by `MapBuilder.gd` from `MapData`, with no hand-made scene per map:
+  - Each territory is a `Polygon2D` per ring, with the owner colour as a modulate. Holes need `Geometry2D.triangulate_polygon` with care: use `Geometry2D.clip_polygons` for the rings with holes. There are only a few (lakes), and Rust can pre-flag them. A `Line2D` draws each border. Border width scales with zoom using a shader or `width_curve`, or by redrawing on zoom change.
+  - Each picking area is an `Area2D` with a `CollisionPolygon2D` per ring, or point-in-polygon in Rust (`MapData.territory_at(pos)`). That is cheaper on Europe's 12,500 vertices and avoids 60+ physics bodies, so use the Rust call.
+  - Maps without shapes draw territories as circles and adjacency as `Line2D`s, dashed between regions, as in the viewer.
+  - Sea zones have no polygons today, only `x, y`. Draw them as markers with names, with dashed coast links and sea lanes, as `seamap.js` does. Later: generate sea polygons (a Voronoi of the sea points clipped to the land), or draw a background image per map.
+  - Labels are a `Label` at each anchor, hidden below a zoom threshold. Army counts are a small badge scene (`ArmyBadge.tscn`) per territory. Army pills and ship badges are pooled scenes.
+  - A `Camera2D` gives pan and zoom (wheel, drag, pinch), with clamping that replaces `panzoom.js`.
+- Cost: Europe is 61 territories and about 12.5k vertices. That's trivial for `Polygon2D` on GL Compatibility. Build once per map load, and change only colours and badge text per step.
+
+## 3. Phase 1: port the viewer (replay)
+
+| Viewer feature (file) | Godot equivalent | Effort |
+|---|---|---|
+| Load the log, URL params, file picker, drag and drop, gzip (`main.js`, `common.js`, `gzip.js`) | `FileDialog`, the window's `files_dropped` signal, command-line args (`-- --log path`). Gzip in Rust. | S |
+| Run list (`#runs-list`, served from `runs/`) | A recent-files list, plus a folder browser of `runs/` | S |
+| Replay state (`log.js`, `naval.js`, `armies.js`) | `ReplayLog` in Rust (above) | M (mostly Rust) |
+| Map: shapes or nodes, owner fills, army counts, tooltips (`map.js`, `shapes.js`) | `MapBuilder.gd`, a tooltip `PanelContainer` on hover | M |
+| Pan and zoom (`panzoom.js`) | `Camera2D` with a small script | S |
+| Sea zones, coast links, ship badges with cargo (`seamap.js`) | Marker and badge scenes, `Line2D` lanes | S–M |
+| Army badges `⚔12: 8i 2c 2a` (`armylayer.js`) | A pill scene per territory | S |
+| Turn trail: attack and march arrows, conquests, placements (`trail.js`) | The mark list comes from Rust. Arrows are a `Line2D` plus an arrowhead `Polygon2D`, and placements are "+3" labels. | M |
+| Timeline: slider, step, play and pause, speed, turn jumps, keys (`timeline.js`) | `HSlider` plus buttons, a `Timer`, `_unhandled_input` keys | S |
+| Turn summary and status line | `Label`s | S |
+| Action log, virtualised, with filters (`panels.js`) | `ItemList`, or a `Tree` with filter toggles (both handle thousands of rows) | S–M |
+| Decision panel: candidates, scores, plans (`panels.js`) | `Tree` or `RichTextLabel` with the JSON shown as an outline | S |
+| Player and region legends | `VBoxContainer` rows | S |
+| Chart: per-seat stats with a metric toggle (`chart.js`) | A custom `Control._draw()` line chart, about 150 lines | M |
+| Attitudes panel (`attitudes.js`) | A table `GridContainer`, with label thresholds from Rust | S |
+| Result banner, warnings panel | `PanelContainer`s | S |
+| Light and dark themes (CSS variables) | One Godot `Theme` resource. Defer dark mode. | S |
+
+S is up to half a day, M one to two days. Phase 1 total: about **1.5–2.5 weeks** part time, including the Rust bindings.
+
+Drop or defer: dark theme; virtualising (not needed at these sizes); the in-browser `runs/` directory listing (use a native picker); exact SVG styling. **Keep the web viewer for analysis** (section 6), so Phase 1 needs to match it for playing back games, not for every analysis convenience.
+
+## 4. Phase 2: play UI, including the Napoleonic rules
+
+The interaction model is the web page's `controller.js`, a phase-to-clicks state machine. Port it to one GDScript `PlayController` driven only by the prompt. Each item below needs its prompt fields in Rust first (they're shared with the web page if that ever resumes).
+
+**New game and hot seat** (S–M)
+- Map or scenario picker, from `MapData.list(maps/)` with thumbnails rendered from the polygons.
+- Seats: 2–8, each human (with a name) or AI. The AI is a preset, or a free arena spec checked live (`ai::AgentSpec::parse` exposed as `validate_spec`).
+- Difficulty and personalities (`attitudes.rs`, which already has the form fields), seed, and rules presets with a raw-JSON fallback (`parse_rules`).
+- The Europe scenario: nation choice per seat, when phase 1 of Europe lands.
+- The hot-seat cover, as in section 2.
+
+**Classic** (M)
+- Placement: click to place, a `SpinBox` count, shift-click places 1.
+- Attack: a popover with 1–3 dice or blitz, the win odds and expected survivors from `OddsTable`.
+- Occupy: an `HSlider` from min to max.
+- Fortify: source, then target, then count.
+- A card hand panel, with valid sets highlighted and a forced trade.
+- Phase end buttons and `E`, `Esc` to cancel, `Enter` to confirm.
+
+**Naval** (M, then S–M)
+- Build in a highlighted sea. Select ships in a sea, cycling through them, then sail, load, unload or land, with the sea-battle and landing odds dialogs. Show moves left and cargo.
+- **Ship groups with join and split** (Europe decision 6): the UI shows a group as one counter. Splitting opens a dialog of checkboxes per ship. A group move is sent as several per-ship `move_ship` actions until the engine has combined fleet moves (Europe phase 4). Then it becomes one action, and the UI hardly changes.
+
+**Napoleonic** (from the queued list in plan.md)
+- **Armies** (M): click an army pill to select it. Reachable and attackable territories light up (from the prompt's march list), and `march_army` follows. A `level_up` dialog offers a choice of skill (movement or supply) after a victory. The army sheet shows size, level, caps and skills.
+- **Battle panel** (M–L): a docked panel while `phase == battle` or `join`.
+  - Each round shows the dice rolled and the losses per side, from the `army_losses`, `pursuit` and `retreat` events. The dice are animated, but the result comes from the log line.
+  - Odds of winning if you press on, from the typed odds.
+  - **Press on / Retreat** buttons (`continue_battle`, `retreat_battle`), and the retreat destination when there is a choice.
+  - **Joining**: in `join`, the armies that can join are listed with their sizes, with `join_battle` per army plus Done.
+- **Unit types** (M):
+  - `raise` dialog: cavalry and artillery per territory, with costs and the remaining pool.
+  - Typed occupy and fortify: a single count slider applies the default mix (infantry first, as the agents do). An "Advanced" toggle shows per-type `SpinBox`es (i, c, a) sending `occupy_units` / `fortify_units`.
+  - The mix appears everywhere a count does (`8i 2c 2a`).
+- **Forage** (S–M): per-territory forage limits as a map overlay (toggle), and an attrition preview on march and fortify targets ("−2 attrition"). The preview is computed in Rust (`Prompt` adds `attrition_if` per target).
+- **Typed odds** (S): `OddsTable` exposes the typed battle odds (`units.rs`), which the attack and march popovers use.
+- **Rules help** (S): a `RichTextLabel` panel built from `docs/rules-napoleonic.md` and `docs/rules-naval.md`, trimmed, plus per-phase hints in the prompt bar ("Attack: pick a source with 2+ armies").
+
+Phase 2 total: about **3–5 weeks** part time. The battle panel and ship groups are the largest items. The server-side rules and prompt work for the battle and join phases is needed whichever front end is chosen.
+
+## 5. Milestones
+
+Each milestone ends with something you can run and show.
+
+| # | Deliverable | Effort | Main risks |
+|---|---|---|---|
+| M0 | `crates/godot` builds. A Godot 4.6 project at `godot/` loads it, and a button prints `MapData.load("maps/twin-seas.json")` stats. `play` session code split from HTTP. | 1–2 days | gdext 0.5 with Godot 4.6.x (pin `godot = "0.5"`, and set the API level to match the editor, using whatever feature flag 0.5 provides for this; check the gdext changelog). Workspace builds: keep `crates/godot` out of `cargo test --workspace`'s default members if its build is slow. |
+| M1 | The map renders from JSON and shapes for every map in `maps/`, with pan and zoom, hover tooltips and labels. | 3–4 days | Rings with holes. Line widths when zoomed. |
+| M2 | Replay: open a log (also `.gz`), with the timeline, owner colours, counts and the action log. Replay through the engine is checked against the sample logs. | 4–5 days | Old logs diverging, which needs the event-apply fallback. |
+| M3 | Full viewer set: trail arrows, ships and seas, army badges, chart, decision and attitudes panels. | 1 week | Scope creep into analysis features. Stop at the table in section 3. |
+| M4 | Classic play: new-game screen, a human against greedy and MCTS, paced AI playback, cards, hot seat with the cover. Logs go to `runs/human/` and replay in M2. | 1–1.5 weeks | Thread shutdown when a game is abandoned (reuse the `Abandoned` unwind). Catch panics at the FFI boundary. |
+| M5 | Naval play, with ship groups shown as one counter (per-ship actions underneath). | 1 week | Ship selection UX on crowded seas. |
+| M6 | Napoleonic play: armies, the battle panel, joining, unit types, forage overlay, typed odds, rules help. Needs the Rust prompt work. | 2–3 weeks | Prompt design for battles. Merge order with the `difficulty` and `europe` branches, which touch the same play files. |
+| M7 | Packaging: Linux and Windows exports, with the `.so`/`.dll` built by `cargo` (Windows by cross-compiling with `x86_64-pc-windows-gnu`, or `cargo-xwin`, or a CI runner). | 2–3 days | Cross-compile linking, and MSVC vs GNU toolchains. The Windows export templates are already installed. |
+| M8 (optional) | Web build: Emscripten 3.1.74, nightly Rust, `-Zbuild-std`, gdext's `experimental-wasm` (plus `experimental-wasm-nothreads` for hosts without cross-origin isolation). Needs `std::time::Instant` replaced (`mcts.rs:537`, `web-time` or a cfg), `std::fs` behind cfg (`Map::load`, `eval_file`), maps bundled into the `.pck`, and logs downloaded rather than written. | 1–2 weeks | The toolchain is the riskiest part of the plan. The gdext team calls web setup "rather involved" and lists improving it as its top 2026 priority. Firefox support is weaker. No threads means MCTS blocks the frame, so the no-threads build must cap think time or yield. |
+
+Other risks:
+- **Performance on big maps** is low risk: 61 polygons, tens of badges. Keep per-step updates to colour and text changes, and never rebuild nodes per step. Replay checkpoints every 20–50 actions keep seeking instant on 5,000-action logs.
+- **Art and theme scope** is the open-ended one. Timebox the prototype to flat colours, one font and simple badges. Any art pass (parchment map background, unit icons, period typography for Europe) is a separate, explicit milestone after M6.
+- **gdext churn**: the API still breaks between minor versions (0.4 to 0.5). Keep the binding layer small and plain-data so an upgrade touches one crate.
+
+Total to a playable Napoleonic prototype on desktop (M0–M7): roughly **8–12 weeks** part time. M0–M4, which replaces the current play page for classic games, is about **4 weeks**.
+
+## 6. What happens to the web viewer and play page
+
+- **Keep `viewer/` (the replay viewer) as the analysis tool.** It's zero-install, works from `python3 -m http.server`, shares well, has node tests, and reads arena output directly. Keep fixing bugs and adding analysis features there (decision traces, attitudes, charts). The Godot viewer covers watching games, not analysis.
+- **Freeze `viewer/play.html` and `crates/play`'s HTTP server** at their current features (classic and naval). Keep them building and keep their tests passing, since they're a test bed for the shared `Session` and `Prompt` code. Add no Napoleonic UI there. The Napoleonic prompt fields still go into `Prompt` in Rust, so the frozen page could pick them up later if Godot stalls.
+- Revisit after M6: if Godot covers play fully, delete `play.html` and its browser tests, keeping the HTTP API only if a remote client is wanted.
+
+## 7. Open questions for you
+
+1. **Platforms:** Linux only for now, or Windows from the start (which decides when M7 happens)? macOS at all (that needs a Mac for signing)?
+2. **Does a web build matter?** If yes, how soon, and is it acceptable for it to be single-threaded with capped AI think time? If no, M8 is dropped and the WASM cleanups wait.
+3. **2D style:** flat "board game" colours (cheap), or a period map look for Europe (a parchment background, engraved fonts, unit icons)? Does anyone besides you do art?
+4. **GDScript or C# for the UI?** GDScript assumed (it matches your other projects and needs no .NET).
+5. **Replay of old logs:** is it fine for the Godot viewer to replay only logs from the current engine version (re-simulating), leaving older logs to the web viewer? That saves porting `applyEvent`.
+6. **Where the Godot project lives:** `godot/` in this repo (assumed, so the crates and the UI change together), or its own repo with this one as a git dependency?
+7. **Hot seat details:** should AI moves made between two human turns play behind the cover, or after the next player presses Start?
+8. **Ship groups:** wait for the engine's combined fleet battles (Europe phase 4) before building the group UI, or build the UI first with per-ship moves underneath?
+9. **Godot version:** stay on 4.6.x (installed, gdext-supported), or plan for 4.7 when it's stable?
+10. **Freeze the play page now,** including dropping the queued Napoleonic web UI, or finish part 1 of the queued web work first as a fallback?
+
+## User decisions (2026-11-28)
+
+1. **Platform:** Linux first.
+2. **Web build:** wanted, but later. Not in the first milestones.
+3. **Style:** keep it simple for now (flat board-game colours).
+4. **UI language:** GDScript for the UI.
+5. **Replays:** the Godot viewer only needs to replay logs from the current engine; older logs stay with the web viewer.
+6. **Location:** the Godot project lives in this repo (`godot/`, with `crates/godot`).
+7. **Hot seat:** after a human ends their turn, AI moves are not shown yet. A second "Start <name>'s turn" screen lets the next human return to the screen first; then the AI moves since that human's last turn play back, then their turn starts. If two humans play back to back, the Start screen is purely a guard against hidden information.
+8. **Ship groups:** design for groups now (join/split, shared movement), with per-ship moves underneath until combined fleet battles arrive in Europe phase 4.
+9. **Godot version:** stay on stable releases with long support, no betas. Godot has no formal LTS for 4.x, so this means the current stable 4.6 line (4.6.3) until 4.7 is stable and has had maintenance releases.
+10. **Web play page:** frozen at its current features (classic and naval). The queued Napoleonic web UI is dropped in favour of Godot.
