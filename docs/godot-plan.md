@@ -197,3 +197,13 @@ Total to a playable Napoleonic prototype on desktop (M0–M7): roughly **8–12 
 8. **Ship groups:** design for groups now (join/split, shared movement), with per-ship moves underneath until combined fleet battles arrive in Europe phase 4.
 9. **Godot version:** stay on stable releases with long support, no betas. Godot has no formal LTS for 4.x, so this means the current stable 4.6 line (4.6.3) until 4.7 is stable and has had maintenance releases.
 10. **Web play page:** frozen at its current features (classic and naval). The queued Napoleonic web UI is dropped in favour of Godot.
+
+## Keeping network multiplayer possible (far future)
+
+Nothing planned blocks it, provided play keeps one seam: **the UI talks to a session interface (prompt in, action out, redacted events back), never to the full game state.** In-process (gdext) and remote (a server) sessions then look the same to the UI. Rules to keep:
+- **The server is authoritative.** Rules, dice and AI seats run in the Rust session; a network client only sends actions and draws what it's sent. The `play` crate already works this way over HTTP.
+- **Redaction per seat** already exists (hidden cards). Every event a client sees must come through it.
+- **Never send the RNG seed to a player's client.** Re-simulating a log with the seed (the plan's replay method) is fine for the viewer and for finished games. A live client given the seed could predict dice and card draws, so live play must apply received events rather than re-simulate.
+- **Logs make reconnect and resume possible:** a session can be rebuilt from its log, as tournament `--resume` already does.
+- **Decisions by players other than the current one** (the defender choosing joins, future mercenary bids) need a prompt addressed to that seat. The engine assumes the current player decides everything today; that's a known gap for local play too, not a network blocker.
+- Hot-seat covers don't apply to networked seats; turn timers and async play would be new session features.
