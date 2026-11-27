@@ -82,7 +82,7 @@ fn attrition_end_of_turn_hits_the_owner_when_their_turn_ends() {
     let expected = (before_t - s.forage_limit(t)).div_ceil(4);
     assert_eq!(s.armies[t as usize], before_t - expected);
     assert_eq!(s.armies[other as usize], before_o, "only the player whose turn ends");
-    assert!(ev.contains(&Event::Attrition { player: p, territory: t, count: expected }));
+    assert!(ev.contains(&Event::Attrition { player: p, territory: t, count: expected, by_unit: None }));
     assert!(attrition_players(&ev).iter().all(|&q| q == p));
 }
 

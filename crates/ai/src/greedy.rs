@@ -695,6 +695,8 @@ impl GreedyAgent {
                     }
                 }
                 Action::Attack { .. } => IGNORED_SCORE,
+                // Unit types: raises and typed moves are chosen in `act`, not scored here.
+                Action::Raise { .. } | Action::OccupyUnits { .. } | Action::FortifyUnits { .. } => IGNORED_SCORE,
                 Action::Build { .. } => builds.iter().find(|b| b.action == a).map_or(IGNORED_SCORE, |b| b.score),
                 Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. } => view
                     .as_ref()

@@ -59,12 +59,11 @@ pub fn sub(a: &mut Kinds, b: &Kinds) {
 /// Casualty order: infantry, then artillery, then cavalry.
 pub const CASUALTY_ORDER: [usize; 3] = [INF, ART, CAV];
 
-/// Move order for garrison units (attacks, occupation, fortify, and the unit an army leaves
-/// behind): infantry, then cavalry, then artillery. **The one place** that decides which units
-/// of a garrison move, so it can become a player's choice (a typed move action) later.
+/// Order of the default mix for garrison moves (occupation and fortify given only a count):
+/// infantry, then cavalry, then artillery (guns stay back).
 pub const MOVE_ORDER: [usize; 3] = [INF, CAV, ART];
 
-/// The `n` units of `k` that move, by `MOVE_ORDER`.
+/// The `n` units of `k` that move by default, by `MOVE_ORDER`.
 pub fn pick_moving(k: &Kinds, n: u32) -> Kinds {
     take_in_order(k, n, &MOVE_ORDER)
 }
@@ -74,7 +73,37 @@ pub fn pick_casualties(k: &Kinds, n: u32) -> Kinds {
     take_in_order(k, n, &CASUALTY_ORDER)
 }
 
-fn take_in_order(k: &Kinds, n: u32, order: &[usize; 3]) -> Kinds {
+/// `k` without the one unit that stays behind to hold a territory (the cheapest, as for a
+/// casualty: an infantry if there is one, then an artillery, then a cavalry).
+pub fn without_keeper(k: &Kinds) -> Kinds {
+    let mut out = *k;
+    sub(&mut out, &pick_casualties(k, 1));
+    out
+}
+
+/// `k` cut down to `n` units, dropping the cheapest first (infantry, artillery, cavalry):
+/// what an army commits when only `n` of its units may go.
+pub fn keep_best(k: &Kinds, n: u32) -> Kinds {
+    let mut out = *k;
+    sub(&mut out, &pick_casualties(k, total(k).saturating_sub(n)));
+    out
+}
+
+/// A few typed mixes of at most `n` units from `avail`, for agents (the search stays small):
+/// infantry first (guns stay back), cavalry forward, guns first, and everything that may go.
+/// Deduplicated, never empty when `avail` has units and `n > 0`.
+pub fn candidate_mixes(avail: &Kinds, n: u32) -> Vec<Kinds> {
+    let mut out: Vec<Kinds> = Vec::new();
+    for order in [[INF, CAV, ART], [CAV, INF, ART], [ART, INF, CAV]] {
+        let k = take_in_order(avail, n, &order);
+        if total(&k) > 0 && !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+pub fn take_in_order(k: &Kinds, n: u32, order: &[usize; 3]) -> Kinds {
     let mut out = [0; 3];
     let mut left = n;
     for &i in order {
@@ -83,6 +112,11 @@ fn take_in_order(k: &Kinds, n: u32, order: &[usize; 3]) -> Kinds {
         left -= t;
     }
     out
+}
+
+/// Is `a` unit by unit within `b`?
+pub fn within(a: &Kinds, b: &Kinds) -> bool {
+    (0..3).all(|i| a[i] <= b[i])
 }
 
 /// Spread `hits` over several contributions by casualty order across the whole side: all
@@ -102,8 +136,13 @@ pub fn allocate(contribs: &[Kinds], hits: u32) -> Vec<Kinds> {
     loss
 }
 
+/// `n` dice hitting on `value` or less. Rolled through `Dice::fleet_hits` (hitting on
+/// `7 - value` or more is the same chance), which real game dice roll on their dice stream.
 fn roll<D: Dice + ?Sized>(dice: &mut D, n: u32, value: u32) -> u32 {
-    (0..n).filter(|_| dice.below(6) + 1 <= value).count() as u32
+    if n == 0 || value == 0 {
+        return 0;
+    }
+    dice.fleet_hits(n, (7 - value.min(6)) as u8)
 }
 
 /// Hits of the artillery of `side` (ranged phase or opening salvo).
@@ -170,6 +209,65 @@ pub fn fight_to_end<D: Dice + ?Sized>(att: &mut Kinds, def: &mut Kinds, salvo: b
     rounds
 }
 
+/// Simulated battles per estimate in [`p_win`].
+pub const SIMS: u32 = 256;
+
+thread_local! {
+    static ODDS: std::cell::RefCell<std::collections::HashMap<(Kinds, Kinds, bool), f64>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Estimated chance that `att` destroys `def` fighting to the end (opening salvo first if
+/// `salvo`): [`SIMS`] simulated battles on a fixed seed derived from the forces, so the answer
+/// is deterministic and draws nothing from any game's dice. Cached per thread.
+pub fn p_win(att: &Kinds, def: &Kinds, salvo: bool) -> f64 {
+    if total(def) == 0 {
+        return 1.0;
+    }
+    if total(att) == 0 {
+        return 0.0;
+    }
+    let key = (*att, *def, salvo);
+    if let Some(p) = ODDS.with(|c| c.borrow().get(&key).copied()) {
+        return p;
+    }
+    let mut seed = 0x5EED_0000_0000_0004u64;
+    for v in att.iter().chain(def.iter()) {
+        seed = crate::rng::mix(seed, *v as u64);
+    }
+    let mut dice = SimDice(crate::rng::Rng::new(crate::rng::mix(seed, salvo as u64)));
+    let mut wins = 0;
+    for _ in 0..SIMS {
+        let (mut a, mut d) = (*att, *def);
+        fight_to_end(&mut a, &mut d, salvo, &mut dice);
+        if total(&d) == 0 {
+            wins += 1;
+        }
+    }
+    let p = wins as f64 / SIMS as f64;
+    ODDS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 500_000 {
+            c.clear();
+        }
+        c.insert(key, p);
+    });
+    p
+}
+
+struct SimDice(crate::rng::Rng);
+impl Dice for SimDice {
+    fn roll(&mut self, _: u8, _: u8) -> (u8, u8) {
+        unreachable!("typed combat rolls single dice")
+    }
+    fn below(&mut self, n: u32) -> u32 {
+        self.0.below(n)
+    }
+    fn fleet_hits(&mut self, n: u32, hit_on: u8) -> u32 {
+        (0..n).filter(|_| self.0.die() >= hit_on).count() as u32
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,11 +280,18 @@ mod tests {
         fn below(&mut self, _: u32) -> u32 {
             self.0
         }
+        fn fleet_hits(&mut self, n: u32, hit_on: u8) -> u32 {
+            // A&A die `self.0 + 1` hits on `value = 7 - hit_on` or less.
+            if self.0 + 1 <= 7 - hit_on as u32 { n } else { 0 }
+        }
     }
 
     #[test]
     fn orders_and_allocation() {
         assert_eq!(pick_moving(&[2, 1, 1], 3), [2, 1, 0]);
+        assert_eq!(without_keeper(&[0, 1, 1]), [0, 1, 0]);
+        assert_eq!(keep_best(&[3, 1, 2], 4), [1, 1, 2]);
+        assert_eq!(candidate_mixes(&[2, 1, 1], 2), vec![[2, 0, 0], [1, 1, 0], [1, 0, 1]]);
         assert_eq!(pick_casualties(&[2, 1, 1], 3), [2, 0, 1]);
         let loss = allocate(&[[1, 2, 0], [3, 0, 1]], 5);
         assert_eq!(loss, vec![[1, 0, 0], [3, 0, 1]]);
@@ -206,5 +311,14 @@ mod tests {
         let (mut a, mut d) = ([3, 0, 0], [1, 0, 0]);
         fight_to_end(&mut a, &mut d, true, &mut Always(5));
         assert_eq!(total(&d), 1);
+    }
+
+    #[test]
+    fn simulated_odds_are_sane() {
+        let p = p_win(&[10, 0, 0], &[3, 0, 0], true);
+        assert!(p > 0.8, "{p}");
+        assert_eq!(p, p_win(&[10, 0, 0], &[3, 0, 0], true));
+        // Guns and horse beat the same number of foot.
+        assert!(p_win(&[6, 3, 3], &[12, 0, 0], true) > p_win(&[12, 0, 0], &[12, 0, 0], true));
     }
 }
