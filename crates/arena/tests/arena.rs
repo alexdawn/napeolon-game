@@ -640,3 +640,36 @@ fn gzipped_logs_read_like_plain_ones() {
     assert_eq!(a.rows, b.rows);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// MCTS traces carry wall-clock `time_us`; zero it so the log can be hashed.
+fn strip_times(log: &[u8]) -> Vec<u8> {
+    let s = std::str::from_utf8(log).unwrap();
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("\"time_us\":") {
+        let j = i + "\"time_us\":".len();
+        out.push_str(&rest[..j]);
+        out.push('0');
+        rest = rest[j..].trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    out.push_str(rest);
+    out.into_bytes()
+}
+
+/// With attitudes off (the default), every agent kind plays exactly as before attitudes were
+/// added: these hashes were taken from logs written before the change (master cb591dd).
+#[test]
+fn attitudes_off_logs_match_golden() {
+    let lineups: [(&[&str], u64, u64); 3] = [
+        (&["wolf", "hahn", "greedy", "aggressive"], 3, WOLF_HAHN_GOLDEN),
+        (&["mcts:iterations=60,selection=puct,rollout_policy=greedy,eval=learned", "greedy", "wolf", "hahn"], 7, MCTS_GOLDEN),
+        (&["mcts:iterations=40", "greedy", "random", "passive"], 2, MCTS_SHARES_GOLDEN),
+    ];
+    for (specs, seed, golden) in lineups {
+        let h = fnv1a(&strip_times(&log_game(twin_seas(), specs, seed)));
+        assert_eq!(h, golden, "{specs:?} log changed: got {h:#018x}");
+    }
+}
+const WOLF_HAHN_GOLDEN: u64 = 0x258bb1a441a63e7b;
+const MCTS_GOLDEN: u64 = 0xa2979915f9ceca14;
+const MCTS_SHARES_GOLDEN: u64 = 0xcf09cc290275e272;
