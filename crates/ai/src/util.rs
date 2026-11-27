@@ -72,8 +72,19 @@ pub fn fmt_action(s: &GameState, a: &Action) -> String {
         Action::MarchArmy { marshal, to } => format!("march army {marshal} to {}", n(to)),
         Action::LevelUp { marshal, skill } => format!("level marshal {marshal} in {skill:?}"),
         Action::ContinueBattle => "continue the battle".into(),
+        Action::JoinBattle { marshal } => format!("army {marshal} joins the battle"),
         Action::RetreatBattle => "retreat from the battle".into(),
+        Action::Raise { territory, unit, count } => format!("raise {count} {unit:?} on {}", n(territory)),
+        Action::OccupyUnits { units } => format!("occupy with {}", fmt_kinds(units)),
+        Action::FortifyUnits { from, to, units } => format!("fortify {} {} -> {}", fmt_kinds(units), n(from), n(to)),
     }
+}
+
+/// A typed composition as `8i 2c 2a` (types with none left out).
+pub fn fmt_kinds(k: &engine::Kinds) -> String {
+    let parts: Vec<String> =
+        k.iter().zip(["i", "c", "a"]).filter(|(n, _)| **n > 0).map(|(n, l)| format!("{n}{l}")).collect();
+    if parts.is_empty() { "0".into() } else { parts.join(" ") }
 }
 
 /// Armies `p`'s hand is expected to be worth: a third of a set's value per card. The set value

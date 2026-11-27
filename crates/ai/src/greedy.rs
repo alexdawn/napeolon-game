@@ -63,6 +63,13 @@ pub struct GreedyConfig {
     /// default: measured neutral in score and worse in attrition (docs/notes.md).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub retreat_odds: bool,
+    /// Battle ruleset: commit another army to a declared battle while P(win) is below
+    /// `join_enough`, if it raises P(win) by at least `join_gain` (joined armies take losses
+    /// and leave their own territory thin).
+    #[serde(skip_serializing_if = "is_default_join_enough")]
+    pub join_enough: f64,
+    #[serde(skip_serializing_if = "is_default_join_gain")]
+    pub join_gain: f64,
     /// Battle ruleset: retreat from an army battle when P(win) drops below this.
     #[serde(skip_serializing_if = "is_default_retreat")]
     pub retreat_p: f64,
@@ -130,6 +137,20 @@ pub struct GreedyConfig {
     /// the adjacent enemies' next reinforcements + 1).
     #[serde(skip_serializing_if = "is_one")]
     pub inv_safety: f64,
+    /// Unit types: raise cavalry and artillery for armies (`greedy_units`); `false` plays
+    /// infantry only (typed odds still used), for comparison.
+    #[serde(skip_serializing_if = "is_true")]
+    pub raise: bool,
+    /// Unit types: the chance that the enemy retreats from a battle an army fights (and,
+    /// the same, that the army retreats), which greedy's raise comparison uses to value
+    /// pursuit and the cavalry screen (`greedy_units`; 0 ignores them).
+    #[serde(skip_serializing_if = "is_default_raise_retreat")]
+    pub raise_retreat: f64,
+}
+
+pub(crate) const RAISE_RETREAT: f64 = 0.3;
+fn is_default_raise_retreat(x: &f64) -> bool {
+    *x == RAISE_RETREAT
 }
 
 const COMMIT_BONUS: f64 = 0.25;
@@ -172,6 +193,14 @@ fn is_false(x: &bool) -> bool {
     !*x
 }
 const RETREAT_P: f64 = 0.3;
+const JOIN_ENOUGH: f64 = 0.9;
+const JOIN_GAIN: f64 = 0.05;
+fn is_default_join_enough(x: &f64) -> bool {
+    *x == JOIN_ENOUGH
+}
+fn is_default_join_gain(x: &f64) -> bool {
+    *x == JOIN_GAIN
+}
 fn is_default_retreat(x: &f64) -> bool {
     *x == RETREAT_P
 }
@@ -201,6 +230,8 @@ impl Default for GreedyConfig {
             forage_weight: 1.0,
             retreat_p: RETREAT_P,
             retreat_odds: false,
+            join_enough: JOIN_ENOUGH,
+            join_gain: JOIN_GAIN,
             commit_bonus: COMMIT_BONUS,
             commit_slack: COMMIT_SLACK,
             commit_turns: COMMIT_TURNS,
@@ -218,6 +249,8 @@ impl Default for GreedyConfig {
             inv_waves: false,
             inv_hold_all: false,
             inv_safety: 1.0,
+            raise: true,
+            raise_retreat: RAISE_RETREAT,
         }
     }
 }
@@ -682,15 +715,29 @@ impl GreedyAgent {
                 if let Some(t) = best_trade(s, legal) {
                     return Choice::Fixed(t);
                 }
+                if let Some(r) = self.raise_action(s, legal) {
+                    return Choice::Fixed(r);
+                }
                 Choice::Scored(self.placement_candidates(s, legal, s.pool, explain))
             }
-            Phase::PlaceAfterTrade => Choice::Scored(self.placement_candidates(s, legal, s.pool, explain)),
+            Phase::PlaceAfterTrade => {
+                if let Some(r) = self.raise_action(s, legal) {
+                    return Choice::Fixed(r);
+                }
+                Choice::Scored(self.placement_candidates(s, legal, s.pool, explain))
+            }
             Phase::SetupPlace => Choice::Scored(self.setup_candidates(s, explain)),
             Phase::Attack => Choice::Scored(self.attack_candidates(s, legal, explain)),
             Phase::Occupy { from, to, min } => {
                 Choice::Fixed(Action::Occupy { count: self.occupy_count(s, from, to, min) })
             }
             Phase::Fortify => Choice::Scored(self.fortify_candidates(s, explain)),
+            Phase::Join if s.units_on() => Choice::Fixed(self.join_typed(s, legal).unwrap_or(legal[0])),
+            Phase::Battle if s.units_on() => Choice::Fixed(self.battle_typed(s, legal).unwrap_or(legal[0])),
+            Phase::Join => Choice::Fixed(
+                crate::marshal_util::join_action(s, legal, crate::marshal_util::join_for_odds(self.cfg.join_enough, self.cfg.join_gain))
+                    .unwrap_or(legal[0]),
+            ),
             Phase::Battle => Choice::Fixed(
                 crate::marshal_util::battle_action(s, legal, crate::marshal_util::retreat_below(self.cfg.retreat_p))
                     .unwrap_or(legal[0]),
@@ -761,6 +808,8 @@ impl GreedyAgent {
                     }
                 }
                 Action::Attack { .. } => IGNORED_SCORE,
+                // Unit types: raises and typed moves are chosen in `act`, not scored here.
+                Action::Raise { .. } | Action::OccupyUnits { .. } | Action::FortifyUnits { .. } => IGNORED_SCORE,
                 Action::Build { .. } => builds.iter().find(|b| b.action == a).map_or(IGNORED_SCORE, |b| b.score),
                 Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. } => view
                     .as_ref()
@@ -775,8 +824,12 @@ impl GreedyAgent {
                     }
                 }
                 Action::LevelUp { .. } => self.level_score(s, legal, &a),
-                Action::ContinueBattle | Action::RetreatBattle => {
-                    let pick = crate::marshal_util::battle_action(s, legal, crate::marshal_util::retreat_below(self.cfg.retreat_p));
+                Action::ContinueBattle | Action::RetreatBattle | Action::JoinBattle { .. } => {
+                    let pick = if s.phase == Phase::Join {
+                        crate::marshal_util::join_action(s, legal, crate::marshal_util::join_for_odds(self.cfg.join_enough, self.cfg.join_gain))
+                    } else {
+                        crate::marshal_util::battle_action(s, legal, crate::marshal_util::retreat_below(self.cfg.retreat_p))
+                    };
                     if pick == Some(a) { 1.0 } else { IGNORED_SCORE }
                 }
                 Action::EndAttack | Action::EndTurn => 0.0,

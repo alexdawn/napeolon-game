@@ -72,6 +72,53 @@ pub struct RulesConfig {
     /// default.
     #[serde(skip_serializing_if = "BattleRules::is_default")]
     pub battles: BattleRules,
+    /// Unit types: infantry, cavalry and artillery with typed combat (Napoleonic ruleset,
+    /// step 4; needs marshals and battles). Off by default, and left out of serialised configs
+    /// when default.
+    #[serde(skip_serializing_if = "UnitRules::is_default")]
+    pub units: UnitRules,
+}
+
+/// Unit types (`docs/rules-napoleonic.md`, "Unit types: implemented (step 4)").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UnitRules {
+    pub enabled: bool,
+    /// Reinforcement points per cavalry and per artillery (`raise`); infantry costs 1.
+    pub cavalry_cost: u32,
+    pub artillery_cost: u32,
+    /// Most cavalry and most artillery in one army (a row of 6 each, within `army_cap`).
+    pub cavalry_row: u32,
+    pub artillery_row: u32,
+    /// Pursuit of a retreating enemy: each of the winner's cavalry rolls `pursuit_dice` dice,
+    /// each hitting on `pursuit_value` or less.
+    pub pursuit_dice: u32,
+    pub pursuit_value: u32,
+    /// Cavalry screen: each of the retreating side's cavalry rolls one die and, on
+    /// `cavalry_screen` or less, cancels one hit of the free round and pursuit (0: no screen,
+    /// 6: every cavalry cancels a hit).
+    pub cavalry_screen: u32,
+}
+
+impl Default for UnitRules {
+    fn default() -> Self {
+        UnitRules {
+            enabled: false,
+            cavalry_cost: 2,
+            artillery_cost: 3,
+            cavalry_row: 6,
+            artillery_row: 6,
+            pursuit_dice: 2,
+            pursuit_value: 3,
+            cavalry_screen: 0,
+        }
+    }
+}
+
+impl UnitRules {
+    pub fn is_default(&self) -> bool {
+        *self == UnitRules::default()
+    }
 }
 
 /// Battle rules (`docs/rules-napoleonic.md`, "Battles").
@@ -79,8 +126,12 @@ pub struct RulesConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct BattleRules {
     pub enabled: bool,
-    /// Friendly armies next to the battle join it automatically (marching to the guns).
+    /// Armies within marching reach of the battle may join it (marching to the guns): the
+    /// attacker chooses (`join` phase), the defender's join by `defender_join_p`.
     pub join: bool,
+    /// The defender's armies within reach join, largest first, while its chance of holding
+    /// is below this (a standing rule: the defender doesn't act in the attacker's turn).
+    pub defender_join_p: f64,
     /// Dice rolls per round; the attacker decides to continue or retreat after each round.
     pub rolls_per_round: u32,
     /// The defending armies retreat when their chance of holding drops below this.
@@ -102,6 +153,7 @@ impl Default for BattleRules {
         BattleRules {
             enabled: false,
             join: true,
+            defender_join_p: 0.6,
             rolls_per_round: 3,
             defender_retreat_p: 0.2,
             free_hit: 4,
@@ -270,6 +322,7 @@ impl Default for RulesConfig {
             forage: ForageRules::default(),
             marshals: MarshalRules::default(),
             battles: BattleRules::default(),
+            units: UnitRules::default(),
         }
     }
 }

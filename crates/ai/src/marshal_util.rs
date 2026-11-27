@@ -193,3 +193,97 @@ pub fn retreat_below(p: f64) -> impl Fn(u32, u32) -> bool {
     move |a, d| crate::greedy::odds().p_win(a, d) < p
 }
 
+/// Battle ruleset, `join` phase: commit the next army by the agent's rule, or start the
+/// battle. `join(attackers, defenders, extra)` says whether `extra` more units are worth
+/// committing given the current sides (defenders include the defender's expected joiners).
+/// Armies are offered largest first.
+pub fn join_action(s: &GameState, legal: &[Action], join: impl Fn(u32, u32, u32) -> bool) -> Option<Action> {
+    if s.phase != engine::Phase::Join {
+        return None;
+    }
+    let (a, _) = s.battle_strength();
+    let d = expected_defenders(s);
+    let best = legal
+        .iter()
+        .filter_map(|x| match *x {
+            Action::JoinBattle { marshal } => Some((marshal, s.marshals[marshal as usize].units)),
+            _ => None,
+        })
+        .max_by_key(|&(m, u)| (u, std::cmp::Reverse(m)));
+    if let Some((m, u)) = best {
+        if join(a, d, u) {
+            return Some(Action::JoinBattle { marshal: m });
+        }
+    }
+    legal.contains(&Action::ContinueBattle).then_some(Action::ContinueBattle)
+}
+
+/// Unit types: the attacker's typed P(win) (`units::p_win`, opening salvo first) attacking
+/// `to` with `att` infantry, or `None` with unit types off. For the baseline agents, whose
+/// armies are all infantry (they never raise other types); the defender is whatever stands
+/// on `to`, by type.
+pub fn typed_attack_p(s: &GameState, att: u32, to: TerritoryId) -> Option<f64> {
+    s.units_on().then(|| engine::units::p_win(&[att, 0, 0], &s.kinds_at(to), true))
+}
+
+/// Unit types: the typed P(win) of a garrison blitz from `from` to `to` (every free garrison
+/// unit, by type), or `None` with unit types off.
+pub fn typed_blitz_p(s: &GameState, from: TerritoryId, to: TerritoryId) -> Option<f64> {
+    s.units_on().then(|| engine::units::p_win(&s.attack_kinds(from), &s.kinds_at(to), true))
+}
+
+/// Unit types: `battle_action` by the typed odds of the current battle (`battle_p_win`):
+/// retreat when below `p`. `None` with unit types off or outside `Phase::Battle`.
+pub fn battle_action_typed(s: &GameState, legal: &[Action], p: f64) -> Option<Action> {
+    if !s.units_on() || s.phase != engine::Phase::Battle {
+        return None;
+    }
+    let act = if s.battle_p_win() < p { Action::RetreatBattle } else { Action::ContinueBattle };
+    legal.contains(&act).then_some(act)
+}
+
+/// Unit types: `join_action` by typed odds. `join(p, with)` gets the typed P(win) now
+/// (defenders including the armies the defender's standing rule adds) and with the largest
+/// joinable army committed. `None` with unit types off or outside `Phase::Join`.
+pub fn join_action_typed(s: &GameState, legal: &[Action], join: impl Fn(f64, f64) -> bool) -> Option<Action> {
+    if !s.units_on() || s.phase != engine::Phase::Join {
+        return None;
+    }
+    let (a, mut d) = s.battle_kinds();
+    for (m, _, c) in s.defender_joiners() {
+        engine::units::add(&mut d, &s.commit_kinds(m, c));
+    }
+    let best = legal
+        .iter()
+        .filter_map(|x| match *x {
+            Action::JoinBattle { marshal } => Some((marshal, s.marshals[marshal as usize].units)),
+            _ => None,
+        })
+        .max_by_key(|&(m, u)| (u, std::cmp::Reverse(m)));
+    if let Some((m, _)) = best {
+        let mut with = a;
+        engine::units::add(&mut with, &s.commit_kinds(m, s.spare_units(m)));
+        if join(engine::units::p_win(&a, &d, true), engine::units::p_win(&with, &d, true)) {
+            return Some(Action::JoinBattle { marshal: m });
+        }
+    }
+    legal.contains(&Action::ContinueBattle).then_some(Action::ContinueBattle)
+}
+
+/// Defenders of the declared battle including the armies the defender's standing rule adds.
+pub fn expected_defenders(s: &GameState) -> u32 {
+    let Some(b) = &s.battle else { return 0 };
+    let joined: u32 = if s.phase == engine::Phase::Join { s.defender_joiners().iter().map(|x| x.2).sum() } else { 0 };
+    s.armies[b.to as usize] + b.defenders.iter().map(|x| x.2).sum::<u32>() + joined
+}
+
+/// A joining rule by battle odds: join while P(win) is below `enough`, if the extra units
+/// raise it by at least `gain`.
+pub fn join_for_odds(enough: f64, gain: f64) -> impl Fn(u32, u32, u32) -> bool {
+    move |a, d, extra| {
+        let o = crate::greedy::odds();
+        let p = o.p_win(a, d);
+        p < enough && o.p_win(a + extra, d) - p >= gain
+    }
+}
+

@@ -108,12 +108,13 @@ export function buildTrail(actions, { turnStart, from, to, current, fade = 'stro
           if (!Number.isInteger(e.from) || !Number.isInteger(e.to)) break;
           const count = Number(e.count) || 0;
           const am = marks.get(`attack:${e.from}>${e.to}`);
-          if (a.kind !== 'fortify' && am) {
+          const fortify = a.kind === 'fortify' || a.kind === 'fortify_units';
+          if (!fortify && am) {
             // Occupation (separate occupy action or forced move inside the attack): merge into the attack arrow.
             touch(am, i, step);
             am.moved += count;
           } else {
-            const type = a.kind === 'fortify' ? 'fortify' : 'move';
+            const type = fortify ? 'fortify' : 'move';
             const m = get(`${type}:${e.from}>${e.to}`, { type, player: e.player ?? line.player, from: e.from, to: e.to, total: 0 });
             touch(m, i, step);
             m.total += count;
@@ -209,7 +210,7 @@ export function summarizeTurn(actions, start, end, namer) {
       else if (e.kind === 'conquered') conquests++;
       else if (e.kind === 'eliminated') eliminated.push(player(e.player));
       else if (e.kind === 'card_drawn') drew++;
-      else if (e.kind === 'moved' && k === 'fortify') fortifies.push(`${e.count} ${terr(e.from)}→${terr(e.to)}`);
+      else if (e.kind === 'moved' && (k === 'fortify' || k === 'fortify_units')) fortifies.push(`${e.count} ${terr(e.from)}→${terr(e.to)}`);
     }
   }
   const parts = [];

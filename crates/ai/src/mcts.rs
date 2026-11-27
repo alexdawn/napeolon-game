@@ -362,7 +362,9 @@ impl MctsAgent {
                 // towards targets or out of starvation), and the level greedy would take.
                 Action::MarchArmy { marshal, to } => self.greedy.march_score(s, marshal, to).is_some(),
                 Action::LevelUp { .. } => self.greedy.best_level_up(s, scratch) == Some(a),
-                Action::ContinueBattle | Action::RetreatBattle => true,
+                Action::ContinueBattle | Action::RetreatBattle | Action::JoinBattle { .. } => true,
+                // Unit types: MCTS plays infantry only, with default mixes.
+                Action::Raise { .. } | Action::OccupyUnits { .. } | Action::FortifyUnits { .. } => false,
             };
             if keep {
                 out.push(a);

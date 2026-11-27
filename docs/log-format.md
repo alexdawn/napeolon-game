@@ -92,7 +92,7 @@ Each line is one decision by one player, together with all of its consequences.
 - `seq` counts decisions from 0.
 - `turn` counts player-turns from 1. Setup decisions use turn 0.
 - `round` is the number of times play has passed the first seat. Setup is round 0.
-- `phase` is the phase in which the decision was made. One of: `setup_place`, `reinforce`, `attack`, `occupy`, `forced_trade`, `place_after_trade`, `fortify`, `battle` (battle ruleset).
+- `phase` is the phase in which the decision was made. One of: `setup_place`, `reinforce`, `attack`, `occupy`, `forced_trade`, `place_after_trade`, `fortify`, `join`, `battle` (battle ruleset).
 
 #### Action kinds (`action.kind`)
 
@@ -108,8 +108,12 @@ Each line is one decision by one player, together with all of its consequences.
 | `end_turn` | | end the turn without fortifying |
 | `march_army` | `marshal`, `to` | marshal ruleset: move an army to an adjacent territory, or attack it with the whole army |
 | `level_up` | `marshal`, `skill` | marshal ruleset: spend a level on `movement` or `supply` |
-| `continue_battle` | | battle ruleset: fight another round of the current army battle (phase `battle`) |
+| `join_battle` | `marshal` | battle ruleset, phase `join`: commit one of the attacker's armies within reach to the declared battle |
+| `continue_battle` | | battle ruleset: fight another round of the current army battle (phase `battle`); in phase `join`, start the battle |
 | `retreat_battle` | | battle ruleset: retreat from the current army battle |
+| `raise` | `territory`, `unit` (`infantry`/`cavalry`/`artillery`), `count` | unit types: buy units of a type from the pool (`count * cost` points) |
+| `occupy_units` | `units` ([infantry, cavalry, artillery]) | unit types: occupy with this mix of the attacking garrison |
+| `fortify_units` | `from`, `to`, `units` ([infantry, cavalry, artillery]) | unit types: fortify with this mix of garrison units |
 
 #### Event kinds (`events[].kind`)
 
@@ -132,11 +136,24 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `marshal_level` | `player`, `marshal`, `skill` (`movement`/`supply`), `level` | none |
 | `marshal_lost` | `player`, `marshal`, `territory`, optional `fate` (`captured`/`killed`, battle ruleset) | none (its units were already lost in the battle or with the territory) |
 | `marshal_placed` | `player`, `marshal`, `territory`, `units` | none (a returning marshal, with an empty army; or the initial placement after a placement setup) |
+| `army_joined` | `player`, `marshal`, `from`, `to`, `count` | none (battle ruleset: an army committed `count` units from `from` to the battle at `to`; the attacker's by `join_battle`, the defender's by its standing rule when the battle starts) |
 | `army_losses` | `player`, `marshal`, `territory`, `count` | `armies[territory] -= count` (battle ruleset: losses of an army that joined a battle from its own territory) |
 | `pursuit` | `player`, `territory`, `count`, `pursuit` | `armies[territory] -= count` (battle ruleset: losses of a retreating side, free round plus pursuit; `pursuit` of them from the pursuit dice) |
 | `retreat` | `player`, `territory`, `attacker`, `to` | none (battle ruleset: a side retreated from the battle at `territory`; defending armies withdraw to `to` with `army_moved`, attackers stay home) |
 | `reinforcements_lost` | `player`, `count` | none (units that could not be mustered anywhere) |
 | `attrition` | `player`, `territory`, `count` | `armies[territory] -= count` (forage ruleset). Where it appears depends on `rules.forage.attrition_timing`: `start_of_turn` (default) in the action that ended the previous turn, just before that player's `turn_started`; `end_of_turn` in the player's own `fortify`/`end_turn` action, before the card draw; `end_of_round` in the last seat's ending action, for every living player in seat order, before the next round's `turn_started` |
+
+**Unit types** (`rules.units.enabled`, step 4 of the Napoleonic ruleset). Every unit is infantry, cavalry or artillery; a composition is written `[infantry, cavalry, artillery]`. Totals (`armies[t]`, counts in events) still count every unit and change exactly as in the table above; optional fields give the types, so a reader that ignores them sees the same board. To track types, keep per-territory compositions (all infantry at `setup`, or the `setup` line's `cavalry` and `artillery` arrays) and apply:
+
+| event | field | change by type |
+|---|---|---|
+| `placed` | `unit` (absent: infantry) | `count` units of that type on `territory` |
+| `battle` | `by_unit: {attacker, defender}` | `attacker` off `from`, `defender` off `to` |
+| `moved` | `units` | off `from`, onto `to` |
+| `army_moved` | `units` | off `from`, onto `to`; also the army's whole composition after the move |
+| `army_losses`, `pursuit`, `attrition` | `by_unit` | off `territory` |
+
+With unit types on, these events always carry their typed field. The `marshals` snapshot gives each army's `cavalry` and `artillery` (left out when 0; the rest of `units` is infantry), and `turn_end` adds `units`: each player's units by type. `battle.rolls` counts the combat phases fought (opening salvo, ranged, melee). Naval cargo stays untyped (units loaded become plain counts and land as infantry); the Napoleonic rulesets are not meant for naval maps yet.
 
 A card object looks like `{"territory": 12, "kind": "infantry"}`. `kind` is one of `infantry`, `cavalry`, `artillery` or `wild`, and a wild card has `"territory": null`.
 

@@ -7,6 +7,7 @@
 
 use crate::action::PlayerId;
 use crate::map::TerritoryId;
+use crate::units::Kinds;
 use serde::{Deserialize, Serialize};
 
 pub type MarshalId = u8;
@@ -30,6 +31,12 @@ pub struct ArmyBattle {
     /// (marshal, its territory, units in the battle); the first is the army that attacked.
     pub attackers: Vec<(MarshalId, TerritoryId, u32)>,
     pub defenders: Vec<(MarshalId, TerritoryId, u32)>,
+    /// Unit types: each attacker's and each joined defender's units in the battle by type
+    /// (parallel to `attackers` and `defenders`; empty when unit types are off).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attacker_units: Vec<Kinds>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defender_units: Vec<Kinds>,
     /// The defending marshal credited with a defensive win.
     pub defending_marshal: Option<MarshalId>,
     pub rounds: u32,
@@ -53,6 +60,11 @@ pub struct Marshal {
     pub territory: Option<TerritoryId>,
     /// Units in the army (part of `armies[territory]`).
     pub units: u32,
+    /// Unit types: cavalry and artillery among `units` (the rest are infantry).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cavalry: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub artillery: u32,
     /// Marches left this turn.
     pub moves_left: u8,
     /// Movement skill: marches per turn (1 to `movement_max`).
@@ -66,4 +78,21 @@ pub struct Marshal {
     /// While lost: owner's turns until the marshal returns (`u8::MAX` = never, owner
     /// eliminated).
     pub away: u8,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+impl Marshal {
+    /// The army's units by type `[infantry, cavalry, artillery]`.
+    pub fn kinds(&self) -> Kinds {
+        [self.units - self.cavalry - self.artillery, self.cavalry, self.artillery]
+    }
+
+    pub fn set_kinds(&mut self, k: &Kinds) {
+        self.units = k[0] + k[1] + k[2];
+        self.cavalry = k[1];
+        self.artillery = k[2];
+    }
 }

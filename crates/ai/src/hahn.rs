@@ -90,6 +90,9 @@ impl HahnAgent {
 }
 
 /// Border Security Ratio of an owned territory (0 for inner territories).
+/// Unit types: the typed P(win) that stands in for "outnumbers" (High Chance Attack).
+const TYPED_EVEN: f64 = 0.5;
+
 pub fn bsr(s: &GameState, t: TerritoryId) -> f64 {
     threat(s, t) as f64 / s.armies[t as usize].max(1) as f64
 }
@@ -147,7 +150,11 @@ impl HahnAgent {
                     .iter()
                     .copied()
                     .filter(|a| match *a {
-                        Action::Blitz { from, to } => !high || s.armies[from as usize] - 1 > s.armies[to as usize],
+                        Action::Blitz { from, to } => {
+                            !high
+                                || crate::marshal_util::typed_blitz_p(s, from, to)
+                                    .map_or(s.armies[from as usize] - 1 > s.armies[to as usize], |p| p > TYPED_EVEN)
+                        }
                         _ => false,
                     })
                     .collect();
@@ -220,12 +227,28 @@ impl Agent for HahnAgent {
         // attack rule (High Chance: more attackers than defenders; Full Force and Random: any
         // target), through `marshal_util`.
         let high = self.cfg.attack == Attack::High;
+        // With unit types, "outnumbers" becomes "typed P(win) above 1/2" (the paper's rule of
+        // thumb read as odds), and targets are ranked by that chance.
         let rule = move |s: &GameState, att: u32, to: TerritoryId| {
+            if let Some(p) = crate::marshal_util::typed_attack_p(s, att, to) {
+                return (att > 0 && (!high || p > TYPED_EVEN)).then_some(p);
+            }
             let d = s.armies[to as usize];
             (att > 0 && (!high || att > d)).then(|| att as f64 - d as f64)
         };
         // Battle ruleset: High Chance retreats once it no longer outnumbers the defenders;
         // Full Force and Random fight on.
+        // Joining (our extension): High Chance joins until it outnumbers the defenders; Full
+        // Force and Random commit everything.
+        if let Some(j) = crate::marshal_util::join_action_typed(s, legal, move |p, _| !high || p <= TYPED_EVEN) {
+            return Decision::new(j);
+        }
+        if let Some(b) = crate::marshal_util::battle_action_typed(s, legal, if high { TYPED_EVEN } else { 0.0 }) {
+            return Decision::new(b);
+        }
+        if let Some(j) = crate::marshal_util::join_action(s, legal, move |a, d, _| !high || a <= d) {
+            return Decision::new(j);
+        }
         if let Some(b) = crate::marshal_util::battle_action(s, legal, move |a, d| high && a <= d) {
             return Decision::new(b);
         }

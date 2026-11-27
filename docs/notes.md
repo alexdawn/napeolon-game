@@ -609,6 +609,31 @@ When an army attack wins, only the lead army now moves in (the largest surviving
 
 Neutral in score (both within ±0.02) and worse in attrition with escalating cards: counting joined attackers makes more attacks look feasible, and since only the lead advances, the joined armies are left on the borders they massed on. So it is off by default; the mixed-field numbers above are with it off. Agents choosing which armies join (task 3) was not done; joining stays automatic.
 
+### Step 3: joining by choice, with marching reach (2026-11-26)
+
+Joining is no longer automatic: the attacker commits armies within marching reach in a `join` phase (`join_battle`, then `continue_battle`), and the defender's armies within reach join by a standing rule (largest first, while its chance of holding is below 0.6). Reach is marching reach, through own territory: the attacker's marches left this turn, the defender's movement skill (before, only armies adjacent to the target joined, and all of them). Agents' joining rules: greedy joins while P(win) < 0.9 if the army raises it by at least 0.05 (`join_enough`, `join_gain`); wolf the same at 0.8 / 0.03; aggressive commits everything; hahn High Chance joins until it outnumbers the defenders, Full Force and Random commit everything.
+
+Same mixed field, maps and seeds as before (360 games per row; forage, marshals and battles on; scores are score / draw / decisive, equal unless noted):
+
+| run | turns | turn limit | army-army / army-garrison / skirmish per game | attacker wins army-army | joins per game (attacker / defender) | retreats (att / def) | greedy attrition | scores: wolf, greedy, aggressive, hahn |
+|---|---|---|---|---|---|---|---|---|
+| escalating, automatic adjacent joining | 95 | 0% | 33.8 / 117 / 220 | 68% | (all adjacent) | 7.2 / 9.5 | 101 | .584, .547, .474, .394 |
+| escalating, joining by choice | 94 | 0% | 40.1 / 92 / 218 | 64% | 15.7 / 39.8 | 10.1 / 10.8 | 112 | .628, .543, .438, .392 |
+| fixed, automatic | 97 | 0% | 18.4 / 83 / 209 | 70% | (all adjacent) | 2.1 / 1.5 | 27 | .646, .532, .451, .370 |
+| fixed, by choice | 93 | 0% | 19.3 / 74 / 202 | 65% | 6.6 / 13.1 | 2.5 / 1.5 | 28 | .629, .569 / .570, .435, .367 |
+
+- Defenders join far more often than attackers (40 vs 16 a game): the defender's reach is its full movement skill (armies inland can reach the front), the attacker's only the marches left this turn, and agents decline joins that don't add enough. Joined armies bring about 10 units (escalating). Attackers win a little less (64%), and army battles are more common (40 a game).
+- Wolf gains with escalating cards (.584 to .628) and aggressive loses (.474 to .438): committing everything exposes aggressive's home territories. Games stay decisive (0% turn limit with escalating, 1 game in 360 with fixed).
+
+**Retreat-odds A/B again** (greedy against `greedy:retreat_odds=true`, which now counts the attacker armies within reach and the defender's standing rule through `GameState::preview_battle`; 180 games per card rule):
+
+| cards | retreat odds | plain | turn limit | attrition (retreat odds / plain) |
+|---|---|---|---|---|
+| escalating | **.537** / .538 / .533 | .463 | 7% | 614 / 429 |
+| fixed | .479 | **.521** | 1% | 28 / 83 |
+
+With joining by choice the result depends on the card rule: retreat-aware odds win with escalating cards (+0.074, about 2.6 standard errors) and lose with fixed cards (−0.042, about 1.5 SE). It stays off by default; worth a per-card-rule default or a larger run before switching.
+
 
 ## Compressed run logs (2026-11-26)
 
@@ -654,3 +679,98 @@ Details and tables are in `docs/rules-naval.md` ("Cheaper transports, upkeep, be
   - mainland-islands: 0.575 against wolf.
 - Europe-naval: greedy loses to hahn (0.38), and also loses on the plain Europe map, so it's greedy's land play there.
 - Upkeep 10 makes these maps slower, not more decisive.
+
+## Napoleonic step 4: unit types (2026-11-27)
+
+Unit types as in `docs/rules-napoleonic.md` ("Unit types: implemented (step 4)"): infantry, cavalry and artillery; Shogun-style phased combat (opening salvo by both sides' artillery, then a ranged and a melee phase each round); pursuit from cavalry only; `raise` for cavalry and artillery (which fill the armies' rows first); typed occupy and fortify. Greedy raises a 6-point bundle of guns or horse for an army near an enemy when its simulated attack odds beat 6 infantry by 0.02; hahn, wolf and aggressive place infantry only. Same mixed field, maps and seeds as step 3 (greedy, aggressive, hahn, wolf; twin-seas, gen-1-42, europe-napoleonic; 30 deals, seed 17; forage, marshals and battles on; 360 games per row). Scripts: `runs/units.sh`; unit columns from `tools/unit_stats.py`, battle columns from `tools/marshal_stats.py`.
+
+**Scores** (score = draw = decisive unless noted; ±0.02):
+
+| run | turns | turn limit | greedy | aggressive | wolf | hahn |
+|---|---|---|---|---|---|---|
+| escalating, no unit types (step 3) | 94 | 0% | .543 | .438 | .628 | .392 |
+| escalating, cavalry 2 | 89 | 0% | **.681** | .539 | .454 | .327 |
+| escalating, cavalry 3 | 91 | 1% | **.681** | .529 | .450 | .341 |
+| fixed, no unit types (step 3) | 93 | 0% | .569 | .435 | .629 | .367 |
+| fixed, cavalry 2 | 98 | 0% | **.607** | .551 | .488 | .354 |
+| fixed, cavalry 3 | 99 | 0% | **.618** | .540 | .488 | .355 |
+
+**What greedy buys and fields** (per game; the others buy no cavalry or artillery):
+
+| run | points: infantry / cavalry / artillery | cavalry share of points | artillery share of points | cavalry / artillery raised | cavalry share of army units | artillery share of army units | pursuit hits by greedy |
+|---|---|---|---|---|---|---|---|
+| escalating, cavalry 2 | 459 / 6.3 / 39.7 | 1.2% | 7.9% | 3.1 / 19.8 | 4.9% | 24.4% | 1.74 |
+| escalating, cavalry 3 | 496 / 5.1 / 39.6 | 0.9% | 7.3% | 1.7 / 19.8 | 3.2% | 24.1% | 1.04 |
+| fixed, cavalry 2 | 235 / 2.6 / 27.7 | 1.0% | 10.5% | 1.3 / 13.9 | 5.0% | 34.0% | 0.31 |
+| fixed, cavalry 3 | 234 / 2.0 / 28.6 | 0.8% | 10.8% | 0.7 / 14.3 | 2.1% | 35.8% | 0.11 |
+
+**Battles** (per game):
+
+| run | army-army (attacker wins) | skirmishes (attacker wins) | joins att / def | retreats att / def | combat losses | retreating share (pursuit) |
+|---|---|---|---|---|---|---|
+| escalating, step 3 | 40.1 (64%) | 218 (79%) | 15.7 / 39.8 | 10.1 / 10.8 | 1,273 | 4.6% (1.2%) |
+| escalating, cavalry 2 | 35.1 (53%) | 204 (73%) | 14.5 / 29.6 | 15.0 / 6.2 | 1,127 | 5.2% (0.2%) |
+| escalating, cavalry 3 | 35.1 (53%) | 204 (73%) | 14.3 / 29.7 | 14.9 / 6.2 | 1,130 | 5.1% (0.1%) |
+| fixed, step 3 | 19.3 (65%) | 202 (79%) | 6.6 / 13.1 | 2.5 / 1.5 | 728 | 1.0% (0.3%) |
+| fixed, cavalry 2 | 24.7 (58%) | 195 (73%) | 10.0 / 16.2 | 8.9 / 2.8 | 741 | 2.1% (0.0%) |
+| fixed, cavalry 3 | 24.8 (58%) | 196 (73%) | 9.9 / 16.3 | 8.9 / 2.9 | 742 | 2.1% (0.0%) |
+
+**Greedy against infantry-only greedy** (`greedy:raise=false`, which still uses the typed odds; 180 games per row, two of each in every game):
+
+| cards | cavalry 2 | cavalry 3 |
+|---|---|---|
+| escalating | **.575** / .425 | **.582** / .418 |
+| fixed | **.565** / .435 | **.565** / .435 |
+
+- **Greedy buys artillery, almost no cavalry.** About 8-11% of its points go on guns (a quarter to a third of its army units), about 1% on horse. Artillery wins the comparison because it fires in the salvo and every ranged phase, before melee, and supports an infantry; cavalry's attack of 3 doesn't match that at the same price, and pursuit is not in greedy's estimate. Cavalry is mostly bought once an army's gun row is full. At cost 3 greedy raises about half as much cavalry (3.1 to 1.7 a game, escalating) and its pursuit hits fall from 1.7 to 1.0 a game; nothing else moves.
+- **Pursuit is now a small effect:** 0.1-0.2% of combat losses come from pursuit dice (1.2% with the step-3 stand-in), since only greedy has cavalry. Retreats still cost the free round.
+- **Types help greedy a lot:** +0.14 (escalating) and +0.04/+0.05 (fixed) in the mixed field, and +0.15/+0.13 head to head against infantry-only greedy. Part of the mixed-field gain also comes from the typed odds (all opponents keep count-based odds and Risk-table rules, which misjudge typed battles). Wolf drops most (.628 to .454 with escalating cards).
+- **Attackers win fewer army battles** (64% to 53%, escalating) and retreat more (10 to 15 a game): defence 2 for every type against attack 1 for unsupported infantry makes defending stronger than in Risk dice, and the defender now retreats less (6 vs 11).
+- **Cavalry cost 2 vs 3 makes no difference to scores** (all within 0.01), because cavalry barely matters to how the agents play.
+
+### Unit types: balance (2026-11-27)
+
+Changes after step 4 (`docs/rules-napoleonic.md`, "Unit types: implemented"): **artillery costs 3** (cavalry 2); greedy's raise comparison counts its cavalry's value in retreats (pursuit, and the screen when on; `greedy:raise_retreat`, 0.3); **hahn, wolf and aggressive use the typed estimate** for attacks, blitzes, joins and retreats (still infantry only); two balance levers as rules parameters, **(a) pursuit** `pursuit_dice` x `pursuit_value` and **(b) cavalry screen** `cavalry_screen` (each retreating cavalry cancels a retreat hit on that value or less). Same field, maps and seeds as step 4 (360 games per row; greedy vs `greedy:raise=false` two seats each). Scripts: `runs/units2.sh` (one row), `runs/units2-grid.sh`, `runs/units2-ab.sh`, `runs/units2-final.sh`, `runs/units2-fixed.sh`; rows from `tools/unit_rows.py` (which reads `tools/unit_stats.py` and `tools/marshal_stats.py` output). Shares are greedy's (the others buy infantry only); "pursuit %" is the share of all combat losses from pursuit dice.
+
+**Lever grid** (escalating cards, mixed field; cavalry 2, artillery 3; ±0.02):
+
+| pursuit | screen | greedy | aggr | wolf | hahn | points inf/cav/art % | army units inf/cav/art % | greedy pursuit hits/game | retreating % of losses (pursuit %) | turn limit |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 die at 3 | off | .544 | .589 | .512 | .355 | 90/6.8/3.1 | 73/20/7 | 8.1 | 7.8 (0.7) | 2% |
+| 1 die at 3 | 3 | .556 | .559 | .519 | .366 | 91/6.5/2.7 | 67/25/8 | 9.4 | 7.5 (0.7) | 2% |
+| 1 die at 3 | 6 | .581 | .544 | .531 | .344 | 90/7.0/2.5 | 67/26/7 | 9.7 | 7.3 (0.8) | 1% |
+| **2 dice at 3** | **off** | **.597** | .540 | .498 | .365 | 90/6.6/2.9 | **67/25/8** | 18.2 | 8.2 (1.5) | 1% |
+| 2 dice at 3 | 3 | .549 | .532 | .545 | .373 | 90/7.5/2.1 | 65/28/7 | 16.6 | 7.6 (1.4) | 3% |
+| 2 dice at 3 | 6 | .594 | .523 | .533 | .349 | 90/8.0/2.5 | 67/26/6 | 18.3 | 7.5 (1.5) | 1% |
+| 2 dice at 4 | off | .553 | .531 | .553 | .364 | 88/8.8/2.9 | 66/26/8 | 19.4 | 8.1 (1.5) | 2% |
+| 2 dice at 4 | 3 | .521 | .549 | .549 | .381 | 87/10.1/2.4 | 65/29/6 | 19.4 | 7.7 (1.6) | 1% |
+| 2 dice at 4 | 6 | .551 | .534 | .535 | .380 | 88/9.2/2.6 | 64/30/6 | 22.4 | 7.7 (1.8) | 1% |
+
+**Greedy against infantry-only greedy** (escalating):
+
+| pursuit | screen | greedy / inf-only | army units inf/cav/art % | pursuit % of losses | attacker retreats / defender retreats |
+|---|---|---|---|---|---|
+| 1 die at 3 | off | .491 / **.509** | 73/21/6 | 1.2 | 17.7 / 8.2 |
+| 1 die at 3 | 6 | .515 / .485 | 68/26/6 | 1.5 | 17.4 / 7.8 |
+| **2 dice at 3** | **off** | **.552** / .448 | 69/24/7 | 2.4 | 17.1 / 8.1 |
+| 2 dice at 3 | 6 | .536 / .464 | 67/27/6 | 2.7 | 17.1 / 7.9 |
+
+**Checks** (escalating, mixed, one pursuit die): artillery at cost 2 again: greedy .642, buys 9% cavalry and 24% artillery (army units), as in step 4; greedy without the retreat term (`raise_retreat=0`): .542, 15% cavalry, 7% artillery.
+
+**Chosen defaults: cavalry 2, artillery 3, pursuit 2 dice at 3, no screen.** Both card rules (360 games per row):
+
+| cards | field | turns | turn limit | scores | points inf/cav/art % | army units inf/cav/art % | greedy pursuit hits/game | army-army battles (attacker wins) | retreats att / def | combat losses | retreating % (pursuit %) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| escalating | mixed | 108 | 1% | greedy **.597**, aggr .540, wolf .498, hahn .365 | 90/6.6/2.9 | 67/25/8 | 18.2 | 44.2 (51%) | 21.2 / 8.9 | 1,249 | 8.2 (1.5) |
+| escalating | infantry-only greedy in the mixed field | 110 | 1% | greedy .493, aggr .622, wolf .531, hahn .355 | - | - | 0 | 46.0 (49%) | 23.6 / 9.5 | 1,322 | 7.5 (0.0) |
+| fixed | mixed | 108 | 0% | greedy .438, aggr .580, wolf **.623**, hahn .359 | 88/10.9/1.4 | 67/30/3 | 2.2 | 28.5 (56%) | 12.7 / 4.0 | 788 | 3.0 (0.3) |
+| fixed | infantry-only greedy in the mixed field | 108 | 0% | greedy .437, aggr .564, wolf .656, hahn .344 | - | - | 0 | 28.1 (54%) | 14.1 / 3.9 | 818 | 2.9 (0.0) |
+| escalating | greedy vs inf-only | 99 | 1% | **.552** / .448 | 89/7.4/3.1 | 69/24/7 | 14.5 | 36.6 (55%) | 17.1 / 8.1 | 1,229 | 7.1 (2.4) |
+| fixed | greedy vs inf-only | 105 | 1% | .499 / .501 | 87/11.9/1.5 | 59/38/3 | 1.4 | 19.7 (59%) | 10.4 / 2.2 | 764 | 1.5 (0.4) |
+
+- **Artillery at 3 stops dominating.** At cost 2 greedy put 24% of its army units in guns; at 3 it's 7-8% (escalating) and 3% (fixed).
+- **Cavalry is now bought.** At cost 2 with the retreat term, greedy fields 20% cavalry with one pursuit die, 25% with two (escalating; 30% with fixed cards). The retreat term adds about 5 points of share (15% without it).
+- **Only two pursuit dice make the mix pay.** With one die, greedy that raises loses to infantry-only greedy (.491); with two it wins .552 (escalating). The screen (lever b) adds a little cavalry and nothing to the score (.515 with one die, .536 with two), so it stays a parameter, off. Two dice at 4 push cavalry to 26-30% with no gain.
+- **Pursuit matters but doesn't decide:** 1.5% of all combat losses in the mixed field (only greedy has cavalry), 2.4% head to head, about 18 hits a game for greedy (escalating); retreats overall take 7-8% of losses. With fixed cards there are fewer, smaller battles and pursuit is 0.3%.
+- **Typed odds make the baselines much stronger,** so greedy's mixed-field lead from step 4 was mostly their misjudged battles: escalating, greedy .681 (step 4) to .597; fixed, .607 to .438, with wolf .623. Infantry-only greedy scores the same as raising greedy with fixed cards (.437 / .438), so with fixed cards the types neither help nor hurt it; greedy's weakness there is elsewhere (its attack and army choices against typed-odds opponents).
+- **Battles:** attackers win about half the army battles (51% escalating, 56% fixed) and retreat 2-3 times as often as defenders. Turn-limit games stay at 0-3%. Games are longer than in step 4 (108 vs 89-99 turns), because the opponents no longer throw armies into typed battles they misjudge.

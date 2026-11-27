@@ -261,10 +261,18 @@ impl WolfAgent {
 
     fn blitz_value(&self, s: &GameState, from: TerritoryId, to: TerritoryId, plans: &Plans) -> f64 {
         let me = s.current;
-        let a = s.armies[from as usize] - 1;
-        let d = s.armies[to as usize];
-        let p = odds().p_win(a, d);
-        let (ea, ed) = odds().expected_survivors(a, d);
+        let (a, d, p, ea, ed) = if s.units_on() {
+            // Typed odds: the free garrison units by type against what stands on `to`.
+            let (ak, dk) = (s.attack_kinds(from), s.kinds_at(to));
+            let (a, d) = (engine::units::total(&ak), engine::units::total(&dk));
+            let (p, la, ld) = engine::units::estimate_losses(&ak, &dk, true);
+            (a, d, p, a as f64 - la, d as f64 - ld)
+        } else {
+            let a = s.armies[from as usize] - 1;
+            let d = s.armies[to as usize];
+            let (ea, ed) = odds().expected_survivors(a, d);
+            (a, d, odds().p_win(a, d), ea, ed)
+        };
         // Expected attackers left given a win, and defenders left given a loss (approximately).
         let win_left = if p > 0.0 { (ea / p).round().clamp(1.0, a as f64) as u32 } else { 1 };
         let lose_left = if p < 1.0 { (ed / (1.0 - p)).round().clamp(1.0, d as f64) as u32 } else { 1 };
@@ -348,9 +356,19 @@ impl Agent for WolfAgent {
         // the target continent, through `marshal_util`.
         let target = if s.marshals_on() { self.target_continent(s, s.current) } else { None };
         let rule = move |s: &GameState, att: u32, to: TerritoryId| {
-            let p = odds().p_win(att, s.armies[to as usize]);
+            let p = crate::marshal_util::typed_attack_p(s, att, to).unwrap_or_else(|| odds().p_win(att, s.armies[to as usize]));
             (p >= 0.5).then(|| p + if Some(s.map.region_of(to)) == target { 0.3 } else { 0.0 })
         };
+        // With unit types the same thresholds apply to the typed odds.
+        if let Some(j) = crate::marshal_util::join_action_typed(s, legal, |p, q| p < 0.8 && q - p >= 0.03) {
+            return Decision::new(j);
+        }
+        if let Some(b) = crate::marshal_util::battle_action_typed(s, legal, 0.35) {
+            return Decision::new(b);
+        }
+        if let Some(j) = crate::marshal_util::join_action(s, legal, crate::marshal_util::join_for_odds(0.8, 0.03)) {
+            return Decision::new(j);
+        }
         if let Some(b) = crate::marshal_util::battle_action(s, legal, crate::marshal_util::retreat_below(0.35)) {
             return Decision::new(b);
         }

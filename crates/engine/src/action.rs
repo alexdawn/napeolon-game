@@ -4,6 +4,7 @@ use crate::cards::Card;
 use crate::map::{SeaId, TerritoryId};
 use crate::marshal::{Fate, MarshalId, Skill};
 use crate::naval::{ShipId, ShipKind};
+use crate::units::{Kinds, UnitKind};
 use serde::{Deserialize, Serialize};
 
 pub type PlayerId = u8;
@@ -35,10 +36,21 @@ pub enum Action {
     /// Spend a level won in battle on one of the marshal's skills.
     LevelUp { marshal: MarshalId, skill: Skill },
     // Battle ruleset (army battles fought in rounds).
-    /// Fight another round of the current army battle.
+    /// Battle ruleset, `join` phase: commit an army within reach to the declared battle.
+    JoinBattle { marshal: MarshalId },
+    /// Fight another round of the current army battle (in the `join` phase: start it).
     ContinueBattle,
     /// Retreat from the current army battle (taking a free round of hits and pursuit).
     RetreatBattle,
+    // Unit types (step 4).
+    /// Buy `count` units of a type from the reinforcement pool (cavalry and artillery cost
+    /// `units.cavalry_cost` / `units.artillery_cost` each, infantry 1), mustered like `place`.
+    Raise { territory: TerritoryId, unit: UnitKind, count: u32 },
+    /// Occupy a conquered territory with this mix `[infantry, cavalry, artillery]` of the
+    /// attacking garrison (`occupy` with a count moves the default mix, infantry first).
+    OccupyUnits { units: Kinds },
+    /// Fortify with this mix of garrison units (`fortify` with a count: infantry first).
+    FortifyUnits { from: TerritoryId, to: TerritoryId, units: Kinds },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,13 +60,46 @@ pub enum PlaceSource {
     CardBonus,
 }
 
+/// Unit types: a battle round's losses by type, `[infantry, cavalry, artillery]` for each side
+/// (the same units as the event's `attacker_losses` and `defender_losses`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitLosses {
+    pub attacker: Kinds,
+    pub defender: Kinds,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
-    Placed { player: PlayerId, territory: TerritoryId, count: u32, source: PlaceSource },
-    Battle { from: TerritoryId, to: TerritoryId, attacker_losses: u32, defender_losses: u32, rolls: u32 },
+    Placed {
+        player: PlayerId,
+        territory: TerritoryId,
+        count: u32,
+        source: PlaceSource,
+        /// Unit types: the type raised (absent: infantry).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<UnitKind>,
+    },
+    Battle {
+        from: TerritoryId,
+        to: TerritoryId,
+        attacker_losses: u32,
+        defender_losses: u32,
+        rolls: u32,
+        /// Unit types: the losses by type.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by_unit: Option<UnitLosses>,
+    },
     Conquered { player: PlayerId, from: TerritoryId, to: TerritoryId, previous_owner: PlayerId },
-    Moved { player: PlayerId, from: TerritoryId, to: TerritoryId, count: u32 },
+    Moved {
+        player: PlayerId,
+        from: TerritoryId,
+        to: TerritoryId,
+        count: u32,
+        /// Unit types: the units moved by type.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        units: Option<Kinds>,
+    },
     CardsTraded { player: PlayerId, cards: Vec<Card>, armies: u32 },
     CardDrawn { player: PlayerId, card: Card },
     Eliminated { player: PlayerId, by: PlayerId, cards_taken: u32 },
@@ -69,7 +114,16 @@ pub enum Event {
     ShipSunk { ship: ShipId, owner: PlayerId, zone: SeaId, cargo: u32 },
     /// Marshal ruleset: an army moved `count` units (`armies[from] -= count; armies[to] +=
     /// count`), into an own territory or into one it just conquered.
-    ArmyMoved { player: PlayerId, marshal: MarshalId, from: TerritoryId, to: TerritoryId, count: u32 },
+    ArmyMoved {
+        player: PlayerId,
+        marshal: MarshalId,
+        from: TerritoryId,
+        to: TerritoryId,
+        count: u32,
+        /// Unit types: the army's units by type after the move.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        units: Option<Kinds>,
+    },
     /// After a `battle` in which an army took part: the attacking and defending marshals (if
     /// any) and whether the attacker took the territory. Informational.
     ArmyBattle { attacker: Option<MarshalId>, defender: Option<MarshalId>, attacker_won: bool },
@@ -87,12 +141,29 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fate: Option<Fate>,
     },
+    /// Battle ruleset: an army joined the battle at `to`, committing `count` units from its
+    /// own territory `from` (informational; the units stay there unless they advance).
+    ArmyJoined { player: PlayerId, marshal: MarshalId, from: TerritoryId, to: TerritoryId, count: u32 },
     /// Battle ruleset: losses of an army that joined a battle from its own territory
     /// (`armies[territory] -= count`).
-    ArmyLosses { player: PlayerId, marshal: MarshalId, territory: TerritoryId, count: u32 },
+    ArmyLosses {
+        player: PlayerId,
+        marshal: MarshalId,
+        territory: TerritoryId,
+        count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by_unit: Option<Kinds>,
+    },
     /// Battle ruleset: losses of a retreating side (free round plus pursuit;
     /// `armies[territory] -= count`). `pursuit` of them came from the pursuit dice.
-    Pursuit { player: PlayerId, territory: TerritoryId, count: u32, pursuit: u32 },
+    Pursuit {
+        player: PlayerId,
+        territory: TerritoryId,
+        count: u32,
+        pursuit: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by_unit: Option<Kinds>,
+    },
     /// Battle ruleset: a side retreated from the battle at `territory`; defending armies there
     /// withdraw to `to` (with `army_moved`), attackers stay where they attacked from.
     Retreat { player: PlayerId, territory: TerritoryId, attacker: bool, to: Option<TerritoryId> },
@@ -101,7 +172,13 @@ pub enum Event {
     /// Reinforcements that could not be mustered anywhere (no garrison or army room).
     ReinforcementsLost { player: PlayerId, count: u32 },
     /// Forage ruleset: armies lost at the end of the owner's turn for exceeding the limit.
-    Attrition { player: PlayerId, territory: TerritoryId, count: u32 },
+    Attrition {
+        player: PlayerId,
+        territory: TerritoryId,
+        count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by_unit: Option<Kinds>,
+    },
     /// Armies unloaded into a friendly territory.
     Unloaded { player: PlayerId, ship: ShipId, to: TerritoryId, count: u32 },
     /// Amphibious assault with `count` armies. If `conquered`, `to` changes owner and holds the

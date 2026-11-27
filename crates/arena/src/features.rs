@@ -42,6 +42,11 @@ struct Line {
     turns: Option<u32>,
     /// Marshal ruleset snapshot (setup and turn_end lines).
     marshals: Option<Vec<engine::Marshal>>,
+    /// Unit types: per-territory cavalry and artillery (setup), each player's units by type
+    /// (turn_end).
+    cavalry: Option<Vec<u32>>,
+    artillery: Option<Vec<u32>>,
+    units: Option<Vec<engine::Kinds>>,
 }
 
 pub struct GameRows {
@@ -78,7 +83,40 @@ fn take_card(hand: &mut Vec<Card>, c: &Card) -> Result<(), String> {
     Ok(())
 }
 
+/// Unit types: the typed part of an event (cavalry and artillery per territory; infantry is
+/// the rest of the totals). Old logs have no typed fields and no unit types.
+fn apply_typed(s: &mut GameState, e: &Event) {
+    if s.cavalry.is_empty() {
+        return;
+    }
+    let mut change = |t: u16, k: &engine::Kinds, sign: i64| {
+        let t = t as usize;
+        s.cavalry[t] = (s.cavalry[t] as i64 + sign * k[1] as i64) as u32;
+        s.artillery[t] = (s.artillery[t] as i64 + sign * k[2] as i64) as u32;
+    };
+    match e {
+        Event::Placed { territory, count, unit: Some(u), .. } => {
+            let mut k = [0; 3];
+            k[u.index()] = *count;
+            change(*territory, &k, 1);
+        }
+        Event::Battle { from, to, by_unit: Some(u), .. } => {
+            change(*from, &u.attacker, -1);
+            change(*to, &u.defender, -1);
+        }
+        Event::Moved { from, to, units: Some(k), .. } | Event::ArmyMoved { from, to, units: Some(k), .. } => {
+            change(*from, k, -1);
+            change(*to, k, 1);
+        }
+        Event::ArmyLosses { territory, by_unit: Some(k), .. }
+        | Event::Pursuit { territory, by_unit: Some(k), .. }
+        | Event::Attrition { territory, by_unit: Some(k), .. } => change(*territory, k, -1),
+        _ => {}
+    }
+}
+
 fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
+    apply_typed(s, e);
     match e {
         Event::Placed { territory, count, .. } => s.armies[*territory as usize] += count,
         Event::Battle { from, to, attacker_losses, defender_losses, .. } => {
@@ -100,7 +138,7 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
         Event::ArmyLosses { territory, count, .. } | Event::Pursuit { territory, count, .. } => {
             s.armies[*territory as usize] -= count;
         }
-        Event::Retreat { .. } | Event::ArmyBattle { .. }
+        Event::Retreat { .. } | Event::ArmyJoined { .. } | Event::ArmyBattle { .. }
         | Event::MarshalVictory { .. }
         | Event::MarshalLevel { .. }
         | Event::MarshalLost { .. }
@@ -188,6 +226,11 @@ pub fn rows_from_log(text: &str, label: &str, every: u32) -> Result<GameRows, St
     s.owner = setup.owner.ok_or("setup without owner")?;
     s.armies = setup.armies.ok_or("setup without armies")?;
     s.current = setup.current.unwrap_or(0);
+    if !s.cavalry.is_empty() {
+        let n = s.armies.len();
+        s.cavalry = setup.cavalry.unwrap_or_else(|| vec![0; n]);
+        s.artillery = setup.artillery.unwrap_or_else(|| vec![0; n]);
+    }
     s.territory_count = vec![0; np];
     for &o in &s.owner {
         s.territory_count[o as usize] += 1;
@@ -223,6 +266,15 @@ pub fn rows_from_log(text: &str, label: &str, every: u32) -> Result<GameRows, St
                     || Some(&st.income) != l.income.as_ref()
                 {
                     return Err(format!("replay diverges from the log at turn {turn}"));
+                }
+                if let Some(u) = &l.units {
+                    let mut mine = vec![[0u32; 3]; np];
+                    for t in 0..s.map.num_territories() as u16 {
+                        engine::units::add(&mut mine[s.owner[t as usize] as usize], &s.kinds_at(t));
+                    }
+                    if &mine != u {
+                        return Err(format!("unit types diverge from the log at turn {turn}"));
+                    }
                 }
                 let alive = s.alive.iter().filter(|&&a| a).count();
                 if alive > 1 && every > 0 && turn % every == 0 {

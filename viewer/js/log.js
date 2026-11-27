@@ -4,7 +4,7 @@ import {
   applyNavalEvent, cloneShips, cargoBySeat, annotateNaval, seaNameOf,
   describeNavalBody, navalExtras, navalActionObjectText, NAVAL_ACTION_KINDS,
 } from './naval.js';
-import { applyArmyEvent, cloneMarshals, marshalsFrom, syncMarshals } from './armies.js';
+import { applyArmyEvent, applyArmyLosses, cloneMarshals, marshalsFrom, syncMarshals } from './armies.js';
 
 export const SUPPORTED_VERSION = 1;
 /** Versions read without a warning (2 adds naval events; see naval.js). */
@@ -223,11 +223,11 @@ export function applyEvent(state, ev, warn = defaultWarn) {
     case 'army_battle': case 'marshal_victory': case 'marshal_level': case 'marshal_lost': case 'marshal_placed':
       applyArmyEvent(state, ev);
       break;
-    case 'reinforcements_lost': case 'retreat':
+    case 'reinforcements_lost': case 'retreat': case 'army_joined':
       break;
     case 'army_losses': case 'pursuit':
       if (inRange(state, ev.territory)) state.armies[ev.territory] -= num(ev.count);
-      if (ev.kind === 'army_losses') { const m = state.marshals?.get(ev.marshal); if (m) m.units = Math.max(0, m.units - num(ev.count)); }
+      if (ev.kind === 'army_losses') { const m = state.marshals?.get(ev.marshal); if (m) applyArmyLosses(m, ev); }
       break;
     case 'attrition':
       if (inRange(state, ev.territory)) state.armies[ev.territory] -= num(ev.count);
@@ -358,7 +358,15 @@ export function makeNamer(map, header) {
 const VERBS = {
   place: 'places', trade_cards: 'trades cards', attack: 'attacks', blitz: 'blitzes', end_attack: 'ends attacks',
   occupy: 'occupies', fortify: 'fortifies', end_turn: 'ends turn',
+  raise: 'raises', occupy_units: 'occupies', fortify_units: 'fortifies',
 };
+
+/** Unit types: a composition [infantry, cavalry, artillery] as "8i 2c 2a". */
+export function kindsText(k) {
+  if (!Array.isArray(k)) return '?';
+  const parts = [[k[0], 'i'], [k[1], 'c'], [k[2], 'a']].filter(([n]) => Number(n) > 0).map(([n, l]) => `${n}${l}`);
+  return parts.length ? parts.join(' ') : '0';
+}
 
 /** Text for an action object alone (no player/turn prefix), e.g. "blitz Redbank from Greyford". */
 export function describeActionObject(a, namer) {
@@ -373,6 +381,9 @@ export function describeActionObject(a, namer) {
     case 'occupy': return `occupy with ${a.count ?? '?'}`;
     case 'fortify': return `fortify ${a.count ?? '?'} from ${terr(a.from)} to ${terr(a.to)}`;
     case 'end_turn': return 'end turn';
+    case 'raise': return `raise ${a.count ?? '?'} ${a.unit ?? '?'} on ${terr(a.territory)}`;
+    case 'occupy_units': return `occupy with ${kindsText(a.units)}`;
+    case 'fortify_units': return `fortify ${kindsText(a.units)} from ${terr(a.from)} to ${terr(a.to)}`;
     default: return navalActionObjectText(a, namer) ?? String(a.kind ?? '?');
   }
 }
@@ -403,6 +414,13 @@ export function describeAction(line, namer) {
       break;
     }
     case 'fortify': body = `${who} fortifies ${terr(a.to)} with ${a.count ?? '?'} from ${terr(a.from)}`; break;
+    case 'raise': body = `${who} raises ${a.count ?? '?'} ${a.unit ?? '?'} on ${terr(a.territory)}`; break;
+    case 'occupy_units': {
+      const mv = evs.find((e) => e.kind === 'moved');
+      body = `${who} moves ${kindsText(a.units)} into ${mv ? terr(mv.to) : 'conquered territory'}`;
+      break;
+    }
+    case 'fortify_units': body = `${who} fortifies ${terr(a.to)} with ${kindsText(a.units)} from ${terr(a.from)}`; break;
     default: body = describeNavalBody(line, namer) ?? `${who} ${VERBS[a.kind] ?? String(a.kind ?? 'does something')}`;
   }
   const naval = navalExtras(line, namer);
@@ -411,7 +429,7 @@ export function describeAction(line, namer) {
   for (const e of evs) {
     switch (e.kind) {
       case 'battle': extras.push(`lost ${e.attacker_losses ?? 0}, killed ${e.defender_losses ?? 0}`); break;
-      case 'conquered': if (!['occupy'].includes(a.kind)) extras.push('conquered'); break;
+      case 'conquered': if (!['occupy', 'occupy_units'].includes(a.kind)) extras.push('conquered'); break;
       case 'eliminated': extras.push(`eliminated ${player(e.player)}`); break;
       case 'placed': if (e.source === 'card_bonus') extras.push(`+${e.count} card bonus on ${terr(e.territory)}`); break;
       case 'moved': if (a.kind === 'attack' || a.kind === 'blitz') extras.push(`moved ${e.count ?? '?'} in`); break;
@@ -427,10 +445,10 @@ export function describeAction(line, namer) {
 /** Coarse category used for filtering the action list. */
 export function actionCategory(line) {
   const k = line.action && line.action.kind;
-  if (k === 'place') return 'place';
+  if (k === 'place' || k === 'raise') return 'place';
   if (k === 'attack' || k === 'blitz') return 'attack';
-  if (k === 'occupy') return 'occupy';
-  if (k === 'fortify') return 'fortify';
+  if (k === 'occupy' || k === 'occupy_units') return 'occupy';
+  if (k === 'fortify' || k === 'fortify_units') return 'fortify';
   if (k === 'trade_cards') return 'cards';
   if (NAVAL_ACTION_KINDS.has(k)) return 'naval';
   return 'other'; // end_attack, end_turn, unknown
@@ -443,7 +461,7 @@ export function involvedTerritories(line) {
   // Naval: move_ship's `to` and build's `zone` are seas, not territories.
   if (Number.isInteger(a.from) && a.kind !== 'move_ship') out.from = a.from;
   if (Number.isInteger(a.to) && a.kind !== 'move_ship') out.to = a.to;
-  if (a.kind === 'place' && Number.isInteger(a.territory)) out.placed.push(a.territory);
+  if ((a.kind === 'place' || a.kind === 'raise') && Number.isInteger(a.territory)) out.placed.push(a.territory);
   for (const e of line.events || []) {
     if (e.kind === 'placed' && Number.isInteger(e.territory) && !out.placed.includes(e.territory)) out.placed.push(e.territory);
     if ((e.kind === 'conquered' || (e.kind === 'landed' && e.conquered)) && Number.isInteger(e.to)) out.conquered.push(e.to);

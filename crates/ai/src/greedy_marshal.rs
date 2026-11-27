@@ -14,6 +14,7 @@
 //! All of this only runs with the marshal ruleset on.
 
 use crate::greedy::{GreedyAgent, IGNORED_SCORE};
+use engine::units::{self, Kinds};
 use engine::{Action, GameState, MarshalId, Skill, TerritoryId};
 
 /// Discount per march to a target.
@@ -26,8 +27,8 @@ const MAX_STEPS: u32 = 6;
 impl GreedyAgent {
     /// Best discounted target value for an army of `attackers` standing on `at`, and the steps
     /// to its nearest target (`u32::MAX` if none within reach).
-    fn march_value(&self, s: &GameState, at: TerritoryId, attackers: u32) -> (f64, u32) {
-        if attackers == 0 {
+    fn march_value(&self, s: &GameState, at: TerritoryId, attackers: Kinds) -> (f64, u32) {
+        if units::total(&attackers) == 0 {
             return (0.0, u32::MAX);
         }
         let me = s.current;
@@ -59,7 +60,7 @@ impl GreedyAgent {
             if steps == u32::MAX {
                 continue;
             }
-            let (score, p) = self.blitz_score(s, attackers, e as TerritoryId, None);
+            let (score, p) = self.blitz_score_kinds(s, &attackers, e as TerritoryId);
             if p < self.cfg.attack_threshold || score <= 0.0 {
                 continue;
             }
@@ -87,11 +88,12 @@ impl GreedyAgent {
                 let score = p * self.target_value(s, to, None) - self.cfg.loss_cost * loss;
                 return (score > 0.0).then_some(score);
             }
-            let (score, p) = self.blitz_score(s, attackers, to, None);
+            let (score, p) = self.blitz_score_kinds(s, &s.commit_kinds(marshal, attackers), to);
             return (p >= self.cfg.attack_threshold && score > 0.0).then_some(score);
         }
-        let (here, _) = self.march_value(s, from, attackers);
-        let (there, _) = self.march_value(s, to, attackers);
+        let k = s.commit_kinds(marshal, attackers);
+        let (here, _) = self.march_value(s, from, k);
+        let (there, _) = self.march_value(s, to, k);
         // Attrition at the destination (the army and its train arrive) against relief at the
         // origin: a starving army with nothing in reach still moves to fresh territory.
         let gain = there - here - self.cfg.loss_cost * crate::marshal_util::march_attrition_delta(s, marshal, to) as f64;
@@ -111,7 +113,7 @@ impl GreedyAgent {
         let can_move = m.movement < r.movement_max;
         let can_supply = m.supply < r.supply_max;
         let starving = s.rules.forage.enabled && s.armies[t as usize] > s.forage_limit(t);
-        let (_, nearest) = self.march_value(s, t, s.march_attackers(m.id));
+        let (_, nearest) = self.march_value(s, t, s.commit_kinds(m.id, s.march_attackers(m.id)));
         let far = nearest != u32::MAX && nearest > m.movement as u32;
         let skill = if starving && can_supply {
             Skill::Supply
