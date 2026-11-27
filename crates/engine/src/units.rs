@@ -1,0 +1,210 @@
+//! Unit types and typed combat (Napoleonic ruleset, step 4; `docs/rules-napoleonic.md`,
+//! "Unit types: implemented (step 4)").
+//!
+//! A force is a composition `[infantry, cavalry, artillery]`. Combat is Shogun-style phased
+//! fire with A&A dice: each unit rolls one d6 and hits on its value or less.
+//! - **Opening salvo** (army battles and blitzes): both sides' artillery fire once.
+//! - **Each round:** a ranged phase (artillery, both sides at once), casualties removed; then
+//!   a melee phase (infantry and cavalry, both sides at once), casualties removed. Earlier
+//!   fire thins later fire.
+//! - Attack values: infantry 1 (2 when supported, one infantry per living artillery),
+//!   cavalry 3, artillery 2. Defence values: infantry 2, cavalry 2, artillery 2.
+//! - Casualties are taken cheapest first and keep cavalry longest: infantry, then artillery,
+//!   then cavalry.
+
+use crate::battle::Dice;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitKind {
+    Infantry,
+    Cavalry,
+    Artillery,
+}
+
+pub const INF: usize = 0;
+pub const CAV: usize = 1;
+pub const ART: usize = 2;
+
+impl UnitKind {
+    pub fn index(self) -> usize {
+        match self {
+            UnitKind::Infantry => INF,
+            UnitKind::Cavalry => CAV,
+            UnitKind::Artillery => ART,
+        }
+    }
+}
+
+/// A force's units by kind: `[infantry, cavalry, artillery]`.
+pub type Kinds = [u32; 3];
+
+pub fn total(k: &Kinds) -> u32 {
+    k[0] + k[1] + k[2]
+}
+
+pub fn add(a: &mut Kinds, b: &Kinds) {
+    for i in 0..3 {
+        a[i] += b[i];
+    }
+}
+
+pub fn sub(a: &mut Kinds, b: &Kinds) {
+    for i in 0..3 {
+        a[i] -= b[i];
+    }
+}
+
+/// Casualty order: infantry, then artillery, then cavalry.
+pub const CASUALTY_ORDER: [usize; 3] = [INF, ART, CAV];
+
+/// Move order for garrison units (attacks, occupation, fortify, and the unit an army leaves
+/// behind): infantry, then cavalry, then artillery. **The one place** that decides which units
+/// of a garrison move, so it can become a player's choice (a typed move action) later.
+pub const MOVE_ORDER: [usize; 3] = [INF, CAV, ART];
+
+/// The `n` units of `k` that move, by `MOVE_ORDER`.
+pub fn pick_moving(k: &Kinds, n: u32) -> Kinds {
+    take_in_order(k, n, &MOVE_ORDER)
+}
+
+/// The `n` units of `k` lost as casualties, by `CASUALTY_ORDER`.
+pub fn pick_casualties(k: &Kinds, n: u32) -> Kinds {
+    take_in_order(k, n, &CASUALTY_ORDER)
+}
+
+fn take_in_order(k: &Kinds, n: u32, order: &[usize; 3]) -> Kinds {
+    let mut out = [0; 3];
+    let mut left = n;
+    for &i in order {
+        let t = left.min(k[i]);
+        out[i] = t;
+        left -= t;
+    }
+    out
+}
+
+/// Spread `hits` over several contributions by casualty order across the whole side: all
+/// infantry first (from the largest holder of infantry), then artillery, then cavalry.
+pub fn allocate(contribs: &[Kinds], hits: u32) -> Vec<Kinds> {
+    let mut left: Vec<Kinds> = contribs.to_vec();
+    let mut loss = vec![[0u32; 3]; contribs.len()];
+    let mut h = hits;
+    for &k in &CASUALTY_ORDER {
+        while h > 0 {
+            let Some(i) = (0..left.len()).filter(|&i| left[i][k] > 0).max_by_key(|&i| (left[i][k], std::cmp::Reverse(i))) else { break };
+            left[i][k] -= 1;
+            loss[i][k] += 1;
+            h -= 1;
+        }
+    }
+    loss
+}
+
+fn roll<D: Dice + ?Sized>(dice: &mut D, n: u32, value: u32) -> u32 {
+    (0..n).filter(|_| dice.below(6) + 1 <= value).count() as u32
+}
+
+/// Hits of the artillery of `side` (ranged phase or opening salvo).
+pub fn ranged_hits<D: Dice + ?Sized>(side: &Kinds, _attacker: bool, dice: &mut D) -> u32 {
+    roll(dice, side[ART], 2)
+}
+
+/// Hits of the infantry and cavalry of `side` (melee phase).
+pub fn melee_hits<D: Dice + ?Sized>(side: &Kinds, attacker: bool, dice: &mut D) -> u32 {
+    if attacker {
+        let supported = side[INF].min(side[ART]);
+        roll(dice, supported, 2) + roll(dice, side[INF] - supported, 1) + roll(dice, side[CAV], 3)
+    } else {
+        roll(dice, side[INF], 2) + roll(dice, side[CAV], 2)
+    }
+}
+
+/// Hits of a free round of fire (a retreating enemy doesn't fire back): every unit of the
+/// winner fires once at its value (attack values if the winner attacked).
+pub fn free_round_hits<D: Dice + ?Sized>(side: &Kinds, attacker: bool, dice: &mut D) -> u32 {
+    ranged_hits(side, attacker, dice) + melee_hits(side, attacker, dice)
+}
+
+/// Pursuit: each of the winner's cavalry rolls once more, hitting on its attack value (3).
+pub fn pursuit_hits<D: Dice + ?Sized>(side: &Kinds, dice: &mut D) -> u32 {
+    roll(dice, side[CAV], 3)
+}
+
+/// One phase between two single forces: both fire, then casualties come off. Returns the
+/// losses (attacker, defender).
+pub fn exchange<D: Dice + ?Sized>(att: &mut Kinds, def: &mut Kinds, ranged: bool, dice: &mut D) -> (Kinds, Kinds) {
+    let (ha, hd) = if ranged {
+        (ranged_hits(att, true, dice), ranged_hits(def, false, dice))
+    } else {
+        (melee_hits(att, true, dice), melee_hits(def, false, dice))
+    };
+    let la = pick_casualties(att, hd);
+    let ld = pick_casualties(def, ha);
+    sub(att, &la);
+    sub(def, &ld);
+    (la, ld)
+}
+
+/// A battle between two single forces fought to the end (a skirmish, or a battle with no
+/// retreat): opening salvo if `salvo`, then rounds of ranged and melee phases. Returns the
+/// rounds fought; `att` and `def` are left with the survivors. A round with no units able to
+/// hit on either side ends the battle (stalemate: the defender holds).
+pub fn fight_to_end<D: Dice + ?Sized>(att: &mut Kinds, def: &mut Kinds, salvo: bool, dice: &mut D) -> u32 {
+    if salvo {
+        exchange(att, def, true, dice);
+    }
+    let mut rounds = 0;
+    while total(att) > 0 && total(def) > 0 {
+        rounds += 1;
+        exchange(att, def, true, dice);
+        if total(att) == 0 || total(def) == 0 {
+            break;
+        }
+        exchange(att, def, false, dice);
+        if rounds > 500 {
+            break;
+        }
+    }
+    rounds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Always(u32);
+    impl Dice for Always {
+        fn roll(&mut self, _: u8, _: u8) -> (u8, u8) {
+            (0, 0)
+        }
+        fn below(&mut self, _: u32) -> u32 {
+            self.0
+        }
+    }
+
+    #[test]
+    fn orders_and_allocation() {
+        assert_eq!(pick_moving(&[2, 1, 1], 3), [2, 1, 0]);
+        assert_eq!(pick_casualties(&[2, 1, 1], 3), [2, 0, 1]);
+        let loss = allocate(&[[1, 2, 0], [3, 0, 1]], 5);
+        assert_eq!(loss, vec![[1, 0, 0], [3, 0, 1]]);
+        assert_eq!(allocate(&[[0, 2, 0]], 5), vec![[0, 2, 0]]);
+    }
+
+    #[test]
+    fn phased_fire_thins_later_fire() {
+        // Every die rolls 1: every unit hits. Salvo: 1 artillery each side kills one infantry.
+        let (mut a, mut d) = ([3, 0, 1], [3, 0, 1]);
+        exchange(&mut a, &mut d, true, &mut Always(0));
+        assert_eq!((a, d), ([2, 0, 1], [2, 0, 1]));
+        // Melee: 2 attacker infantry hit (both, value 2 with support for one), 2 defenders hit.
+        exchange(&mut a, &mut d, false, &mut Always(0));
+        assert_eq!((a, d), ([0, 0, 1], [0, 0, 1]));
+        // Every die rolls 6: nothing ever hits, so the battle stalls and the defender holds.
+        let (mut a, mut d) = ([3, 0, 0], [1, 0, 0]);
+        fight_to_end(&mut a, &mut d, true, &mut Always(5));
+        assert_eq!(total(&d), 1);
+    }
+}
