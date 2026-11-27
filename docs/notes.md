@@ -609,3 +609,7 @@ When an army attack wins, only the lead army now moves in (the largest surviving
 
 Neutral in score (both within ±0.02) and worse in attrition with escalating cards: counting joined attackers makes more attacks look feasible, and since only the lead advances, the joined armies are left on the borders they massed on. So it is off by default; the mixed-field numbers above are with it off. Agents choosing which armies join (task 3) was not done; joining stays automatic.
 
+
+## Compressed run logs (2026-11-26)
+
+Run logs older than an hour were gzipped in place (`pigz`), which took the runs folders from about 35 GB to 6 GB. Everything that reads logs accepts `.jsonl.gz`: the viewer (by gzip magic bytes, via `DecompressionStream`), `arena features` (directories are searched for `*.jsonl` and `*.jsonl.gz`), tournament `--resume` (a log gzipped after it finished still counts), and the Python stats tools (`tools/logio.py`). To compress new runs: `find runs/x -name '*.jsonl' -print0 | xargs -0 pigz`.

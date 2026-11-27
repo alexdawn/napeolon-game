@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stack sizes and losses from game logs, for the forage ruleset (docs/rules-napoleonic.md).
 
-Usage: tools/forage_stats.py runs/x/logs/*.jsonl
+Usage: tools/forage_stats.py runs/x/logs/*.jsonl[.gz]
 
 Per run: games, mean player-turns, turn-limit share, mean largest stack (averaged over every
 turn_end), mean share of armies above the forage limit (with the log's forage rules, or the
@@ -14,6 +14,8 @@ import json
 import math
 import sys
 from collections import defaultdict
+
+from logio import open_log
 
 DEFAULT = {"base": 3, "bonus_scale": 2.0, "winter_every": 0, "winter_factor": 0.5}
 
@@ -33,7 +35,7 @@ by_agent = defaultdict(float)
 game_stack = []
 maps = {}
 for path in sys.argv[1:]:
-    with open(path) as fh:
+    with open_log(path) as fh:
         lines = [json.loads(l) for l in fh]
     if not lines or lines[-1].get("type") != "result":
         continue

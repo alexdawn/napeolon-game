@@ -165,7 +165,7 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
 
 /// Replay one log file. `every`: snapshot at turn_end lines whose turn is a multiple of it.
 pub fn game_rows(path: &Path, every: u32) -> Result<GameRows, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = crate::read_log(path).map_err(|e| e.to_string())?;
     rows_from_log(&text, &path.to_string_lossy(), every)
 }
 

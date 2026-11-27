@@ -312,6 +312,25 @@ Requirements: fast forward model and search (millions of state copies/playouts),
 
 ---
 
+# Paused work (2026-11-27)
+
+Paused by the user to make room for attitudes and difficulty (branch `attitudes`). Each branch has a `WIP` commit with the unfinished code; to resume, check out the worktree, `git merge master`, and pick up the tasks below.
+
+**Napoleonic step 4: unit types** (branch `napoleonic`, worktree `../strategy-game-napoleonic`)
+- Done, not merged: joining by choice (`97f2d0d`): attacker armies within marching reach may join one at a time (`join_battle`); defender armies join by a fixed rule (largest first while P(hold) < 0.6). Step 4 design (`28f88c8`) in `docs/rules-napoleonic.md`.
+- WIP (`1a0a743`): `crates/engine/src/units.rs`, the typed combat core, not yet in `lib.rs`. Shogun-style phases: both sides' artillery fire an opening salvo; each round is a ranged phase (artillery), then a melee phase (infantry, cavalry), with casualties removed after each phase; cheapest losses first (infantry, artillery, cavalry); retreat pursuit from cavalry only.
+- Decisions so far: no elites yet; artillery fires for both sides; cavalry cost is a rules parameter, evaluated at 2 and at 3 (report how much agents buy and use cavalry under each, and greedy against infantry-only greedy).
+- Decided (user, 2026-11-27): units move in any mix that respects the limits (movement, caps, one unit left behind); fortify and occupy take a typed composition. Agents generate only a few candidate mixes (infantry first, keep guns back, cavalry forward, everything) to keep the search small. The play page defaults to a count with the usual mix filled in, plus optional per-type +/- counters.
+- To do: wire `units.rs` into battles, blitzes and skirmishes; a `raise` action (plain `place` stays infantry); rows of 6 (max 6 cavalry, 6 artillery, 18 total); typed garrisons, typed fortify/occupy, attrition (infantry first); agents (greedy raises guns and cavalry; others infantry only); log fields, viewer badge (`⚔12: 8i 2c 2a`), features; then measure.
+- Also open from step 3: retreat-aware odds help with escalating cards (.537) but hurt with fixed (.479); kept off. Needs a bigger run or a per-card-rule default.
+
+**Naval follow-up waves** (branch `naval-heuristics`, worktree `../strategy-game-naval2`)
+- Done, not merged: multi-turn invasion plans (`c5afb4d`, `greedy:invasions`, default on). Archipelago: islands taken 95 vs 19, beats Wolf .81 and Hahn .43, but every game still hits the turn limit and it loses head-to-head to old greedy (.39) on the turn-limit tie-break (draw score level).
+- WIP (`8ab22ba`): follow-up waves in `greedy_invasion.rs`: after a landing, keep sending waves from the staging port until the beachhead's safety score passes a threshold (flag `greedy:inv_waves`). Found: the waves phase almost never runs because plans end right after the landing turn; was adding trace output to find why.
+- To do: fix plan ending, measure (islands taken and held, turn-limit rate, decisive games; draw score next to the main score), then consider a rule change for the archipelago stalemate (stack cap, upkeep or bigger transports).
+
+**Human play on naval maps** (branch `human-naval`, worktree `../strategy-game-human-naval`): finished (`d6e987d`), not merged. Open questions: one marker per ship (suggested yes); moves left in the log (suggested not yet).
+
 # Status and next steps (2026-11-24)
 
 Detailed results are in `docs/notes.md`.

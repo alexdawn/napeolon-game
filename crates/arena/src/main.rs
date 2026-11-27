@@ -89,7 +89,7 @@ enum Cmd {
     /// Rebuild positions from game logs and write per-player position features (rows.csv) and
     /// per-game metadata (games.csv), for fitting an evaluation (tools/fit_eval.py).
     Features {
-        /// Log files, or directories searched for *.jsonl (recursively).
+        /// Log files, or directories searched for *.jsonl and *.jsonl.gz (recursively).
         #[arg(required = true)]
         logs: Vec<PathBuf>,
         /// Snapshot every this many player-turns.
@@ -425,7 +425,7 @@ fn find_logs(p: &Path, out: &mut Vec<PathBuf>) {
         for e in entries {
             find_logs(&e, out);
         }
-    } else if p.extension().is_some_and(|x| x == "jsonl") {
+    } else if arena::is_log_file(p) {
         out.push(p.to_path_buf());
     }
 }
