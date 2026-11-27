@@ -612,3 +612,7 @@ Same mixed field, maps and seeds as before (360 games per row; forage, marshals 
 
 With joining by choice the result depends on the card rule: retreat-aware odds win with escalating cards (+0.074, about 2.6 standard errors) and lose with fixed cards (−0.042, about 1.5 SE). It stays off by default; worth a per-card-rule default or a larger run before switching.
 
+
+## Compressed run logs (2026-11-26)
+
+Run logs older than an hour were gzipped in place (`pigz`), which took the runs folders from about 35 GB to 6 GB. Everything that reads logs accepts `.jsonl.gz`: the viewer (by gzip magic bytes, via `DecompressionStream`), `arena features` (directories are searched for `*.jsonl` and `*.jsonl.gz`), tournament `--resume` (a log gzipped after it finished still counts), and the Python stats tools (`tools/logio.py`). To compress new runs: `find runs/x -name '*.jsonl' -print0 | xargs -0 pigz`.

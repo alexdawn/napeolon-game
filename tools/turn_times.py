@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """How long each agent thinks per turn, from traced game logs.
 
-Usage: tools/turn_times.py runs/x/*.jsonl
+Usage: tools/turn_times.py runs/x/*.jsonl[.gz]
 Sums `decision.stats.time_us` over each player-turn (searching agents only; forced moves cost
 ~0) and reports per agent: decisions per turn, and mean / median / p90 / max seconds per turn.
 """
@@ -9,10 +9,12 @@ import json
 import sys
 from collections import defaultdict
 
+from logio import open_log
+
 per_turn = defaultdict(lambda: defaultdict(float))  # agent -> (file, turn) -> seconds
 decisions = defaultdict(lambda: defaultdict(int))
 for path in sys.argv[1:]:
-    with open(path) as f:
+    with open_log(path) as f:
         for line in f:
             d = json.loads(line)
             if d.get("type") != "action" or d["turn"] == 0:

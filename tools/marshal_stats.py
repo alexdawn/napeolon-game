@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Battles and army sizes from game logs, for the marshal ruleset (docs/rules-napoleonic.md).
 
-Usage: tools/marshal_stats.py runs/x/logs/*.jsonl
+Usage: tools/marshal_stats.py runs/x/logs/*.jsonl[.gz]
 
 Per run: games, mean player-turns, turn-limit share, battles per game split into army vs
 army, army vs garrison (either side) and garrison skirmishes (no army involved), the share of
@@ -12,10 +12,12 @@ import json
 import sys
 from collections import Counter, defaultdict
 
+from logio import open_log
+
 acc = defaultdict(float)
 skills = Counter()
 for path in sys.argv[1:]:
-    with open(path) as fh:
+    with open_log(path) as fh:
         lines = [json.loads(l) for l in fh]
     if not lines or lines[-1].get("type") != "result":
         continue

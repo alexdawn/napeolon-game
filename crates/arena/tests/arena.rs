@@ -610,3 +610,33 @@ fn battle_games_keep_invariants_and_replay() {
         assert!(seen.contains(k), "{k} never happened: {seen:?}");
     }
 }
+
+#[test]
+fn gzipped_logs_read_like_plain_ones() {
+    use std::io::Write;
+    let map_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/twin-seas.json");
+    let (mut a, labels) = agents(&["greedy", "aggressive"]);
+    let ms = MatchSpec { map: twin_seas(), map_file: Some(map_path.into()), rules: Arc::new(RulesConfig::default()), seed: 7 };
+    let mut buf = Vec::new();
+    play_match(&ms, &mut a, &labels, Some(&mut buf), false).unwrap();
+    let dir = std::env::temp_dir().join(format!("arena-gz-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = dir.join("g.jsonl");
+    let gz = dir.join("g.jsonl.gz");
+    std::fs::write(&plain, &buf).unwrap();
+    // Two gzip members, as `cat a.gz b.gz` or pigz can produce.
+    let mid = buf.len() / 2;
+    let mut f = std::fs::File::create(&gz).unwrap();
+    for part in [&buf[..mid], &buf[mid..]] {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(part).unwrap();
+        f.write_all(&e.finish().unwrap()).unwrap();
+    }
+    drop(f);
+    assert!(arena::is_log_file(&plain) && arena::is_log_file(&gz) && !arena::is_log_file(&dir.join("g.json")));
+    assert_eq!(arena::read_log(&gz).unwrap(), arena::read_log(&plain).unwrap());
+    let a = arena::features::game_rows(&plain, 1).unwrap();
+    let b = arena::features::game_rows(&gz, 1).unwrap();
+    assert_eq!(a.rows, b.rows);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

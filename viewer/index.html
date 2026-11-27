@@ -14,8 +14,8 @@
       <span id="game-meta" class="meta"></span>
     </div>
     <div class="loaders">
-      <label class="btn" title="Load a game log (.jsonl)">
-        <input type="file" id="log-input" accept=".jsonl,.json,.txt,application/json" hidden>
+      <label class="btn" title="Load a game log (.jsonl or .jsonl.gz)">
+        <input type="file" id="log-input" accept=".jsonl,.gz,.json,.txt,application/json,application/gzip" hidden>
         Open log…
       </label>
       <label class="btn" title="Load a map file and/or its shapes file (.json); you can pick both">
@@ -32,7 +32,7 @@
   <section id="empty" class="empty" hidden>
     <div class="empty-card">
       <h2>Load a game log</h2>
-      <p>Drop a <code>.jsonl</code> game log (and optionally a map <code>.json</code>) anywhere on this page, use the
+      <p>Drop a <code>.jsonl</code> (or gzipped <code>.jsonl.gz</code>) game log (and optionally a map <code>.json</code>) anywhere on this page, use the
         buttons above, or pass <code>?log=…&amp;map=…</code> in the URL.</p>
       <p><a class="btn primary" href="?log=samples/sample-game.jsonl">Open the synthetic sample game</a></p>
       <p>Naval demo games (Twin Seas Naval):

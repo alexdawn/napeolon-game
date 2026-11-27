@@ -235,6 +235,26 @@ pub fn schedule(spec: &TournamentSpec) -> Vec<Job> {
     jobs
 }
 
+/// Read a game log as text, gunzipping it first if it's compressed (`.jsonl.gz`; detected by
+/// the gzip magic bytes, and concatenated gzip members are read as one stream).
+pub fn read_log(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let bytes = std::fs::read(path)?;
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        let mut text = String::new();
+        flate2::read::MultiGzDecoder::new(&bytes[..]).read_to_string(&mut text)?;
+        Ok(text)
+    } else {
+        String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
+}
+
+/// True for file names `arena` reads as game logs: `*.jsonl` and `*.jsonl.gz`.
+pub fn is_log_file(p: &Path) -> bool {
+    let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    n.ends_with(".jsonl") || n.ends_with(".jsonl.gz")
+}
+
 /// Log file of a tournament game, and its `.done` record (the exact `MatchOutcome`, written
 /// once the log is complete).
 pub fn job_paths(spec: &TournamentSpec, dir: &Path, job: &Job) -> (PathBuf, PathBuf) {
@@ -249,7 +269,8 @@ pub fn job_paths(spec: &TournamentSpec, dir: &Path, job: &Job) -> (PathBuf, Path
 /// their `agent_time_us` is then the sum of the traced search times (0 for untraced agents).
 pub fn recover_job(spec: &TournamentSpec, job: &Job) -> Option<MatchOutcome> {
     let (log, done) = job_paths(spec, spec.log_dir.as_deref()?, job);
-    let text = std::fs::read_to_string(&log).ok()?;
+    // A log compressed since (`gzip game-*.jsonl`) counts too.
+    let text = read_log(&log).or_else(|_| read_log(&log.with_extension("jsonl.gz"))).ok()?;
     // The log must be for this job (same seed, map and lineup) and complete. Only the header
     // and the last lines are parsed in full; logs with traces run to gigabytes.
     let header: Value = serde_json::from_str(text.lines().next()?).ok()?;

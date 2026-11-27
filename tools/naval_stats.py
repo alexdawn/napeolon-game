@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Naval behaviour per agent from game logs: the invasion funnel and transport churn.
 
-Usage: tools/naval_stats.py runs/x/logs/*.jsonl
+Usage: tools/naval_stats.py runs/x/logs/*.jsonl[.gz]
 
 Funnel: ships built (fleets / transports) -> loads -> landings on enemy coasts -> landings won,
 plus armies carried, transports sunk with cargo, and fleet battles. Churn: a loaded transport
@@ -16,6 +16,8 @@ import json
 import os
 import sys
 from collections import defaultdict
+
+from logio import open_log
 
 _maps = {}
 
@@ -48,7 +50,7 @@ def sea_info(path):
 acc = defaultdict(lambda: defaultdict(int))
 games = 0
 for path in sys.argv[1:]:
-    with open(path) as f:
+    with open_log(path) as f:
         lines = [json.loads(l) for l in f]
     if not lines or lines[-1].get("type") != "result":
         continue
