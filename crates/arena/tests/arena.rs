@@ -673,3 +673,36 @@ fn attitudes_off_logs_match_golden() {
 const WOLF_HAHN_GOLDEN: u64 = 0x258bb1a441a63e7b;
 const MCTS_GOLDEN: u64 = 0xa2979915f9ceca14;
 const MCTS_SHARES_GOLDEN: u64 = 0xcf09cc290275e272;
+
+/// Attitude seats of every heuristic kind and MCTS play legal games; the log carries an
+/// `attitudes` block on every `turn_end`, still replays exactly, and is deterministic.
+#[test]
+fn attitude_games_play_log_and_replay() {
+    let specs = [
+        "greedy:personality=vengeful",
+        "wolf:personality=trusting",
+        "hahn:personality=opportunist",
+        "mcts:iterations=40,selection=puct,rollout_policy=greedy,eval=learned,personality=fearful",
+    ];
+    let log = log_game(twin_seas(), &specs, 6);
+    assert_eq!(strip_times(&log), strip_times(&log_game(twin_seas(), &specs, 6)));
+    replay_and_check(&log, &twin_seas());
+    let lines: Vec<Value> = std::str::from_utf8(&log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines[0]["players"][1]["config"]["attitude"]["personality"]["name"], "trusting");
+    let ends: Vec<&Value> = lines.iter().filter(|l| l["type"] == "turn_end").collect();
+    assert!(ends.iter().all(|l| l["attitudes"]["beta"].as_array().unwrap().len() == 4));
+    let incidents: usize = ends.iter().map(|l| l["attitudes"]["incidents"].as_array().unwrap().len()).sum();
+    assert!(incidents > 0);
+    // A human stand-in has no attitudes of its own, and AIs keep β toward it in its range.
+    let log = log_game(twin_seas(), &["greedy:human=hard", "greedy:attitudes=true", "wolf:attitudes=true", "hahn"], 8);
+    for l in std::str::from_utf8(&log).unwrap().lines().filter(|l| l.contains("\"turn_end\"")) {
+        let v: Value = serde_json::from_str(l).unwrap();
+        let beta = &v["attitudes"]["beta"];
+        assert!(beta[0].as_array().unwrap().iter().all(|b| b.as_f64() == Some(0.0)));
+        assert!(beta[3].as_array().unwrap().iter().all(|b| b.as_f64() == Some(0.0)));
+        for i in 1..3 {
+            let b = beta[i][0].as_f64().unwrap();
+            assert!((-0.3..=0.1).contains(&b), "beta toward the hard human {b}");
+        }
+    }
+}

@@ -58,6 +58,9 @@ pub struct Personality {
     pub sensitivity: f64,
 }
 
+/// Agent kinds whose play reads attitudes (others ignore them).
+pub const ATTITUDE_KINDS: &[&str] = &["greedy", "wolf", "hahn", "mcts"];
+
 pub const PERSONALITIES: &[&str] = &["neutral", "trusting", "vengeful", "grudger", "fearful", "opportunist", "balancer"];
 
 impl Personality {

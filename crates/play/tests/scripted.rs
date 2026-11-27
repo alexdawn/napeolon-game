@@ -149,7 +149,7 @@ fn run_game(name: &str, seats: Vec<SeatSpec>, rules: Value, seed: u64) -> (Outco
     let root = root();
     let dir = tmp_dir(name);
     let log = dir.join("game.jsonl");
-    let req = NewGame { map: "maps/gen-1-42.json".into(), seats: seats.clone(), seed: Some(seed), rules: Some(rules.clone()) };
+    let req = NewGame { map: "maps/gen-1-42.json".into(), seats: seats.clone(), seed: Some(seed), rules: Some(rules.clone()), attitudes: Default::default() };
     let s = Session::start(name.into(), &root, &req, Some(log.clone())).unwrap();
     let map = Arc::new(Map::load(&root.join("maps/gen-1-42.json")).unwrap());
     let rules: RulesConfig = serde_json::from_value(rules).unwrap();
@@ -199,7 +199,7 @@ fn hot_seat_humans_only() {
 fn setup_errors() {
     let root = root();
     let start = |map: &str, seats: Vec<SeatSpec>, rules: Option<Value>| {
-        Session::start("x".into(), &root, &NewGame { map: map.into(), seats, seed: Some(1), rules }, None).map(|_| ())
+        Session::start("x".into(), &root, &NewGame { map: map.into(), seats, seed: Some(1), rules, attitudes: Default::default() }, None).map(|_| ())
     };
     let e = start("maps/twin-seas-naval.json", vec![human("a"), ai("greedy")], None).unwrap_err();
     assert!(e.message.contains("naval"), "{e}");

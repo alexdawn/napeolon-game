@@ -252,6 +252,8 @@ def play_game(c, url, seats, rules, seed, speed, rnd, shots, tag):
     shot('end')
     stats['end'] = c.js("document.getElementById('end-title').textContent")
     stats['replay'] = c.js("document.getElementById('end-replay').getAttribute('href')")
+    # Attitudes panel (difficulty defaults to Normal): rows when exactly the AIs' view of humans is shown.
+    stats['attitude_rows'] = c.js("document.getElementById('attitude-panel').hidden ? 0 : document.querySelectorAll('#attitude-panel .att-row').length")
     return stats
 
 
@@ -277,6 +279,9 @@ def main():
         for tag, seats, rules, seed, speed in games:
             s = play_game(c, a.url, seats, rules, seed, speed, rnd, a.shots, tag)
             print(f'{tag}: {s}')
+            if tag == 'playback' and not s['attitude_rows']:
+                ok = False
+                print('playback: no attitude rows shown')
         errs = c.errors()
         if errs:
             ok = False

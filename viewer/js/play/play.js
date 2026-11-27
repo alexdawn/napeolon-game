@@ -17,6 +17,7 @@ import { Controller, promptMode, needsCover, turnKey, holdTime } from './control
 import { odds, rollTable } from './odds.js';
 import { httpApi } from './api.js';
 import { NewGameForm } from './newgame.js';
+import { AttitudePanel } from '../attitudes.js';
 
 const api = httpApi;
 const $ = (id) => document.getElementById(id);
@@ -71,6 +72,7 @@ const actionLog = new ActionLog($('action-log'), $('log-filters'), $('log-count'
 });
 const playerLegend = new PlayerLegend($('player-legend'));
 const regionLegend = new RegionLegend($('region-legend'));
+const attitudePanel = new AttitudePanel($('attitude-panel'));
 document.querySelectorAll('#metric-toggle button').forEach((b) => b.addEventListener('click', () => {
   document.querySelectorAll('#metric-toggle button').forEach((x) => x.classList.toggle('on', x === b));
   chart.setMetric(b.dataset.metric);
@@ -184,6 +186,7 @@ async function initBoard() {
   g.groups = turnGroups(g.log.actions);
   mapView.setMap(g.map, g.namer, loaded.shapeInfo);
   playerLegend.setPlayers(header, g.nSeats, g.namer);
+  attitudePanel.setPlayers(header, g.nSeats, g.namer, { focus: g.humanSeats.size ? g.humanSeats : null, you: g.humanSeats.size === 1, color: seatColor });
   regionLegend.setMap(g.map);
   // The action list and chart show only what has been played back so far (see syncShown).
   g.shown = [];
@@ -444,6 +447,7 @@ function render() {
   const current = ready || (atLiveEnd() && !viewing() && g.prompt) ? g.prompt.seat : line ? line.player : g.log.setup?.current;
   playerLegend.update(state, g.nSeats, current);
   regionLegend.update(state, g.namer);
+  attitudePanel.update(g.log, pos);
   actionLog.setCurrent(pos - 1);
   chart.setMarker(line ? line.turn : 0);
   renderStatus(line, current);

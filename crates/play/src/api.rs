@@ -126,6 +126,8 @@ impl App {
                 "maps": self.list_maps(),
                 "agent_kinds": ai::AGENT_KINDS,
                 "default_rules": RulesConfig::default(),
+                "personalities": ai::attitudes::PERSONALITIES,
+                "difficulties": ["off", "easy", "normal", "hard"],
             }))),
             ("POST", "/api/validate") => {
                 let v = json_body()?;
