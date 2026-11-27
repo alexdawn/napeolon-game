@@ -785,3 +785,7 @@ Full design, parameters and tables: docs/attitudes.md. Each AI keeps βᵢⱼ to
 - **Personalities:** all seven within ±0.06 of each other, with no consistent order.
 - **Difficulty**, calibrated with a greedy stand-in (`greedy:human=LEVEL`) against 3 heuristic AIs: Easy .60, Normal .26, Hard .11 wins (the stand-in gets .18 with no attitudes). Against a field with MCTS, Easy only lifts it from .03 / .01 to .08 / .34 (esc / fixed).
 - **Found:** greedy never attacks with stacks above about 100 armies (`BattleOdds::expected_survivors` clamps at 80). This is the main cause of escalating-card turn limits among heuristic agents. It is not fixed here because the fix changes the baselines.
+
+## Merge and cleanup (2026-11-27)
+
+Merged `human-naval`, `naval-heuristics`, `napoleonic` and `attitudes` into master; all worktrees removed and the merged branches deleted. Each worktree's `runs/` folder (git-ignored results) moved to `runs/worktrees/<name>/`, so paths quoted in the sections above as `runs/x` from those branches are now `runs/worktrees/<branch>/x` (e.g. attitudes' `runs/att/` is `runs/worktrees/attitudes/att/`). All logs there are gzipped.
