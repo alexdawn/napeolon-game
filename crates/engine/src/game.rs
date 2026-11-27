@@ -12,6 +12,7 @@ use crate::marshal::{ArmyBattle, Fate, Marshal, MarshalId, Skill};
 use crate::naval::{Ship, ShipId, ShipKind};
 use crate::rng::{streams, Rng};
 use crate::rules::{AttritionTiming, FortifyMode, RulesConfig, SetupMode};
+use crate::scenario::Scenario;
 use crate::units::{self, Kinds, UnitKind, ART, CAV, INF};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -132,6 +133,12 @@ pub struct GameState {
     /// armies' and garrison's together. Empty when unit types are off.
     pub cavalry: Vec<u32>,
     pub artillery: Vec<u32>,
+    /// The scenario being played (`SetupMode::Scenario`), with its minor powers, trade zones
+    /// and reforms. `None` in every other setup.
+    pub scenario: Option<Arc<Scenario>>,
+    /// Scenario reforms: seats that have reformed (their income penalty is gone). Empty
+    /// without a scenario.
+    pub reformed: Vec<bool>,
 }
 
 /// Read-only view given to agents. For now it shows the whole state; it exists so hidden
@@ -156,7 +163,7 @@ impl GameState {
     /// Deal a new game. `seed` drives only the setup (the deal, and random placement if that
     /// rule is on). Dice during play come from the `Dice` passed to `apply`.
     pub fn new(map: Arc<Map>, rules: Arc<RulesConfig>, num_players: u8, seed: u64) -> GameState {
-        assert!((2..=8).contains(&num_players), "2..=8 players supported");
+        assert!((2..=16).contains(&num_players), "2..=16 players supported");
         let n = map.num_territories();
         assert!(n >= num_players as usize, "map has fewer territories than players");
         let mut rng = Rng::stream(seed, streams::SETUP);
@@ -164,8 +171,18 @@ impl GameState {
 
         let mut owner = vec![0; n];
         let mut territory_count = vec![0u32; np];
+        let scenario = (rules.setup == SetupMode::Scenario).then(|| {
+            let sc = map.scenario(rules.scenario.as_deref()).unwrap_or_else(|| panic!("map {} has no scenario {:?}", map.def.id, rules.scenario));
+            assert_eq!(sc.seats(), np, "scenario {} has {} seats", sc.key, sc.seats());
+            sc.clone()
+        });
         // Dealing whole regions needs a region for every player; otherwise deal at random.
-        if rules.setup == SetupMode::DealRegions && map.num_regions() >= np {
+        if let Some(sc) = &scenario {
+            owner = sc.owner.clone();
+            for &o in &owner {
+                territory_count[o as usize] += 1;
+            }
+        } else if rules.setup == SetupMode::DealRegions && map.num_regions() >= np {
             let mut regions: Vec<u16> = (0..map.num_regions() as u16).collect();
             rng.shuffle(&mut regions);
             for r in regions {
@@ -185,7 +202,15 @@ impl GameState {
             }
         }
         let start = rules.starting_armies(np, n);
-        let setup_pool: Vec<u32> = territory_count.iter().map(|&c| start.saturating_sub(c)).collect();
+        let setup_pool: Vec<u32> = match &scenario {
+            Some(_) => vec![0; np],
+            None => territory_count.iter().map(|&c| start.saturating_sub(c)).collect(),
+        };
+        let armies = match &scenario {
+            Some(sc) => sc.armies.clone(),
+            None => vec![1; n],
+        };
+        let reformed = if scenario.is_some() { vec![false; np] } else { Vec::new() };
         let deck = cards::build_deck(&map, rules.wild_cards);
 
         let mut s = GameState {
@@ -193,7 +218,7 @@ impl GameState {
             rules,
             num_players,
             owner,
-            armies: vec![1; n],
+            armies,
             territory_count,
             alive: vec![true; np],
             current: 0,
@@ -216,6 +241,8 @@ impl GameState {
             battle: None,
             cavalry: Vec::new(),
             artillery: Vec::new(),
+            scenario,
+            reformed,
         };
         if s.rules.units.enabled {
             s.cavalry = vec![0; n];
@@ -234,6 +261,11 @@ impl GameState {
                 }
                 s.round = 1;
                 s.init_marshals(&mut ());
+                s.start_turn(0, &mut ());
+            }
+            SetupMode::Scenario => {
+                s.round = 1;
+                s.init_scenario_forces();
                 s.start_turn(0, &mut ());
             }
             SetupMode::DealAndPlace => {
@@ -280,10 +312,93 @@ impl GameState {
             .filter(|&r| self.owns_region(p, r))
             .map(|r| self.map.region_bonus(r))
             .sum();
-        let income = base + bonus;
+        let mut income = base + bonus;
+        if let Some(sc) = &self.scenario {
+            if sc.minor[p as usize] {
+                // A minor power: its home territories still held, per `minor_income_per`.
+                let held = sc.home[p as usize].iter().filter(|&&t| self.owner[t as usize] == p).count() as u32;
+                income = held.div_ceil(sc.minor_income_per);
+            } else {
+                income += self.trade_income(p);
+                if let Some(r) = sc.reform[p as usize] {
+                    if !self.reformed[p as usize] {
+                        income = income.saturating_sub(r.penalty).max(1);
+                    }
+                }
+            }
+        }
         match self.rules.upkeep {
             0 => income,
             d => income.saturating_sub(self.army_total(p) / d).max(1),
+        }
+    }
+
+    /// Scenario minor power (`crate::scenario`): no cards, its own income, not placed.
+    #[inline]
+    pub fn is_minor(&self, p: PlayerId) -> bool {
+        self.scenario.as_ref().is_some_and(|sc| sc.minor[p as usize])
+    }
+
+    /// The player controlling sea `z`: it has a fleet there and no other player has one
+    /// (transports don't count).
+    pub fn zone_controller(&self, z: SeaId) -> Option<PlayerId> {
+        let mut who = None;
+        for sh in self.ships.iter().filter(|s| s.zone == z && s.kind == ShipKind::Fleet) {
+            match who {
+                None => who = Some(sh.owner),
+                Some(o) if o != sh.owner => return None,
+                _ => {}
+            }
+        }
+        who
+    }
+
+    /// Trade zones `p` gains income from now: it controls the zone and owns a territory on
+    /// its coast. (Income is computed at the start of the turn, so that's when it counts.)
+    pub fn trade_zones_of(&self, p: PlayerId) -> impl Iterator<Item = (SeaId, u32)> + '_ {
+        self.scenario.iter().flat_map(|sc| sc.trade.iter().copied()).filter(move |&(z, _)| {
+            self.zone_controller(z) == Some(p) && self.map.sea_coasts(z).iter().any(|&t| self.owner[t as usize] == p)
+        })
+    }
+
+    pub fn trade_income(&self, p: PlayerId) -> u32 {
+        self.trade_zones_of(p).map(|(_, v)| v).sum()
+    }
+
+    /// The reform `p` can still make (penalty, cost), if any.
+    pub fn reform_open(&self, p: PlayerId) -> Option<crate::scenario::ReformDef> {
+        let sc = self.scenario.as_ref()?;
+        sc.reform[p as usize].filter(|_| !self.reformed[p as usize])
+    }
+
+    /// Scenario setup: marshals (marshal ruleset) and ships (maps with seas) from the scenario.
+    fn init_scenario_forces(&mut self) {
+        let sc = self.scenario.clone().expect("scenario");
+        if self.marshals_on() {
+            let cap = self.rules.marshals.army_cap;
+            for (i, &(p, t, units)) in sc.marshals.iter().enumerate() {
+                self.marshals.push(Marshal {
+                    id: i as MarshalId,
+                    owner: p,
+                    territory: Some(t),
+                    units: units.min(cap),
+                    cavalry: 0,
+                    artillery: 0,
+                    moves_left: 0,
+                    movement: 1,
+                    supply: 0,
+                    pending: 0,
+                    wins: 0,
+                    away: 0,
+                });
+            }
+        }
+        if self.map.has_seas() {
+            for &(p, kind, zone) in &sc.ships {
+                let id = self.next_ship_id;
+                self.next_ship_id += 1;
+                self.ships.push(Ship { id, owner: p, kind, zone, cargo: 0, moves_left: 0, moved: false, loaded_turn: 0 });
+            }
         }
     }
 
@@ -386,6 +501,9 @@ impl GameState {
                     self.push_raises(out);
                     self.push_builds(out);
                     self.push_level_ups(out);
+                    if self.reform_open(p).is_some_and(|r| self.pool >= r.cost) {
+                        out.push(Action::Reform);
+                    }
                 }
             }
             Phase::Attack if self.marshals_on() => {
@@ -737,6 +855,17 @@ impl GameState {
                 Ok(())
             }
             (Phase::Attack, Action::EndAttack) => Ok(()),
+            (Phase::Reinforce | Phase::PlaceAfterTrade, Action::Reform) => {
+                if self.phase == Phase::Reinforce && self.hands[p as usize].len() >= self.rules.forced_trade_hand {
+                    err("must trade cards first")
+                } else {
+                    match self.reform_open(p) {
+                        None => err("no reform to make"),
+                        Some(r) if self.pool < r.cost => err("not enough reinforcements"),
+                        Some(_) => Ok(()),
+                    }
+                }
+            }
             (Phase::Reinforce | Phase::PlaceAfterTrade, Action::Build { zone, ship_kind: kind }) => {
                 if self.phase == Phase::Reinforce
                     && self.hands[p as usize].len() >= self.rules.forced_trade_hand
@@ -997,6 +1126,15 @@ impl GameState {
                 self.end_turn(dice, sink);
             }
             (_, Action::EndTurn) => self.end_turn(dice, sink),
+            (_, Action::Reform) => {
+                let cost = self.reform_open(p).expect("checked").cost;
+                self.pool -= cost;
+                self.reformed[p as usize] = true;
+                sink.emit(|| Event::Reformed { player: p, cost });
+                if self.pool == 0 {
+                    self.phase = Phase::Attack;
+                }
+            }
             (_, Action::Build { zone, ship_kind: kind }) => {
                 self.pool -= self.ship_cost(kind);
                 let id = self.next_ship_id;
@@ -1257,8 +1395,14 @@ impl GameState {
             self.alive[prev as usize] = false;
             self.elimination_order.push(prev);
             let taken = std::mem::take(&mut self.hands[prev as usize]);
-            let n = taken.len() as u32;
-            self.hands[p as usize].extend(taken);
+            let n = if self.is_minor(p) { 0 } else { taken.len() as u32 };
+            if self.is_minor(p) {
+                // Minor powers hold no cards: an eliminated player's go to the discard pile
+                // (`cards_taken` is 0).
+                self.discard.extend(taken);
+            } else {
+                self.hands[p as usize].extend(taken);
+            }
             sink.emit(|| Event::Eliminated { player: prev, by: p, cards_taken: n });
             self.sink_ships(|sh| sh.owner == prev, sink);
             for m in self.marshals.iter_mut().filter(|m| m.owner == prev) {
@@ -1266,7 +1410,8 @@ impl GameState {
                 m.set_kinds(&[0; 3]);
                 m.away = u8::MAX;
             }
-            return self.alive.iter().filter(|&&a| a).count() == 1;
+            // The game is won when one major power is left (minor powers don't count).
+            return (0..self.num_players).filter(|&q| self.alive[q as usize] && !self.is_minor(q)).count() == 1;
         }
         false
     }
@@ -1330,7 +1475,9 @@ impl GameState {
         self.turn += 1;
         self.conquered_this_turn = false;
         self.pool = self.reinforcement(p);
-        self.phase = Phase::Reinforce;
+        // Only a scenario's minor power can start a turn with nothing to place (its income
+        // counts home territories alone): it goes straight to attacking.
+        self.phase = if self.pool == 0 && self.hands[p as usize].is_empty() { Phase::Attack } else { Phase::Reinforce };
         if self.marshals_on() {
             self.fresh.iter_mut().for_each(|f| *f = false);
             self.refresh_marshals(p, sink);
@@ -1342,6 +1489,11 @@ impl GameState {
         }
         let (turn, round, pool) = (self.turn, self.round, self.pool);
         sink.emit(|| Event::TurnStarted { player: p, turn, round, reinforcements: pool });
+        if self.scenario.is_some() {
+            for (zone, amount) in self.trade_zones_of(p) {
+                sink.emit(|| Event::TradeIncome { player: p, zone, amount });
+            }
+        }
     }
 
     /// Armies territory `t` can feed this round (forage ruleset; `u32::MAX` when off).
@@ -1403,7 +1555,7 @@ impl GameState {
         if timing == Some(AttritionTiming::EndOfTurn) {
             self.apply_attrition(p, sink);
         }
-        if self.conquered_this_turn {
+        if self.conquered_this_turn && !self.is_minor(p) {
             if self.deck.is_empty() {
                 self.deck.append(&mut self.discard);
             }
@@ -2780,13 +2932,15 @@ impl GameState {
 
     fn finish<S: EventSink>(&mut self, reason: EndReason, sink: &mut S) {
         let stats = self.stats();
-        let mut alive: Vec<PlayerId> = (0..self.num_players).filter(|&q| self.alive[q as usize]).collect();
+        // Minor powers are left out of the placements.
+        let mut alive: Vec<PlayerId> =
+            (0..self.num_players).filter(|&q| self.alive[q as usize] && !self.is_minor(q)).collect();
         alive.sort_by_key(|&q| {
             (std::cmp::Reverse(stats.territories[q as usize]), std::cmp::Reverse(stats.armies[q as usize]), q)
         });
         let winner = if reason == EndReason::Conquest { Some(alive[0]) } else { None };
         let mut placements = alive;
-        placements.extend(self.elimination_order.iter().rev());
+        placements.extend(self.elimination_order.iter().rev().filter(|&&q| !self.is_minor(q)));
         self.result = Some(GameResult { reason, winner, placements, turns: self.turn, rounds: self.round });
         self.phase = Phase::GameOver;
         sink.emit(|| Event::GameOver { reason });

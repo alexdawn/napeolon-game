@@ -162,6 +162,7 @@ pub fn generate(cfg: &MapGenConfig, seed: u64) -> Result<Map, MapError> {
         seas: Vec::new(),
         coasts: Vec::new(),
         sea_adjacency: Vec::new(),
+        scenarios: Default::default(),
     })
 }
 
@@ -270,6 +271,7 @@ pub fn archipelago(cfg: &ArchipelagoConfig, seed: u64) -> Result<Map, MapError> 
         seas,
         coasts,
         sea_adjacency,
+        scenarios: Default::default(),
     })
 }
 

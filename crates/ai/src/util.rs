@@ -77,6 +77,7 @@ pub fn fmt_action(s: &GameState, a: &Action) -> String {
         Action::Raise { territory, unit, count } => format!("raise {count} {unit:?} on {}", n(territory)),
         Action::OccupyUnits { units } => format!("occupy with {}", fmt_kinds(units)),
         Action::FortifyUnits { from, to, units } => format!("fortify {} {} -> {}", fmt_kinds(units), n(from), n(to)),
+        Action::Reform => "reform".into(),
     }
 }
 
@@ -103,4 +104,18 @@ pub fn hand_armies(s: &GameState, p: PlayerId) -> f64 {
             .unwrap_or(7),
     };
     hand.len() as f64 * value as f64 / 3.0
+}
+
+/// Rounds of income a reform is expected to pay back over, at most (`reform_action`).
+pub const REFORM_HORIZON: u32 = 10;
+
+/// The heuristic agents' reform rule (scenarios): reform as soon as it's legal and pays back,
+/// i.e. the penalty times the rounds left (at most `REFORM_HORIZON`) exceeds the cost.
+pub fn reform_action(s: &GameState, legal: &[Action]) -> Option<Action> {
+    if !legal.contains(&Action::Reform) {
+        return None;
+    }
+    let r = s.reform_open(s.current)?;
+    let left = (s.rules.max_rounds + 1).saturating_sub(s.round).min(REFORM_HORIZON);
+    (r.penalty * left > r.cost).then_some(Action::Reform)
 }

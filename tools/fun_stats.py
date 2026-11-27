@@ -81,14 +81,16 @@ def game_stats(path):
                 result = v
     if not header or not result or not by_round:
         return None
-    names = [p["name"].rsplit("#", 1)[0] for p in header["players"]]
+    # Scenario minor powers (`minor: true`, always the last seats) are not a side: left out.
+    names = [p["name"].rsplit("#", 1)[0] for p in header["players"] if not p.get("minor")]
     n = len(names)
     rounds = sorted(by_round)
     snaps = [by_round[r] for r in rounds]
     shares = []
     for s in snaps:
-        tot = sum(s["territories"]) or 1
-        shares.append([x / tot for x in s["territories"]])
+        terr = s["territories"][:n]
+        tot = sum(terr) or 1
+        shares.append([x / tot for x in terr])
     leaders, prev = [], None
     for sh in shares:
         prev = leader(sh, prev)
@@ -113,7 +115,7 @@ def game_stats(path):
     if all("attitudes" in s for s in snaps):
         ps, prev = [], None
         for s in snaps:
-            prev = leader(s["attitudes"]["p_win"], prev)
+            prev = leader(s["attitudes"]["p_win"][:n], prev)
             ps.append(prev)
         g["lead_p"] = changes(ps)
         feud_snaps = ally_snaps = pairs_seen = 0

@@ -76,9 +76,16 @@ pub fn parse_rules(v: Option<&Value>) -> Result<RulesConfig, String> {
         return Ok(RulesConfig::default());
     }
     let Some(obj) = v.as_object() else { return Err("rules must be a JSON object".into()) };
-    let rules: RulesConfig = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+    // A named preset (`"preset": "napoleonic-europe"`), with any other fields on top.
+    let rules: RulesConfig = if obj.contains_key("preset") {
+        RulesConfig::parse_arg(&v.to_string())?
+    } else {
+        serde_json::from_value(v.clone()).map_err(|e| e.to_string())?
+    };
     let mut known = serde_json::to_value(RulesConfig::default()).unwrap();
     known["naval"] = json!({});
+    known["preset"] = json!(null);
+    known["scenario"] = json!(null);
     for k in obj.keys() {
         if known.get(k).is_none() {
             return Err(format!("unknown rules field '{k}'"));
@@ -272,14 +279,31 @@ impl Session {
         }
         let map = Map::load(&root.join(&map_file))
             .map_err(|e| SetupError::new(Some("map".into()), format!("can't load {map_file}: {e}")))?;
-        let n = req.seats.len();
-        if !(2..=8).contains(&n) {
+        let rules = parse_rules(req.rules.as_ref()).map_err(|e| SetupError::new(Some("rules".into()), e))?;
+        // Scenarios: the seats are the major powers; minor powers are added, played by the
+        // `minor` agent.
+        let mut req_seats = req.seats.clone();
+        if rules.setup == engine::rules::SetupMode::Scenario {
+            let Some(sc) = map.scenario(rules.scenario.as_deref()) else {
+                return Err(SetupError::new(Some("rules".into()), format!("{map_file} has no scenario {:?}", rules.scenario)));
+            };
+            if req_seats.len() == sc.majors() {
+                req_seats.extend((sc.majors()..sc.seats()).map(|_| SeatSpec::Ai { spec: "minor".into() }));
+            }
+            if req_seats.len() != sc.seats() {
+                return Err(SetupError::new(
+                    Some("seats".into()),
+                    format!("the scenario has {} major powers: choose {} players", sc.majors(), sc.majors()),
+                ));
+            }
+        }
+        let n = req_seats.len();
+        if !(2..=16).contains(&n) {
             return Err(SetupError::new(Some("seats".into()), "2 to 8 players are supported"));
         }
         if n > map.num_territories() {
             return Err(SetupError::new(Some("seats".into()), "the map has fewer territories than players"));
         }
-        let rules = parse_rules(req.rules.as_ref()).map_err(|e| SetupError::new(Some("rules".into()), e))?;
         let seed = req.seed.unwrap_or_else(|| {
             let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
             engine::rng::mix(t.as_nanos() as u64, 0x9E37) % 1_000_000_000
@@ -289,7 +313,7 @@ impl Session {
         let mut agents: Vec<Box<dyn Agent>> = Vec::new();
         let mut labels = Vec::new();
         let mut humans = HashMap::new();
-        for (i, seat) in req.seats.iter().enumerate() {
+        for (i, seat) in req_seats.iter().enumerate() {
             match seat {
                 SeatSpec::Human { name } => {
                     let name = name.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);

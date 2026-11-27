@@ -47,6 +47,16 @@ struct Line {
     cavalry: Option<Vec<u32>>,
     artillery: Option<Vec<u32>>,
     units: Option<Vec<engine::Kinds>>,
+    /// Ships at the start (scenario setups).
+    ships: Option<Vec<SetupShip>>,
+}
+
+#[derive(Deserialize)]
+struct SetupShip {
+    id: engine::ShipId,
+    owner: u8,
+    kind: engine::ShipKind,
+    zone: engine::SeaId,
 }
 
 pub struct GameRows {
@@ -158,14 +168,17 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
         Event::Eliminated { player, by, .. } => {
             s.alive[*player as usize] = false;
             let taken = std::mem::take(&mut s.hands[*player as usize]);
-            s.hands[*by as usize].extend(taken);
+            if !s.is_minor(*by) {
+                s.hands[*by as usize].extend(taken);
+            }
         }
         Event::TurnStarted { player, turn, round, .. } => {
             s.current = *player;
             s.turn = *turn;
             s.round = *round;
         }
-        Event::GameOver { .. } | Event::NavalBattle { .. } => {}
+        Event::GameOver { .. } | Event::NavalBattle { .. } | Event::TradeIncome { .. } => {}
+        Event::Reformed { player, .. } => s.reformed[*player as usize] = true,
         // Naval ruleset: ships are rebuilt too, since cargo counts as armies in turn_end.
         Event::ShipBuilt { player, ship, ship_kind, zone } => s.ships.push(Ship {
             id: *ship,
@@ -238,6 +251,9 @@ pub fn rows_from_log(text: &str, label: &str, every: u32) -> Result<GameRows, St
     s.hands = vec![Vec::new(); np];
     s.trades = 0;
     s.ships.clear();
+    for sh in setup.ships.iter().flatten() {
+        s.ships.push(Ship { id: sh.id, owner: sh.owner, kind: sh.kind, zone: sh.zone, cargo: 0, moves_left: 0, moved: false, loaded_turn: 0 });
+    }
     // Marshals come from the turn_end snapshots (the features are taken there).
     s.marshals.clear();
 
@@ -292,7 +308,8 @@ pub fn rows_from_log(text: &str, label: &str, every: u32) -> Result<GameRows, St
     let place_of = |p: usize| placements.iter().position(|&q| q as usize == p).unwrap_or(np);
     // Training target: 1 for the winner of a conquest; a turn-limit game is a draw shared by
     // the players still alive at the end (adjudication by territory count is not a win).
-    let survivors = s.alive.iter().filter(|&&a| a).count().max(1);
+    // Minor powers (scenarios) are not a side that can win: no rows, not survivors.
+    let survivors = (0..np).filter(|&p| s.alive[p] && !s.is_minor(p as u8)).count().max(1);
     let target = |p: usize| -> f64 {
         if reason == "turn_limit" {
             if s.alive[p] {
@@ -308,7 +325,7 @@ pub fn rows_from_log(text: &str, label: &str, every: u32) -> Result<GameRows, St
     for (turn, round, alive, f) in &snaps {
         for (p, fp) in f.iter().enumerate() {
             // Eliminated players have all-zero features and are skipped (they can't win).
-            if fp.iter().all(|&x| x == 0.0) {
+            if fp.iter().all(|&x| x == 0.0) || s.is_minor(p as u8) {
                 continue;
             }
             let mut r = format!("{{game}},{turn},{round},{alive},{p}");

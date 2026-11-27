@@ -1450,5 +1450,355 @@
    10,
    11
   ]
- ]
+ ],
+ "scenarios": {
+  "1805": {
+   "name": "Europe 1805",
+   "minor_income_per": 2,
+   "trade_zones": {
+    "English Channel": 1,
+    "North Sea": 1,
+    "North Atlantic": 1,
+    "Iberian Atlantic": 1
+   },
+   "nations": [
+    {
+     "name": "France",
+     "colour": "#2c4f9e",
+     "territories": {
+      "Île-de-France and Picardy": 11,
+      "Brabant and Flanders": 9,
+      "Lombardy-Venetia": 8,
+      "Aquitaine": 1,
+      "Brittany and Normandy": 1,
+      "Burgundy and Lyonnais": 1,
+      "Champagne and Lorraine": 1,
+      "Languedoc": 1,
+      "Provence and Corsica": 1,
+      "Holland": 2,
+      "Piedmont": 2
+     },
+     "marshals": [
+      {
+       "name": "Napoleon",
+       "at": "Île-de-France and Picardy",
+       "army": 9
+      },
+      {
+       "name": "Davout",
+       "at": "Brabant and Flanders",
+       "army": 7
+      },
+      {
+       "name": "Masséna",
+       "at": "Lombardy-Venetia",
+       "army": 6
+      }
+     ],
+     "ships": [
+      {
+       "kind": "fleet",
+       "sea": "Bay of Biscay"
+      }
+     ]
+    },
+    {
+     "name": "Britain",
+     "colour": "#c0392b",
+     "territories": {
+      "Southern England": 7,
+      "Northern England": 5,
+      "Scotland": 2,
+      "Ireland": 1,
+      "Wales": 1
+     },
+     "marshals": [
+      {
+       "name": "Wellington",
+       "at": "Southern England",
+       "army": 5
+      },
+      {
+       "name": "Moore",
+       "at": "Northern England",
+       "army": 4
+      }
+     ],
+     "ships": [
+      {
+       "kind": "fleet",
+       "sea": "English Channel",
+       "count": 2
+      },
+      {
+       "kind": "transport",
+       "sea": "English Channel",
+       "count": 2
+      },
+      {
+       "kind": "fleet",
+       "sea": "North Sea"
+      },
+      {
+       "kind": "fleet",
+       "sea": "North Atlantic"
+      }
+     ]
+    },
+    {
+     "name": "Austria",
+     "colour": "#d8b04a",
+     "territories": {
+      "Austria": 9,
+      "Bohemia": 9,
+      "Illyria": 6,
+      "Hungary": 4,
+      "Transylvania": 2
+     },
+     "marshals": [
+      {
+       "name": "Archduke Charles",
+       "at": "Austria",
+       "army": 7
+      },
+      {
+       "name": "Mack",
+       "at": "Bohemia",
+       "army": 7
+      },
+      {
+       "name": "Archduke John",
+       "at": "Illyria",
+       "army": 5
+      }
+     ]
+    },
+    {
+     "name": "Prussia",
+     "colour": "#3b4650",
+     "territories": {
+      "Brandenburg": 7,
+      "Pomerania and Posen": 6,
+      "Saxony": 6,
+      "East Prussia": 2,
+      "Silesia": 2,
+      "Warsaw": 1
+     },
+     "marshals": [
+      {
+       "name": "Brunswick",
+       "at": "Brandenburg",
+       "army": 5
+      },
+      {
+       "name": "Blücher",
+       "at": "Pomerania and Posen",
+       "army": 5
+      },
+      {
+       "name": "Hohenlohe",
+       "at": "Saxony",
+       "army": 4
+      }
+     ]
+    },
+    {
+     "name": "Russia",
+     "colour": "#2e7d4f",
+     "territories": {
+      "White Russia": 7,
+      "Lithuania": 7,
+      "Kyiv and Volhynia": 8,
+      "Ingria": 3,
+      "Livonia": 3,
+      "Muscovy": 4,
+      "Crimea and the Steppe": 2
+     },
+     "marshals": [
+      {
+       "name": "Kutuzov",
+       "at": "White Russia",
+       "army": 5
+      },
+      {
+       "name": "Bagration",
+       "at": "Lithuania",
+       "army": 5
+      },
+      {
+       "name": "Bennigsen",
+       "at": "Kyiv and Volhynia",
+       "army": 6
+      }
+     ],
+     "ships": [
+      {
+       "kind": "fleet",
+       "sea": "Baltic Sea"
+      }
+     ],
+     "reform": {
+      "penalty": 2,
+      "cost": 6
+     }
+    },
+    {
+     "name": "Spain",
+     "colour": "#e2a13b",
+     "territories": {
+      "Andalusia": 5,
+      "León and Galicia": 4,
+      "Aragon and Catalonia": 4,
+      "New Castile": 2,
+      "Portugal": 2,
+      "Morocco": 1
+     },
+     "marshals": [
+      {
+       "name": "Castaños",
+       "at": "Andalusia",
+       "army": 4
+      },
+      {
+       "name": "Blake",
+       "at": "León and Galicia",
+       "army": 3
+      },
+      {
+       "name": "Palafox",
+       "at": "Aragon and Catalonia",
+       "army": 3
+      }
+     ],
+     "ships": [
+      {
+       "kind": "fleet",
+       "sea": "Iberian Atlantic"
+      },
+      {
+       "kind": "fleet",
+       "sea": "Western Mediterranean"
+      }
+     ]
+    },
+    {
+     "name": "Ottomans",
+     "colour": "#1f8a8a",
+     "territories": {
+      "Rumelia": 7,
+      "Anatolia": 6,
+      "Albania and Epirus": 5,
+      "Macedonia": 2,
+      "Greece": 2,
+      "Serbia": 2,
+      "Moldavia": 1,
+      "Wallachia": 1
+     },
+     "marshals": [
+      {
+       "name": "Mustafa Bayraktar",
+       "at": "Rumelia",
+       "army": 5
+      },
+      {
+       "name": "Kör Yusuf Pasha",
+       "at": "Anatolia",
+       "army": 4
+      },
+      {
+       "name": "Ali Pasha",
+       "at": "Albania and Epirus",
+       "army": 4
+      }
+     ],
+     "ships": [
+      {
+       "kind": "fleet",
+       "sea": "Aegean Sea"
+      }
+     ],
+     "reform": {
+      "penalty": 1,
+      "cost": 4
+     }
+    },
+    {
+     "name": "Sweden",
+     "colour": "#8c8c8c",
+     "minor": true,
+     "territories": {
+      "Sweden": 3,
+      "Finland": 2
+     },
+     "goal": {
+      "targets": [
+       "Norway"
+      ],
+      "ratio": 2.0,
+      "max_extra": 1
+     }
+    },
+    {
+     "name": "Denmark",
+     "colour": "#9a9a9a",
+     "minor": true,
+     "territories": {
+      "Denmark": 3,
+      "Norway": 2
+     }
+    },
+    {
+     "name": "Hanover",
+     "colour": "#a6a6a6",
+     "minor": true,
+     "territories": {
+      "Westphalia and Hanover": 3
+     }
+    },
+    {
+     "name": "Bavaria",
+     "colour": "#858585",
+     "minor": true,
+     "territories": {
+      "Bavaria": 4,
+      "Baden and the Palatinate": 3
+     }
+    },
+    {
+     "name": "Switzerland",
+     "colour": "#b0b0b0",
+     "minor": true,
+     "territories": {
+      "Switzerland": 3
+     }
+    },
+    {
+     "name": "Papal States",
+     "colour": "#939393",
+     "minor": true,
+     "territories": {
+      "Papal States": 2,
+      "Tuscany": 2
+     }
+    },
+    {
+     "name": "Naples",
+     "colour": "#7c7c7c",
+     "minor": true,
+     "territories": {
+      "Naples": 3,
+      "Sicily": 3
+     }
+    },
+    {
+     "name": "Sardinia",
+     "colour": "#a0a0a0",
+     "minor": true,
+     "territories": {
+      "Sardinia": 2
+     }
+    }
+   ]
+  }
+ }
 }

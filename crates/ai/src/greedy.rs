@@ -718,6 +718,12 @@ impl GreedyAgent {
         if let Some(l) = self.best_level_up(s, legal) {
             return Choice::Fixed(l);
         }
+        // Scenario reforms: before an invasion plan spends the pool (after any trade).
+        if matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) && best_trade(s, legal).is_none() {
+            if let Some(r) = crate::util::reform_action(s, legal) {
+                return Choice::Fixed(r);
+            }
+        }
         // Invasion plan: its action first; otherwise normal play doesn't load or build
         // transports, and leaves the plan's ships alone.
         let inv = self.inv_override(s, legal);
@@ -741,12 +747,18 @@ impl GreedyAgent {
                 if let Some(t) = best_trade(s, legal) {
                     return Choice::Fixed(t);
                 }
+                if let Some(r) = crate::util::reform_action(s, legal) {
+                    return Choice::Fixed(r);
+                }
                 if let Some(r) = self.raise_action(s, legal) {
                     return Choice::Fixed(r);
                 }
                 Choice::Scored(self.placement_candidates(s, legal, s.pool, explain))
             }
             Phase::PlaceAfterTrade => {
+                if let Some(r) = crate::util::reform_action(s, legal) {
+                    return Choice::Fixed(r);
+                }
                 if let Some(r) = self.raise_action(s, legal) {
                     return Choice::Fixed(r);
                 }
@@ -803,8 +815,16 @@ impl GreedyAgent {
             }
             _ => Vec::new(),
         };
+        let reform = if trade.is_none() { crate::util::reform_action(s, legal) } else { None };
         for &a in legal {
             let score = match a {
+                Action::Reform => {
+                    if reform.is_some() {
+                        TRADE_SCORE
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
                 Action::TradeCards { .. } => {
                     if Some(a) == trade {
                         TRADE_SCORE

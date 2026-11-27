@@ -63,6 +63,8 @@ result
 
 `map_file` is relative to the repository root. A viewer should also let the user load the map by hand.
 
+In a scenario game (`rules.setup = "scenario"`), a minor power's player entry has `"minor": true` (agent `minor`, name `minor#<seat>`). Minor seats come after the major powers.
+
 Games played by people through `crates/play` (logged under `runs/human/`) use the same format. A human seat has `"agent": "human"`, `"config": {"name": "<name>"}` and `"name": "<name>#<seat>"`, and its actions have no `decision`. That holds on naval maps too: a human's `build`, `load`, `move_ship` and `unload` actions and their events are exactly as an AI's (version 2, `"ruleset": "naval"`).
 
 ### `setup`
@@ -74,6 +76,15 @@ This is the state right after territories are dealt and before any decision.
 ```
 
 `owner[t]` and `armies[t]` are indexed by territory id. With the marshal ruleset the line also has `marshals`: a list of `{id, owner, territory (null while lost), units, moves_left, movement, supply, pending, wins, away}`; `turn_end` lines carry the same snapshot. Army units are part of `armies[territory]`. With the default `deal_and_random_place` setup, starting armies are already placed and `phase` is `reinforce` (turn 1 has begun). With `deal_and_place`, `phase` is `setup_place` and placement decisions follow.
+
+**Scenario setups** (`rules.setup = "scenario"`, `docs/europe.md`) add:
+- `scenario`: `{key, name}`, e.g. `{"key": "1805", "name": "Europe 1805"}`.
+- `nations`: per seat, `{name, colour}` plus `"minor": true` for a minor power. Viewers name and colour seats by it.
+- `marshal_names`: names by marshal id (marshal ruleset).
+- `ships`: the ships at sea at the start, `[{id, owner, kind, zone}]` (`kind` is `fleet` or `transport`; no cargo). Other setups start with none, and every ship appears with `ship_built`.
+- `trade_zones`: `[{zone, amount}]`, the sea zones that pay their controller.
+
+The `result` line's `placements` leave minor powers out (major seats only), and a conquest means one major power is left. Logs without these fields are read as before.
 
 ### `action`
 
@@ -114,6 +125,7 @@ Each line is one decision by one player, together with all of its consequences.
 | `raise` | `territory`, `unit` (`infantry`/`cavalry`/`artillery`), `count` | unit types: buy units of a type from the pool (`count * cost` points) |
 | `occupy_units` | `units` ([infantry, cavalry, artillery]) | unit types: occupy with this mix of the attacking garrison |
 | `fortify_units` | `from`, `to`, `units` ([infantry, cavalry, artillery]) | unit types: fortify with this mix of garrison units |
+| `reform` | | scenario: pay the seat's reform cost from the pool to end its income penalty (from its next turn) |
 
 #### Event kinds (`events[].kind`)
 
@@ -141,6 +153,8 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `pursuit` | `player`, `territory`, `count`, `pursuit` | `armies[territory] -= count` (battle ruleset: losses of a retreating side, free round plus pursuit; `pursuit` of them from the pursuit dice) |
 | `retreat` | `player`, `territory`, `attacker`, `to` | none (battle ruleset: a side retreated from the battle at `territory`; defending armies withdraw to `to` with `army_moved`, attackers stay home) |
 | `reinforcements_lost` | `player`, `count` | none (units that could not be mustered anywhere) |
+| `reformed` | `player`, `cost` | none (scenario: the reform was bought; the penalty is gone from the next turn's income) |
+| `trade_income` | `player`, `zone`, `amount` | none (scenario: right after `turn_started`, one per trade zone the player controls and has a coast on; already part of `reinforcements`) |
 | `attrition` | `player`, `territory`, `count` | `armies[territory] -= count` (forage ruleset). Where it appears depends on `rules.forage.attrition_timing`: `start_of_turn` (default) in the action that ended the previous turn, just before that player's `turn_started`; `end_of_turn` in the player's own `fortify`/`end_turn` action, before the card draw; `end_of_round` in the last seat's ending action, for every living player in seat order, before the next round's `turn_started` |
 
 **Unit types** (`rules.units.enabled`, step 4 of the Napoleonic ruleset). Every unit is infantry, cavalry or artillery; a composition is written `[infantry, cavalry, artillery]`. Totals (`armies[t]`, counts in events) still count every unit and change exactly as in the table above; optional fields give the types, so a reader that ignores them sees the same board. To track types, keep per-territory compositions (all infantry at `setup`, or the `setup` line's `cavalry` and `artillery` arrays) and apply:
@@ -241,5 +255,5 @@ Games on a map with sea zones (see `docs/rules-naval.md`) write `"version": 2, "
 ```
 
 - `reason` is either `conquest` or `turn_limit`.
-- `placements` lists seats from first place to last.
+- `placements` lists seats from first place to last (major powers only in a scenario game).
 - `winner` is null if the game ended at the turn limit.

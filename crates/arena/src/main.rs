@@ -129,9 +129,18 @@ fn load_map(p: &Path) -> Arc<Map> {
 
 fn parse_rules(s: &Option<String>) -> Arc<RulesConfig> {
     Arc::new(match s {
-        Some(j) => serde_json::from_str(j).unwrap_or_else(|e| panic!("bad --rules: {e}")),
+        Some(j) => RulesConfig::parse_arg(j).unwrap_or_else(|e| panic!("bad --rules: {e}")),
         None => RulesConfig::default(),
     })
+}
+
+/// Seats of the rules' scenario on `map`: (all seats, major seats), if the setup is a scenario.
+fn scenario_seats(map: &Map, rules: &RulesConfig) -> Option<(usize, usize)> {
+    if rules.setup != engine::rules::SetupMode::Scenario {
+        return None;
+    }
+    let sc = map.scenario(rules.scenario.as_deref()).unwrap_or_else(|| panic!("map {} has no scenario {:?}", map.def.id, rules.scenario));
+    Some((sc.seats(), sc.majors()))
 }
 
 fn specs(agents: &[String]) -> Vec<AgentSpec> {
@@ -142,16 +151,23 @@ fn main() {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Play { map, agents, seed, out, trace, rules } => {
-            let specs = specs(&agents);
-            let mut built: Vec<Box<dyn Agent>> =
-                specs.iter().map(|s| build_agent(s).unwrap_or_else(|e| panic!("{e}"))).collect();
-            let labels: Vec<String> = specs.iter().map(|s| s.label.clone()).collect();
+            let mut specs = specs(&agents);
             let ms = MatchSpec {
                 map: load_map(&map),
                 map_file: Some(map.to_string_lossy().into_owned()),
                 rules: parse_rules(&rules),
                 seed,
             };
+            // A scenario's minor seats are filled with `minor` agents when only the majors
+            // are given.
+            if let Some((all, majors)) = scenario_seats(&ms.map, &ms.rules) {
+                if specs.len() == majors {
+                    specs.extend((majors..all).map(|_| AgentSpec::parse("minor").unwrap()));
+                }
+            }
+            let mut built: Vec<Box<dyn Agent>> =
+                specs.iter().map(|s| build_agent(s).unwrap_or_else(|e| panic!("{e}"))).collect();
+            let labels: Vec<String> = specs.iter().map(|s| s.label.clone()).collect();
             if let Some(dir) = out.parent() {
                 std::fs::create_dir_all(dir).unwrap();
             }
@@ -172,16 +188,26 @@ fn main() {
             if let Some(t) = threads {
                 rayon::ThreadPoolBuilder::new().num_threads(t).build_global().unwrap();
             }
+            let maps: Vec<NamedMap> =
+                maps.iter().map(|p| NamedMap { file: p.to_string_lossy().into_owned(), map: load_map(p) }).collect();
+            let rules = parse_rules(&rules);
+            // Scenarios: the players are the major powers (minor seats are added per game).
+            let players = match maps.first().and_then(|m| scenario_seats(&m.map, &rules)) {
+                Some((_, majors)) => {
+                    if players != majors {
+                        println!("scenario: {majors} major seats (--players {players} ignored)");
+                    }
+                    majors
+                }
+                None => players,
+            };
             let spec = TournamentSpec {
-                maps: maps
-                    .iter()
-                    .map(|p| NamedMap { file: p.to_string_lossy().into_owned(), map: load_map(p) })
-                    .collect(),
+                maps,
                 agents: specs(&agents),
                 players,
                 deals,
                 seed,
-                rules: parse_rules(&rules),
+                rules,
                 log_dir: logs.then(|| out.join("logs")),
                 trace: logs && !no_trace,
                 resume,

@@ -837,3 +837,49 @@ c1 = `greedy:compact_weight=1`; c1t7 = `greedy:compact_weight=1,attack_threshold
 - With marshals but no units, the armies on the coast are cut to the new total (`fix_units`).
 - Plain naval play is unchanged.
 - New test: `napoleonic_rules_on_a_naval_map_keep_unit_bookkeeping` (engine `tests/naval.rs`).
+
+## Europe 1805: phase 1 (2026-11-28, branch `europe`)
+
+Phase 1 of `docs/europe.md`: the 1805 scenario on `europe-naval`, with the second-round decisions (one scenario, trade zones, reforms, minor powers, transports of 3). Default play is unchanged (golden logs pass).
+
+**What was built:**
+- **Scenarios in the map file** (`MapDef.scenarios`, `crates/engine/src/scenario.rs`): nations per seat with names, colours, territories and armies, named marshals with army sizes, starting ships, reforms, minor powers and their goals, and trade zones. Names, not ids, so map rebuilds keep them. Written by `tools/mapbuild/naval_maps.py` (`EUROPE_1805`, `--only-europe`).
+- **`SetupMode::Scenario`** and the **`napoleonic-europe` preset** (`RulesConfig::preset`, `--rules napoleonic-europe` or `{"preset": ..., overrides}`): fixed cards, forage, marshals, battles, units, naval with transports of 3, 30 rounds.
+- **Minor powers, one seat each** (8: Sweden, Denmark, Hanover, Bavaria, Switzerland, Papal States, Naples, Sardinia), after the 7 majors, so 15 seats. The engine's seat limit is now 16 (was 8; the only limit found, also in the play server). A minor has its own income (home territories held, halved, rounded up), no cards (an eliminated player's cards go to the discard pile if a minor took the last territory), no placement, and a game is won when one major is left.
+- **The `minor` agent** (`crates/ai/src/minor.rs`): reinforces where threatened within forage limits, attacks only to retake home (1.5:1) or for its goal (Sweden: Norway at 2:1, at most one territory beyond home), never fortifies. MCTS plays minors with it, with no tree nodes, and counts its rollout horizon in major turns.
+- **Trade zones** (`GameState::zone_controller`, `trade_income`): a fleet there and no other player's fleet, plus a coast on the zone; checked at the start of the owner's turn, logged as `trade_income` events.
+- **Reforms** (`Action::Reform`, `Event::Reformed`): Russia −2 for 6 points, the Ottomans −1 for 4. Greedy, wolf and hahn reform when the penalty times the rounds left (capped at 10) exceeds the cost (`ai::util::reform_action`); greedy checks it before an invasion plan spends the pool. MCTS has it as a tree move.
+- **Results:** minors are left out of placements, `results.csv` (rows for major seats only), the arena's scores (draw-score survivors count majors only), `tools/rescore.py` (unchanged: it reads `results.csv`), `tools/fun_stats.py`, the learned evaluation's softmax, MCTS's evaluation and `arena features` rows. Tournaments rotate agents over the 7 major seats and add the minors per game (`arena::minor_seats`). Attitudes were not touched (`crates/ai/src/attitudes.rs` belongs to the `difficulty` branch): the minor agent has no attitude role, but the tracker still sees minor seats as players.
+- **Logs:** the header marks minor players (`"minor": true`); the setup line has `scenario`, `nations`, `marshal_names`, `ships` and `trade_zones` (`docs/log-format.md`). The viewer and the play page name and colour seats by nation (minors in greys), and read the starting ships; old logs work as before. Sample: `viewer/samples/europe-1805-s5.jsonl` (8 rounds); test `viewer/test/scenario.test.mjs`.
+- **Tests:** `crates/engine/tests/scenario.rs` (setup matches the scenario, trade control and income cases, reform, minor income, 20 random games with no minor cards and major-only placements, presets) and `scenario_tournament_rotates_majors_and_adds_minors` (arena: rotation, minor seats, log header, resume).
+- **New tool:** `tools/europe_stats.py` (per-nation place score, by agent; game length; minors attacked, taken, retaken; trade income by zone and gainer; reform timing; Britain invaded).
+
+**Measurements** (script `runs/europe1/run.sh`; summaries in `runs/europe1/*/summary.txt`). Place score is (6 − place) / 6 over the 7 majors, so 0.5 is average.
+
+| nation | 7 greedy (200 games) | 7 greedy, 100 rounds (100) | mixed field (210) |
+|---|---|---|---|
+| France | 0.358 | 0.382 | 0.436 |
+| Britain | **0.816** | **0.860** | **0.742** |
+| Austria | **0.164** | **0.167** | **0.243** |
+| Prussia | **0.247** | **0.220** | **0.306** |
+| Russia | 0.590 | 0.567 | 0.495 |
+| Spain | 0.640 | 0.630 | **0.673** |
+| Ottomans | **0.685** | **0.675** | 0.605 |
+
+Mixed field: greedy, wolf and `mcts:eval=learned,iterations=100`, 30 deals in all 7 rotations. Agent scores: wolf 0.617, MCTS 0.527, greedy 0.403 (draw scores 0.590, 0.565, 0.396). Per nation and agent (greedy / MCTS / wolf): France .32/.46/.58, Britain .78/.67/.76, Austria .16/.37/.24, Prussia .12/.48/.41, Russia .38/.46/.70, Spain .56/.65/.87, Ottomans .51/.60/.76.
+
+- **Balance:** outside the 0.35–0.65 target, Britain is far too strong and Austria and Prussia too weak in every field; the Ottomans (greedy) and Spain (mixed) are a little high. Britain is safe behind the sea and greedy's landings take minor and coastal territory, while Austria and Prussia are the buffers everyone attacks. Britain wins 12 of the 14 conquests in 7-greedy games (in 25 rounds at the fastest, ending with 55 income).
+- **Game length:** with the 30-round limit, 93% (7 greedy) and 96% (mixed) of games hit it; mean 30.6–30.8 rounds. With a 100-round limit (7 greedy), 63% still hit it; the decided games end at 26–100 rounds, 25 of the 37 won by Britain. Victory cities (phase 3) are needed to decide games.
+- **Minors** per game (7 greedy / mixed): 23.5 / 34.2 battles fought on minor territories; 10.1 / 12.7 minor territories taken by majors (France takes most: 4.3 / 5.2); minors retake 1.3 / 2.1 territories; 0.5 / 0.4 goal captures (Sweden into Norway); 5.6 / 6.6 of the 8 minors are eliminated by round 30 (7.3 by round 100). The minors slow the first rounds but don't last.
+- **Trade income** (turns paid per game, 30 rounds): Britain keeps the Channel 24 / 23 turns and the North Sea 20 / 15, but the North Atlantic only 10 / 9, because its fleet leaves the zone (greedy's fleet jobs ignore trade). Spain holds the Iberian Atlantic only 1.8 turns with 7 greedy (8.0 in the mixed field); Britain's fleets take it 1.6 turns. Captures by others are rare (Spain 1.0 turns of the Channel in the mixed field; Russia and the Ottomans each about 2 turns in 100-round games).
+- **Reforms:** greedy and wolf reform Russia in round 1 every game (6 points: its whole first turn). The Ottomans reform in round 4–5 on average (up to 11): they usually lose a territory of the Ottoman Empire before their first turn, and with the region bonus gone the pool is below 4. MCTS reforms much less (Russia 23 of 60 games, mean round 8; Ottomans 26 of 60, round 14).
+- **Britain invaded** (a British Isles territory taken): 90 of 200 (7 greedy), 70 of 210 (mixed). The target was "possible but rare"; this is with transports of 3 and untyped cargo.
+- **MCTS cost:** about 20 s per game for each MCTS seat at 100 iterations on a loaded machine; no illegal actions or crashes after the fixes below.
+
+**Rule interactions found:**
+- A minor holding none of its home has 0 income, and the engine offered `place 0`: such a turn now starts in the attack phase (only possible for minors).
+- A minor that took a major's last territory inherited its cards, which led to the same `place 0` with cards in hand (it crashed an MCTS run): minors now never take cards.
+- `arena features` can't replay naval games with unit types (unit types diverge at the first typed landing), with or without the scenario. Pre-existing (untyped cargo, phase 4); no workaround needed for play.
+- Marshals can't embark and cargo is untyped (phase 4). Play is legal anyway; Britain lands garrison units only.
+
+**What's not done:** marshal names in the viewer's badges and action text; trade zones and reforms on the map; the play page's human controls for reform (human seats can't play marshals on any map yet, so the scenario isn't humanly playable); victory cities (phase 3); naval × Napoleonic (phase 4).

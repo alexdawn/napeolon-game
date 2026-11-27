@@ -51,6 +51,10 @@ pub enum Action {
     OccupyUnits { units: Kinds },
     /// Fortify with this mix of garrison units (`fortify` with a count: infantry first).
     FortifyUnits { from: TerritoryId, to: TerritoryId, units: Kinds },
+    // Scenarios.
+    /// Spend the scenario's reform cost from the reinforcement pool to remove the seat's
+    /// income penalty for good (from its next turn's income).
+    Reform,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +198,11 @@ pub enum Event {
         conquered: bool,
         previous_owner: PlayerId,
     },
+    /// Scenario: a reform was bought (`Action::Reform`).
+    Reformed { player: PlayerId, cost: u32 },
+    /// Scenario: at the start of `player`'s turn, it controls trade zone `zone` and gains
+    /// `amount` (already part of the turn's `reinforcements`).
+    TradeIncome { player: PlayerId, zone: SeaId, amount: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -523,7 +523,7 @@ impl LearnedEval {
         BUF.with_borrow_mut(|f| {
             features(s, f);
             let u: Vec<f64> = (0..f.len())
-                .map(|p| if s.alive[p] { f[p].iter().zip(&self.w).map(|(a, b)| a * b).sum() } else { f64::NEG_INFINITY })
+                .map(|p| if s.alive[p] && !s.is_minor(p as PlayerId) { f[p].iter().zip(&self.w).map(|(a, b)| a * b).sum() } else { f64::NEG_INFINITY })
                 .collect();
             let m = u.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             let e: Vec<f64> = u.iter().map(|x| (x - m).exp()).collect();

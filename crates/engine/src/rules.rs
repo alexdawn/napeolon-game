@@ -17,6 +17,10 @@ pub enum SetupMode {
     /// On an archipelago whose island count is a multiple of the players, everyone starts on
     /// islands of their own, so every conquest needs ships.
     DealRegions,
+    /// The map's scenario (`RulesConfig::scenario`, `crate::scenario`): fixed territories,
+    /// armies, marshals and ships per seat, nation names, minor powers, trade zones and
+    /// reforms. The number of players must match the scenario's seats.
+    Scenario,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +36,10 @@ pub enum FortifyMode {
 #[serde(default)]
 pub struct RulesConfig {
     pub setup: SetupMode,
+    /// The scenario key for `SetupMode::Scenario` (`None`: the map's first scenario). Left
+    /// out of serialised configs when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<String>,
     /// Starting armies per player. `None` means the classic table (35/30/25/20 for 3/4/5/6
     /// players, 40 for 2), scaled by map size relative to 42 territories.
     pub initial_armies: Option<u32>,
@@ -307,6 +315,7 @@ impl Default for RulesConfig {
     fn default() -> Self {
         RulesConfig {
             setup: SetupMode::DealAndRandomPlace,
+            scenario: None,
             initial_armies: None,
             card_bonus: CardBonus::Escalating,
             wild_cards: 2,
@@ -327,7 +336,49 @@ impl Default for RulesConfig {
     }
 }
 
+/// Named rule presets (`RulesConfig::preset`).
+pub const PRESETS: &[&str] = &["napoleonic-europe"];
+
 impl RulesConfig {
+    /// A named preset, expanded to an ordinary config (which logs record in full).
+    /// `napoleonic-europe`: the 1805 scenario on `europe-naval` (`docs/europe.md`, section 2)
+    /// with fixed cards, forage, marshals, battles and unit types, transports of 3, and the
+    /// 30-round limit. Victory cities (phase 3) are not in yet.
+    pub fn preset(name: &str) -> Option<RulesConfig> {
+        match name {
+            "napoleonic-europe" => Some(RulesConfig {
+                setup: SetupMode::Scenario,
+                scenario: Some("1805".into()),
+                card_bonus: CardBonus::Fixed,
+                max_rounds: 30,
+                naval: NavalRules { transport_capacity: 3, ..Default::default() },
+                forage: ForageRules { enabled: true, ..Default::default() },
+                marshals: MarshalRules { enabled: true, ..Default::default() },
+                battles: BattleRules { enabled: true, ..Default::default() },
+                units: UnitRules { enabled: true, ..Default::default() },
+                ..Default::default()
+            }),
+            _ => None,
+        }
+    }
+
+    /// Parse a `--rules` argument: a preset name, or a JSON object of `RulesConfig` fields
+    /// (missing fields default). A JSON object may also name a `"preset"` to start from.
+    pub fn parse_arg(s: &str) -> Result<RulesConfig, String> {
+        let s = s.trim();
+        if !s.starts_with('{') {
+            return RulesConfig::preset(s).ok_or_else(|| format!("unknown rules preset '{s}', known: {PRESETS:?}"));
+        }
+        let mut v: serde_json::Value = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        if let Some(name) = v.as_object_mut().and_then(|o| o.remove("preset")) {
+            let name = name.as_str().ok_or("preset must be a string")?;
+            let base = RulesConfig::preset(name).ok_or_else(|| format!("unknown rules preset '{name}'"))?;
+            let mut b = serde_json::to_value(base).unwrap();
+            merge(&mut b, v);
+            v = b;
+        }
+        serde_json::from_value(v).map_err(|e| e.to_string())
+    }
     pub fn starting_armies(&self, players: usize, territories: usize) -> u32 {
         if let Some(n) = self.initial_armies {
             return n;
@@ -343,5 +394,17 @@ impl RulesConfig {
         // Always at least one army per dealt territory plus a few to place.
         let per_player_territories = territories.div_ceil(players) as u32;
         scaled.max(per_player_territories + 3)
+    }
+}
+
+/// Merge JSON objects recursively (`b` wins).
+fn merge(a: &mut serde_json::Value, b: serde_json::Value) {
+    match (a, b) {
+        (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+            for (k, v) in b {
+                merge(a.entry(k).or_insert(serde_json::Value::Null), v);
+            }
+        }
+        (a, b) => *a = b,
     }
 }

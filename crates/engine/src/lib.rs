@@ -14,6 +14,7 @@ pub mod mapgen;
 pub mod naval;
 pub mod rng;
 pub mod rules;
+pub mod scenario;
 pub mod units;
 
 pub use action::{Action, EndReason, Event, EventSink, PlayerId, UnitLosses};
