@@ -314,6 +314,23 @@ Requirements: fast forward model and search (millions of state copies/playouts),
 
 ---
 
+# Queued: Napoleonic rules for human players (2026-11-28)
+
+Human play (crates/play + viewer/play.html) still rejects forage, marshals, battles and unit types. The UI that's missing:
+- **Armies:** select and march (`march_army`), choose a skill after a victory (`level_up`), see army size, level and caps.
+- **Battle panel:** dice and losses per round, odds, Press on / Retreat, and choosing which armies join (`join_battle`).
+- **Unit types:** `raise` for cavalry and artillery; typed occupy and fortify (a count with the usual mix, plus optional per-type counters); show the mix (`8i 2c 2a`).
+- **Forage:** show limits and preview attrition.
+- **Odds:** use the typed odds in the odds tool.
+- **Server:** allow the rules and prompt for the battle and join phases.
+- **Rules help** on the page.
+
+Queued in two parts:
+1. Napoleonic play on any map, after the `difficulty` branch merges (it edits the same play files).
+2. The Europe scenario: nation choice, trade zones, reform, and later ship groups, after Europe phase 1 (and phase 4 for ship groups).
+
+**May be superseded:** the user is considering going straight to a Godot prototype instead of polishing the web play page. The plan for that is `docs/godot-plan.md`.
+
 # Europe ruleset: decisions and playtest questions (2026-11-28)
 
 The design draft is `docs/europe.md` (branch `europe`). These are the user's answers to its questions. Most are provisional until playtesting.
