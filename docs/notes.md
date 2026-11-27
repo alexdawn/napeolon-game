@@ -628,3 +628,29 @@ Details and full tables are in `docs/rules-naval.md` ("Follow-up waves").
 - Archipelago, all games at the turn limit: on vs off 0.499. Against old 0.418 (off 0.430), wolf 0.797 (0.796), hahn 0.505 (0.459). Islands held go up by 10–20%: 138 vs 124 against old, 198 vs 167 against hahn.
 - Twin-seas-naval: neutral everywhere (on vs off 0.501; turn-limit rates the same).
 - **The stalemate is economic, not tactical.** Rule experiments (waves vs old): bigger transports (6 or 10) give plans 13.5–14 territories a seat against 6–6.5, but every game still hits the turn limit. Fixed cards change nothing. Only upkeep together with bigger transports ends games: upkeep income − ⌊armies/10⌋ + fixed cards + capacity 6 gives 26 of 160 decisive, all won by the invader. Upkeep was a throwaway hack, reverted; no default rules were changed.
+
+## Naval: cheap transports, upkeep, beachhead hold, asymmetric maps (2026-11-27)
+
+Details and tables are in `docs/rules-naval.md` ("Cheaper transports, upkeep, beachhead hold, asymmetric maps").
+
+**Rules:**
+- Transports cost 1 (the naval default; was 2).
+- `upkeep` is a rule option (0 = off): income − ⌊armies / upkeep⌋, at least 1.
+- No golden or sample logs changed; three engine naval tests had their pools adjusted.
+
+**Cheap transports help the plans:**
+- Archipelago 0.546 vs 0.430 against `invasions=false` (islands held 204 vs 124).
+- Twin-seas 0.523 vs 0.506, with more decisive games (46 vs 31).
+- Twice as many transports are built, but they are used (about one load each), so the build logic wasn't re-tuned.
+
+**Beachhead hold:** `inv_hold` 1.5–2, or the new `inv_hold_all` (all adjacent stacks + amphibious threat), raises beachheads kept to the next turn from 57% to 67–70%. But plans land less, so islands held and score don't improve. The defaults are unchanged.
+
+**Maps** (`tools/mapbuild/naval_maps.py`): `mainland-islands`, `world-naval`, `inland-sea` and `europe-naval` (Britain cut off by sea; real shapes in the viewer).
+
+**Results** (160 games per pairing, random deal):
+- Waves make no difference anywhere.
+- Plans do best where the sea separates real prizes:
+  - world-naval: 0.553 against old with upkeep; 8.2 vs 1.6 overseas territories against wolf.
+  - mainland-islands: 0.575 against wolf.
+- Europe-naval: greedy loses to hahn (0.38), and also loses on the plain Europe map, so it's greedy's land play there.
+- Upkeep 10 makes these maps slower, not more decisive.
