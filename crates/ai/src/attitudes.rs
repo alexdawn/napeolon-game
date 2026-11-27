@@ -145,8 +145,8 @@ impl Difficulty {
     pub fn range(self) -> HumanRange {
         // Calibrated with a greedy stand-in for the human, fixed cards (docs/attitudes.md).
         let (rest, min, max, p_fade, leader_scale, mcts_mercy) = match self {
-            Difficulty::Easy => (0.3, 0.15, 0.6, 0.9, 0.5, 0.0),
-            Difficulty::Normal => (0.0, -0.3, 0.3, 0.6, 0.6, 0.0),
+            Difficulty::Easy => (0.3, 0.15, 0.6, 0.9, 0.5, 0.5),
+            Difficulty::Normal => (0.0, -0.3, 0.3, 0.6, 0.6, 0.9),
             // The neutral personality's values; with `unbiased` the AI's own personality is used.
             Difficulty::Hard => {
                 return HumanRange {
@@ -334,6 +334,10 @@ pub struct AttitudeView {
     pub p: Vec<f64>,
 }
 
+/// The human's P(win) at which the MCTS mercy term is gone (`AttitudeView::root_penalty`). Kept
+/// apart from the level's p_fade: at Normal's 0.6 the mercy vanished early in most duels.
+pub const MERCY_FADE: f64 = 0.9;
+
 /// Lⱼ: j's P(win) above a fair share among the `alive` players, scaled to [0, 1].
 fn lead(pj: f64, alive: usize) -> f64 {
     if alive < 2 {
@@ -377,7 +381,7 @@ impl AttitudeView {
 
     /// What MCTS seat i subtracts from the value of a root action that attacks human j:
     /// `mcts_mercy · fade · (1 − pᵢ) · max(0, 1 + β − leader·Lⱼ)` with the turn-start P(win),
-    /// where `fade = max(0, 1 − pⱼ/p_fade)`. A reluctance to attack the human that grows with β,
+    /// where `fade = max(0, 1 − pⱼ/MERCY_FADE)`. A reluctance to attack the human that grows with β,
     /// shrinks with grudges and with the human's lead, fades as either side nears winning, and,
     /// unlike the utility term, holds when j is the last opponent. 0 toward
     /// AIs, at Hard (mcts_mercy 0) and for inactive seats.
@@ -392,7 +396,7 @@ impl AttitudeView {
             return 0.0;
         }
         let alive = self.p.iter().filter(|&&x| x > 0.0).count();
-        let fade = (1.0 - self.p[j] / self.p_fade[k]).max(0.0);
+        let fade = (1.0 - self.p[j] / MERCY_FADE).max(0.0);
         // Only one player can win: the reluctance fades as either side nears winning, so a
         // dominant AI still finishes the game (a constant penalty stalled duels).
         let own = (1.0 - self.p[i]).max(0.0);
@@ -903,6 +907,20 @@ mod tests {
         let expert = Diplomacy::new(&s, roles(Difficulty::Expert)).unwrap();
         assert_ne!(expert.target_params(0, 1), expert.target_params(0, 2));
         assert_eq!(expert.beta(0, 1), -0.15);
+    }
+
+    #[test]
+    fn mcts_mercy_fades_as_either_side_nears_winning() {
+        let mut v = view(0.3, 0.9, 0.0);
+        assert_eq!(v.root_penalty(0, 1), 0.0, "no mercy configured");
+        v.mcts_mercy[1] = 0.5;
+        // p = [0.4, 0.3, 0.3]: 0.5 · (1 − 0.3/0.9) · (1 − 0.4) · 1.3
+        assert!((v.root_penalty(0, 1) - 0.5 * (1.0 - 0.3 / 0.9) * 0.6 * 1.3).abs() < 1e-12);
+        v.p = vec![0.05, 0.92, 0.03];
+        assert_eq!(v.root_penalty(0, 1), 0.0, "the human is about to win");
+        v.p = vec![1.0, 0.0, 0.0];
+        assert_eq!(v.root_penalty(0, 1), 0.0, "the AI has won");
+        assert_eq!(v.root_penalty(1, 0), 0.0, "inactive seat");
     }
 
     fn view(beta: f64, p_fade: f64, leader: f64) -> AttitudeView {

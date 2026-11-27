@@ -800,3 +800,31 @@ Full design, parameters and tables: docs/attitudes.md. Each AI keeps βᵢⱼ to
 ## Merge and cleanup (2026-11-27)
 
 Merged `human-naval`, `naval-heuristics`, `napoleonic` and `attitudes` into master; all worktrees removed and the merged branches deleted. Each worktree's `runs/` folder (git-ignored results) moved to `runs/worktrees/<name>/`, so paths quoted in the sections above as `runs/x` from those branches are now `runs/worktrees/<branch>/x` (e.g. attitudes' `runs/att/` is `runs/worktrees/attitudes/att/`). All logs there are gzipped.
+
+## Difficulty levels, fixed cards as standard, greedy's big stacks (2026-11-27, branch `difficulty`)
+
+### Greedy's big-stack bug
+
+`BattleOdds::expected_survivors` clamped both sides to the 80-army table, so a blitz with more than about 100 armies was charged nearly all its armies as losses and greedy never made it. Measured first on the clamped build (`runs/diff/bug-old-*`, fixed cards, the four usual maps; `runs/diff/stacks.py` rebuilds the board from the logs):
+
+| field (fixed cards) | games | games with a stack > 81 | median / p90 / max largest stack | greedy attack decisions with a clamped candidate |
+|---|---|---|---|---|
+| greedy vs wolf (2 + 2) | 800 | 4.5% | 39 / 71 / 11,716 | 0.82% |
+| greedy only | 800 | 7.0% | 39 / 72 / 11,458 | 0.99% |
+| greedy ×2, wolf, P | 192 | 2.6% | 39 / 68 / 9,166 | 0.57% |
+
+Big stacks are rare, as expected, but where they occur they stall the game: the 11,000-army stacks are turn-limit games, which are exactly the games where the clamp kept greedy from attacking.
+
+**Fix:** beyond the table, when the other side fits in half the table, the battle is the table's `max` battle with the extra armies added to the big side (exact while the big side keeps rolling its full dice); otherwise both sides are scaled down as `p_win` already did, and the survivors scaled back up. A test checks a 40-army table against a 240-army one within 10% of the losses. `p_win` is unchanged.
+
+Effect, paired seeds, clamped → fixed:
+
+| field | cards | games | outcome changed | turn-limit games |
+|---|---|---|---|---|
+| greedy vs wolf | fixed | 800 | 0.6% | 5 → 0 |
+| greedy only | fixed | 800 | 3.3% | 26 → 0 |
+| greedy ×2, wolf, P | fixed | 192 | 1.0% | 1 → 0 |
+| greedy vs wolf | escalating | 800 | 22.5% | 57 → 18 |
+| greedy only | escalating | 800 | 59.5% | 462 → 162 (58% → 20%) |
+
+Scores barely move (greedy vs wolf .428 → .429; P .936 → .936). Under fixed cards the fix removes every turn-limit game in these fields. No golden log changed (no battle in the golden games goes beyond the table). Wolf, the naval invasion planner and retreat odds also call `expected_survivors`, so they get the same correction.
