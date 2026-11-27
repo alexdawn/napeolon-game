@@ -94,9 +94,61 @@ pub struct GreedyConfig {
     /// our coasts.
     #[serde(skip_serializing_if = "is_true")]
     pub fleet_jobs: bool,
+    /// Multi-turn invasion plans on maps with seas (`greedy_invasion`). `false` gives the
+    /// earlier naval play.
+    #[serde(skip_serializing_if = "is_true")]
+    pub invasions: bool,
+    /// P(win) the landing chain must reach (at launch, and when sizing the force).
+    #[serde(skip_serializing_if = "is_default_inv_launch_p")]
+    pub inv_launch_p: f64,
+    /// The beachhead must keep this times the largest enemy stack next to it (plus its
+    /// owner's next reinforcements).
+    #[serde(skip_serializing_if = "is_one")]
+    pub inv_hold: f64,
+    /// Own turns a plan may run, and may go without progress.
+    #[serde(skip_serializing_if = "is_default_inv_turns")]
+    pub inv_turns: u32,
+    #[serde(skip_serializing_if = "is_default_inv_stuck")]
+    pub inv_stuck: u32,
+    /// Largest plan cost to start, in turns of income.
+    #[serde(skip_serializing_if = "is_default_inv_max_turns")]
+    pub inv_max_turns: f64,
+    /// Plans are the only invasions: normal play never loads or builds transports. `false`:
+    /// the one-turn transport play runs while no plan is in force.
+    #[serde(skip_serializing_if = "is_true")]
+    pub inv_exclusive: bool,
+    /// Beachhead hold against all adjacent enemy stacks plus the amphibious threat, not just
+    /// the biggest stack (`greedy_invasion::inv_hold`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub inv_hold_all: bool,
+    /// After a landing, keep the plan going with reinforcement waves (income placed on the
+    /// island, spare port armies ferried over) until the island's weakest territory of ours
+    /// reaches `inv_safety`.
+    #[serde(skip_serializing_if = "is_false")]
+    pub inv_waves: bool,
+    /// Safety at which the waves stop: armies / (adjacent enemy armies + amphibious threat +
+    /// the adjacent enemies' next reinforcements + 1).
+    #[serde(skip_serializing_if = "is_one")]
+    pub inv_safety: f64,
 }
 
 const COMMIT_BONUS: f64 = 0.25;
+const INV_LAUNCH_P: f64 = 0.8;
+const INV_TURNS: u32 = 20;
+const INV_STUCK: u32 = 8;
+const INV_MAX_TURNS: f64 = 5.0;
+fn is_default_inv_launch_p(x: &f64) -> bool {
+    *x == INV_LAUNCH_P
+}
+fn is_default_inv_turns(x: &u32) -> bool {
+    *x == INV_TURNS
+}
+fn is_default_inv_stuck(x: &u32) -> bool {
+    *x == INV_STUCK
+}
+fn is_default_inv_max_turns(x: &f64) -> bool {
+    *x == INV_MAX_TURNS
+}
 pub(crate) const PROJECTION_WEIGHT: f64 = 0.1;
 fn is_default_projection(x: &f64) -> bool {
     *x == PROJECTION_WEIGHT
@@ -115,6 +167,9 @@ fn is_default_commit_turns(x: &u32) -> bool {
 
 fn is_true(x: &bool) -> bool {
     *x
+}
+fn is_false(x: &bool) -> bool {
+    !*x
 }
 const RETREAT_P: f64 = 0.3;
 fn is_default_retreat(x: &f64) -> bool {
@@ -153,6 +208,16 @@ impl Default for GreedyConfig {
             sea_threat_weight: 1.0,
             projection_weight: PROJECTION_WEIGHT,
             fleet_jobs: true,
+            invasions: true,
+            inv_launch_p: INV_LAUNCH_P,
+            inv_hold: 1.0,
+            inv_turns: INV_TURNS,
+            inv_stuck: INV_STUCK,
+            inv_max_turns: INV_MAX_TURNS,
+            inv_exclusive: true,
+            inv_waves: false,
+            inv_hold_all: false,
+            inv_safety: 1.0,
         }
     }
 }
@@ -164,6 +229,10 @@ pub struct GreedyAgent {
     /// Naval commitments (target per loaded transport), kept by `act` only. A greedy used as
     /// a search policy never acts, so it plans without memory.
     pub(crate) commits: Vec<crate::greedy_naval::Commit>,
+    /// The invasion plan in force (`greedy_invasion`), kept by `act` only, and recently
+    /// aborted targets `(region, staging sea, until turn)`.
+    pub(crate) invasion: Option<crate::greedy_invasion::Invasion>,
+    pub(crate) inv_tabu: Vec<(engine::map::RegionId, engine::SeaId, u32)>,
 }
 
 struct Scored {
@@ -198,7 +267,7 @@ fn argmax(cands: &[Scored]) -> usize {
 
 impl GreedyAgent {
     pub fn new(cfg: GreedyConfig) -> Self {
-        GreedyAgent { cfg, me: 0, commits: Vec::new() }
+        GreedyAgent { cfg, me: 0, commits: Vec::new(), invasion: None, inv_tabu: Vec::new() }
     }
 
     /// Value of conquering `to`, ignoring the cost of the battle. Reasons are collected into
@@ -590,6 +659,24 @@ impl GreedyAgent {
         if let Some(l) = self.best_level_up(s, legal) {
             return Choice::Fixed(l);
         }
+        // Invasion plan: its action first; otherwise normal play doesn't load or build
+        // transports, and leaves the plan's ships alone.
+        let inv = self.inv_override(s, legal);
+        if let Some((_, Some(a))) = &inv {
+            return Choice::Fixed(*a);
+        }
+        let choice = self.decide_normal(s, legal, explain);
+        match choice {
+            Choice::Scored(mut c) if self.inv_on(s) => {
+                let st = inv.as_ref().map(|x| &x.0);
+                c.retain(|x| !self.inv_blocked(s, st, &x.action));
+                Choice::Scored(c)
+            }
+            choice => choice,
+        }
+    }
+
+    fn decide_normal(&self, s: &GameState, legal: &[Action], explain: bool) -> Choice {
         match s.phase {
             Phase::Reinforce | Phase::ForcedTrade => {
                 if let Some(t) = best_trade(s, legal) {
@@ -712,8 +799,24 @@ impl GreedyAgent {
             };
             out.push((a, score));
         }
+        // As in `decide`: the invasion's action wins, and normal play's blocked actions drop.
+        if self.inv_on(s) {
+            let inv = self.inv_override(s, legal);
+            let a = inv.as_ref().and_then(|x| x.1);
+            let st = inv.as_ref().map(|x| &x.0);
+            for (b, score) in out.iter_mut() {
+                if Some(*b) == a {
+                    *score = INVASION_SCORE;
+                } else if a.is_none() && self.inv_blocked(s, st, b) {
+                    *score = IGNORED_SCORE;
+                }
+            }
+        }
     }
 }
+
+/// Score of the invasion plan's action in `score_actions` (above anything else).
+const INVASION_SCORE: f64 = 1e6;
 
 fn finish(s: &GameState, mut cands: Vec<Scored>, ctx: &ActContext, plan: Option<PlanNode>) -> Decision {
     if !ctx.trace {
@@ -745,11 +848,20 @@ impl Agent for GreedyAgent {
     fn new_game(&mut self, seat: PlayerId, _state: &GameState, _seed: u64) {
         self.me = seat;
         self.commits.clear();
+        self.invasion = None;
+        self.inv_tabu.clear();
     }
 
     fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
         let s = obs.state;
-        let cands = match self.decide(s, legal, ctx.trace) {
+        let decision = self.decide(s, legal, ctx.trace);
+        // Decide first, then remember (as for commitments below).
+        let chosen = match &decision {
+            Choice::Fixed(a) => *a,
+            Choice::Scored(c) => c[argmax(c)].action,
+        };
+        self.update_invasion(s, legal, &chosen);
+        let cands = match decision {
             Choice::Fixed(a) => return Decision::new(a),
             Choice::Scored(c) => c,
         };

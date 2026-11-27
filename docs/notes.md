@@ -565,6 +565,28 @@ Scores (score / draw score / decisive; equal where no game hits the turn limit):
 
 **Left in step 3:** the joined-army advance above; agents choosing whether armies join (now automatic); battle odds that account for retreat policies (the agents use fight-to-the-end odds); pursuit from cavalry once unit types exist (step 4).
 
+## Naval invasion plans for greedy (2026-11-26)
+
+Design, leaks found and fixed, and the full tables are in `docs/rules-naval.md` ("Invasion plans").
+
+**Added:** `ai::greedy_invasion`, a plan greedy keeps between turns (target region, staging sea), behind `greedy:invasions` (default on).
+- It sizes the force with an exact chain-landing model (transport-sized assaults, P(win) and expected beachhead), against the defender's response and a counter-attack.
+- Reinforcements go to armies at the port first, then the escort, then transports last. Armies are fortified to the port.
+- It loads only when next turn's landing meets the standard, then sails and lands in the same turn. A force that can't land retreats onto the port rather than being left at sea.
+- With `inv_exclusive` (default), plans are the only invasions.
+
+**Results** (160 games per pairing):
+- Archipelago:
+  - Islands taken in self-play: 80 vs 4 per 80 games.
+  - Against wolf: 0.814 vs 0.287 (territories 16 vs 4 a seat). Against hahn: 0.428 vs 0.192.
+  - New vs old: 0.394 placement, but 10.21 vs 9.79 territories a seat and a level draw score (ties at the turn limit go by armies, which ships cost).
+  - Armies lost at sea in self-play: 255 vs 2,500.
+  - Still 100% turn limit: conquests stop after ~25 rounds, when stacks outgrow any muster.
+- Twin-seas-naval:
+  - Head-to-head tie (0.500).
+  - Self-play turn limit 63/80 vs 73/80.
+  - Worse against wolf (0.452 vs 0.495), where quick single landings did better and plans retreat a lot.
+
 ### Step 3 follow-up: only the lead army advances (2026-11-26)
 
 When an army attack wins, only the lead army now moves in (the largest surviving attacker if the lead fell, so the territory is never left empty); joined armies stay home, or under forage follow only if the conquered territory can feed them with their trains. Same mixed field, maps and seeds as the step-3 table (360 games per row; forage, marshals and battles on).
@@ -591,3 +613,44 @@ Neutral in score (both within ±0.02) and worse in attrition with escalating car
 ## Compressed run logs (2026-11-26)
 
 Run logs older than an hour were gzipped in place (`pigz`), which took the runs folders from about 35 GB to 6 GB. Everything that reads logs accepts `.jsonl.gz`: the viewer (by gzip magic bytes, via `DecompressionStream`), `arena features` (directories are searched for `*.jsonl` and `*.jsonl.gz`), tournament `--resume` (a log gzipped after it finished still counts), and the Python stats tools (`tools/logio.py`). To compress new runs: `find runs/x -name '*.jsonl' -print0 | xargs -0 pigz`.
+
+## Naval invasion follow-up waves (2026-11-27)
+
+Details and full tables are in `docs/rules-naval.md` ("Follow-up waves").
+
+**Added:**
+- `greedy:inv_waves` (default off) with `inv_safety` (1.0). After a landing, the plan places reinforcements on our weakest territory on the island and ferries spare port armies over; the escort clears a blocked ferry sea when the odds allow. It stops once every territory of ours there is safe: armies / (land + amphibious threat + the neighbours' next reinforcements + 1) ≥ `inv_safety`.
+- `tools/island_stats.py`: islands taken and held, beachheads, seats eliminated and turn-limit rate per agent, from logs.
+
+**Why the WIP waves phase never ran:** it ended when the landing sea held enemy fleets, which it almost always does after a landing. Placing on the beachhead needs no ship. A further 6 of 15 beachheads fall on the defender's next turn, before any wave.
+
+**Results** (160 games per pairing):
+- Archipelago, all games at the turn limit: on vs off 0.499. Against old 0.418 (off 0.430), wolf 0.797 (0.796), hahn 0.505 (0.459). Islands held go up by 10–20%: 138 vs 124 against old, 198 vs 167 against hahn.
+- Twin-seas-naval: neutral everywhere (on vs off 0.501; turn-limit rates the same).
+- **The stalemate is economic, not tactical.** Rule experiments (waves vs old): bigger transports (6 or 10) give plans 13.5–14 territories a seat against 6–6.5, but every game still hits the turn limit. Fixed cards change nothing. Only upkeep together with bigger transports ends games: upkeep income − ⌊armies/10⌋ + fixed cards + capacity 6 gives 26 of 160 decisive, all won by the invader. Upkeep was a throwaway hack, reverted; no default rules were changed.
+
+## Naval: cheap transports, upkeep, beachhead hold, asymmetric maps (2026-11-27)
+
+Details and tables are in `docs/rules-naval.md` ("Cheaper transports, upkeep, beachhead hold, asymmetric maps").
+
+**Rules:**
+- Transports cost 1 (the naval default; was 2).
+- `upkeep` is a rule option (0 = off): income − ⌊armies / upkeep⌋, at least 1.
+- No golden or sample logs changed; three engine naval tests had their pools adjusted.
+
+**Cheap transports help the plans:**
+- Archipelago 0.546 vs 0.430 against `invasions=false` (islands held 204 vs 124).
+- Twin-seas 0.523 vs 0.506, with more decisive games (46 vs 31).
+- Twice as many transports are built, but they are used (about one load each), so the build logic wasn't re-tuned.
+
+**Beachhead hold:** `inv_hold` 1.5–2, or the new `inv_hold_all` (all adjacent stacks + amphibious threat), raises beachheads kept to the next turn from 57% to 67–70%. But plans land less, so islands held and score don't improve. The defaults are unchanged.
+
+**Maps** (`tools/mapbuild/naval_maps.py`): `mainland-islands`, `world-naval`, `inland-sea` and `europe-naval` (Britain cut off by sea; real shapes in the viewer).
+
+**Results** (160 games per pairing, random deal):
+- Waves make no difference anywhere.
+- Plans do best where the sea separates real prizes:
+  - world-naval: 0.553 against old with upkeep; 8.2 vs 1.6 overseas territories against wolf.
+  - mainland-islands: 0.575 against wolf.
+- Europe-naval: greedy loses to hahn (0.38), and also loses on the plain Europe map, so it's greedy's land play there.
+- Upkeep 10 makes these maps slower, not more decisive.

@@ -30,6 +30,8 @@ cargo run --release -p arena -- mapgen --territories 42 --regions 6 --seed 3 --o
 # Archipelago (islands joined only by sea zones); play it with --rules '{"setup":"deal_regions"}' so
 # everyone starts on islands of their own:
 cargo run --release -p arena -- mapgen --archipelago --islands 8 --per-island 5 --seed 1 --out maps/archipelago-8x5-1.json
+# Asymmetric naval maps (mainland-islands, world-naval, inland-sea, europe-naval):
+python3 tools/mapbuild/naval_maps.py --out maps
 
 # Viewer:
 python3 -m http.server 8000   # then open http://localhost:8000/viewer/

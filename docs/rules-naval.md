@@ -5,7 +5,8 @@
 The engine implements the rules below as a **superset of Risk**: a map without seas plays exactly as before (checked against logs from the previous build), and agents that know nothing about ships keep working. Where this differs from the original draft (kept further down), the implementation wins:
 
 - **Map format:** sea zones are optional `seas`, `coasts` (`[territory, sea]`) and `sea_adjacency` (`[sea, sea]`) lists. They have their own id space (`SeaId`), so territory ids and everything indexed by them are unchanged. The validator checks connectivity over land, coast and sea edges together; a territory may be an island with coasts only.
-- **Rules config:** `RulesConfig.naval` (`fleet_cost` 3, `transport_cost` 2, `transport_capacity` 2, `ship_moves` 2, `fleet_hit` 4). It is left out of serialised configs when default.
+- **Rules config:** `RulesConfig.naval` (`fleet_cost` 3, `transport_cost` 1 (2 until 2026-11-27), `transport_capacity` 2, `ship_moves` 2, `fleet_hit` 4). It is left out of serialised configs when default.
+- **Upkeep** (`RulesConfig.upkeep`, any map, 0 = off by default): each turn's reinforcements lose one army per `upkeep` armies the player holds (on territories and aboard transports), down to a minimum of 1.
 - **Building:** `Build { zone, ship_kind }` spends reinforcement points in the reinforce phase (also after a forced trade, so card armies can buy ships). The sea must touch a territory the player owns and hold no enemy fleets. Ships can't move in the turn they are built. Building a fleet in a sea with unescorted enemy transports sinks them.
 - **Naval actions happen in the attack phase,** in any order with land attacks (the draft had separate load / move / combat / unload phases). Combined assaults need no special rule.
   - `Load { ship, from, count }`: a transport that hasn't moved this turn (a freshly built one may load) takes armies from an owned coast, leaving one behind.
@@ -145,9 +146,198 @@ On the archipelago:
 - The archipelago measures defence, not conquest. A one-turn greedy planner never musters a force that can take a defended island: a ship's value is the landing it enables next turn, capacity-2 transports, defenders growing every turn, and enemy fleets now sinking the transports. So **sea power still doesn't decide games with these agents**.
 
 **Next:**
-- Multi-turn invasion operations: muster on a staging coast over several turns, then build and load the transports for one decisive landing. Value transports over their lifetime, not one landing.
+- ~~Multi-turn invasion operations~~: done, see "Invasion plans" below.
 - Refit the learned evaluation on naval games, so the sea features get weights, and try MCTS (with naval move filtering) on the archipelago.
 - Count reversals per operation.
+
+### Invasion plans (2026-11-26)
+
+Greedy judged every action by the board at the end of the current turn. Staging, loading, escorting and sailing never paid on their own, so on the archipelago nobody took islands. `crates/ai/src/greedy_invasion.rs` adds a plan that greedy keeps between turns, behind `invasions` (default on; `greedy:invasions=false` is the previous play, with the same code paths).
+
+**The plan** (`GreedyAgent::invasion`, kept by `act` like the commitments; `choose` reads it, so `choose`, `act` and `score_actions` agree):
+- A target region and a staging sea next to one of our coasts (the port), from which the target's coasts are within one turn's sailing. Landing coasts are enemy coasts in the region that we can't reach by land, and the cheapest one is re-chosen every turn.
+- **Force:** a landing is a chain of transport-sized assaults. Each transport's armies fight to the end, and once the coast falls the rest reinforce it. `chain(cap, k, d)` gives the exact P(win) and the expected beachhead (checked against simulation). The force is the fewest transports `k` such that:
+  - the chain wins with P ≥ `inv_launch_p` (0.8);
+  - the beachhead keeps at least `inv_hold` (1) × (the largest enemy stack next to it + its owner's next reinforcements, which come before ours);
+  - both of these hold against what the defender can do once it sees the loaded force: the second-cheapest coast plus `defender_growth`, or the cheapest coast plus its owner's full income.
+- **Escort:** the fewest fleets that the strongest single enemy's fleets in reach (entering one at a time) clear with P ≤ 0.3, at most 4.
+- **Selection:** value (region bonus + territories / 3) over (cost + defenders + 1). Cost is the armies still to gather (half of the port's connected spare counts as available) plus the transports and escort still to buy. A plan is only started if its cost is at most `inv_max_turns` (5) turns of income. Aborted (region, sea) pairs are tabu for 6 own turns.
+- **Each turn the plan plays its next step:**
+  - *Reinforce:* armies on the port until the staging coasts hold the force, then the escort, then the transports last, so empty transports wait at sea as little as possible.
+  - *Fortify:* the largest spare stack in the port's component moves to the port, keeping each source's threat as a reserve.
+  - *Attack:* load once the force meets the standard. The turn after, sail and land in the same turn, all transports on one coast, so the defender gets no warning turn. At launch the beachhead needs only half the planned hold, because turning back wastes the force.
+  - With a home emergency (a territory facing ≥ 1.5 × its armies + 3), reinforce and fortify go to normal play that turn.
+- **While it waits,** normal play doesn't touch the plan's ships. With `inv_exclusive` (default), normal play never loads or builds transports at all: plans are the only invasions.
+- **Ending:**
+  - after the landing turn (whatever the result);
+  - after `inv_turns` (20) own turns, or `inv_stuck` (8) own turns without progress (readiness: armies, transports and escort against the force);
+  - when the cost grows past twice the start, the escort is sunk and the sea closed, or no landing remains.
+
+  **While the force is aboard, the plan never just ends:** it retreats (unloads on the port) and ends once empty, and a landing under way always finishes.
+
+**Leaks found and fixed on the way** (each measured on the archipelago against `invasions=false`; the first version lost 6,000–8,000 armies at sea per 40 games):
+- The plan counted as done when the first transport took the coast, so the rest of the landing went elsewhere.
+- Right after a coast fell, the cost check fired and recalled the remaining transports.
+- The escort was sized against all enemies' fleets combined: an endless arms race.
+- Transports were built first and sat empty in the staging sea, to be hunted.
+- Aborts while loaded handed the transports to normal play, which kept them at sea to threaten coasts (the sea-terms projection) and lost them in the Inner Sea.
+- With plans on, the one-turn transport play kept loading the leftovers of ended plans: 16,433 transport-turns loaded outside any plan in 20 games. That led to `inv_exclusive`.
+- The force was sized more loosely than the loading rule, so transports were built and never loaded.
+
+**Results, archipelago** (`maps/archipelago-8x5-1.json`, `deal_regions`, 80 deals = 160 games per pairing, ±se shown). TL = turn limit; islands = regions held at the end that the agent didn't start with; beachheads = coasts taken by landings; eliminated = the agent's seats knocked out.
+
+| matchup | invasions (new) | `invasions=false` (old) |
+|---|---|---|
+| new vs old | **0.394 ± .023**; draw 0.496; 160/160 TL; territories 10.21 vs 9.79; islands 95 vs 19; beachheads 514 vs 371 | 0.606 |
+| vs wolf | **0.814 ± .012**; draw 0.541; 160/160 TL; territories 16.0 vs 4.0; islands 403; 39 wolf seats eliminated | 0.287 ± .018; draw 0.500; territories 10.2 vs 9.8; islands 15 |
+| vs hahn | **0.428 ± .024**; draw 0.494; territories 10.7 vs 9.3; islands 170 (6 greedy seats eliminated) | 0.192 ± .012; territories 10.0; islands 2 |
+| self-play | 80/80 TL; islands 80; beachheads 406; armies lost at sea 255 | 80/80 TL; islands 4; beachheads 397; armies lost at sea 2,500 |
+
+Placement scores (turn-limit games rank by territories, then armies) understate the invasions: in the many games where nothing changes hands, ties are broken by armies, and the invader has spent some on ships. Draw scores are level, while territories and islands favour the plans.
+
+**Results, twin-seas-naval** (160 games per pairing):
+
+| matchup | invasions | `invasions=false` |
+|---|---|---|
+| new vs old | 0.500 ± .020; draw 0.516; decisive 0.552 (58 games); 131/160 TL | 0.500 |
+| vs wolf | 0.452 ± .021; decisive 0.630 (54); 133/160 TL | 0.495 ± .022; decisive 0.559 (118); 101/160 TL |
+| vs hahn | 0.519 ± .020; decisive 0.623 (76); 122/160 TL | 0.506 ± .020; decisive 0.576 (48); 136/160 TL |
+| self-play | 63/80 TL | 73/80 TL |
+
+`inv_exclusive=false` (one-turn transport play while no plan is in force):
+- Archipelago: 0.376 against old, 0.811 against wolf.
+- Twin-seas: 0.469 against old, 0.465 against wolf (113/160 TL).
+
+**Conclusions.**
+- **The archipelago stalemate is broken in the sense that islands now change hands:** 80 islands taken in 80 self-play games, against 4. Greedy with plans dominates the baselines that can't use ships: against wolf, 16 territories a seat to 4, and wolf seats eliminated in 39 games.
+- **Games still don't end:** every archipelago game hits the turn limit. All conquests happen in the first ~25 rounds. After that, every player's stacks grow by its income each turn (thousands of armies by the end), faster than any muster can catch up. Later landings (59 after turn 200 with a larger budget) don't turn into islands.
+- **Twin-seas-naval:** plans tie the old play head-to-head, and games are more often decisive (63 vs 73 of 80 self-play games hit the turn limit). Against wolf the old one-turn play was better (0.495 vs 0.452, about 1.5 se; 8,014 beachheads vs 479). Short straits suit quick single landings, and plans retreat often there: 11,030 armies unloaded at home against wolf.
+
+**Next:**
+- ~~Plans with several steps: follow a beachhead up with reinforcement waves from the port~~ (done: `inv_waves`, below; neutral on score).
+- Late-game economics on archipelagos: a decisive game probably needs rules (a stack cap, upkeep, or larger transports) as much as a smarter attacker.
+- Cut retreat churn on twin-seas: load only when the landing coast can't be reinforced by land.
+
+### Follow-up waves (2026-11-27)
+
+`greedy:inv_waves` (default **off**; `inv_safety`, default 1.0). After the landing turn the plan goes on instead of ending:
+- **Reinforce:** all placements on our weakest territory on the island (the lowest safety).
+- **Attack:** loaded transports sail to the ferry sea and unload; the next wave loads from the port's coasts (each coast keeps its own threat as a reserve); empty transports go back to the staging sea. When enemy fleets sit in the ferry sea, the escort enters it one fleet at a time if it clears the sea with P ≥ 0.6. Otherwise nothing sails, and anything aboard is unloaded on the port.
+- **Fortify:** spare stacks move to the port, as before the landing.
+- **Safety** of a territory: armies / (land threat + amphibious threat from `sea.rs` + the largest next reinforcement of a neighbouring enemy + 1).
+- **Ending:** every territory of ours on the island reaches `inv_safety`, or the beachhead is lost, or `inv_turns` own turns pass (anything aboard is delivered first). After that, normal play takes the rest of the island over land.
+- A home emergency hands reinforce and fortify back to normal play, as before.
+
+**Why the WIP phase almost never ran:** the first version also ended when no coast of ours on the island could be reached through a sea free of enemy fleets. After a landing, the defender's own fleets almost always move into the landing sea. Traces (4 self-play games): of 15 plans that ended after a landing, 8 ended for that reason, 6 because the beachhead had fallen before our next turn, and 1 because it was safe. Placing on the beachhead needs no ship, so a blocked sea now only stops the ferrying. With that fix, 11 of 17 plans end safe and 5 end because the beachhead fell. Waves can't help those 5, since the beachhead falls on the defender's turn right after the landing.
+
+**Results** (80 deals = 160 games per pairing, same seeds for waves on and off; held = regions owned at the end that the seat didn't start with, taken = regions it came to own whole at some point; `tools/island_stats.py`).
+
+Archipelago (`deal_regions`). Every game hits the turn limit, so there are no decisive games:
+
+| matchup | waves on | waves off |
+|---|---|---|
+| vs `invasions=false` | 0.418 ± .023; draw 0.493; held 138 (taken 149) vs 16 | 0.430 ± .024; draw 0.495; held 124 (140) vs 19 |
+| vs wolf | 0.797 ± .014; draw 0.545; held 425 (491); 44 wolf seats out | 0.796 ± .014; draw 0.527; held 404 (464); 29 wolf seats out |
+| vs hahn | 0.505 ± .025; draw 0.490; held 198 (229) | 0.459 ± .025; draw 0.495; held 167 (188) |
+| on vs off | 0.499 ± .021; draw 0.496; held 78 vs 68; taken 98 vs 95 | 0.501 |
+
+`inv_safety` sweep, waves on vs off on the archipelago: 0.6 → 0.505 (held 69 vs 64), 1.0 → 0.499 (78 vs 68), 1.5 → 0.504 (82 vs 67), 2.5 → 0.509 (84 vs 68). All are within noise on score, and islands held rise a little with the threshold.
+
+Twin-seas-naval:
+
+| matchup | waves on | waves off |
+|---|---|---|
+| vs `invasions=false` | 0.505 ± .020; draw 0.519; decisive 0.566 (66); 127/160 TL | 0.506 ± .020; draw 0.516; decisive 0.559 (62); 129/160 TL |
+| vs wolf | 0.458 ± .021; draw 0.501; decisive 0.611 (60); 130/160 TL | 0.463 ± .021; draw 0.502; decisive 0.599 (54); 133/160 TL |
+| vs hahn | 0.516 ± .020; draw 0.552; decisive 0.646 (82); 119/160 TL | 0.509 ± .020; draw 0.546; decisive 0.643 (84); 118/160 TL |
+| on vs off | 0.501 ± .021; draw 0.501; decisive 0.521 (48); 136/160 TL | 0.499 |
+
+(Decisive scores count seat-games, so (66) is 33 decisive games.)
+
+**Conclusion:** waves hold about 10–20% more islands (archipelago: 138 vs 124 against old, 425 vs 404 against wolf, 198 vs 167 against hahn) and may help against hahn (+0.046, under 2 se). Elsewhere they are neutral on score, and they don't touch the stalemate: still 160/160 turn-limit games on the archipelago. That is why the flag stays off by default.
+
+**The archipelago stalemate is economic.** With waves on against old, landings won by 25-round bucket (40 games) are 165, 70, 20, 2, then nothing after round 100. At the end the four players hold about 6,800 armies between them. Rule experiments, waves on vs `invasions=false`, 160 games each. Upkeep was a throwaway environment-variable hack, since reverted: income − ⌊own armies / d⌋, at least 1.
+
+| rules | score | draw | TL | decisive games | held (waves / old) | territories | old seats out |
+|---|---|---|---|---|---|---|---|
+| default | 0.418 | 0.493 | 160 | 0 | 138 / 16 | 10.6 / 9.4 | 0 |
+| fixed cards | 0.418 | 0.489 | 160 | 0 | 134 / 20 | 10.5 / 9.5 | 0 |
+| transports carry 6 | 0.612 | 0.495 | 160 | 0 | 299 / 15 | 13.5 / 6.5 | 14 |
+| transports carry 10 | 0.651 | 0.519 | 160 | 0 | 302 / 21 | 14.1 / 5.9 | 29 |
+| fixed + carry 6 | 0.612 | 0.482 | 160 | 0 | 357 / 12 | 13.9 / 6.1 | 24 |
+| upkeep d=20 | 0.469 | 0.502 | 160 | 0 | 150 / 8 | 11.2 / 8.8 | 4 |
+| upkeep 20 + carry 6 | 0.660 | 0.523 | 157 | 3 | 400 / 22 | 13.9 / 6.1 | 36 |
+| upkeep 20 + fixed + carry 6 | 0.640 | 0.535 | 148 | 12 | 479 / 17 | 14.7 / 5.3 | 69 |
+| upkeep 10 + fixed + carry 6 | 0.637 | 0.552 | 134 | 26 (all won by waves) | 507 / 21 | 15.0 / 5.0 | 95 |
+
+- Bigger transports keep conquest going late (carry 10: landings won per bucket 330, 205, 87, 42, 23, 13, 7, 3) and double the plans' territorial edge, but no game ends.
+- Fixed cards alone change nothing: the end-of-game army total only drops from ~6,800 to ~5,700.
+- Upkeep is what makes games end, and only together with bigger transports.
+- Under these rules, waves on vs off is still a tie: carry 6 gives 0.486 ± .021; upkeep 10 + fixed + carry 6 gives 0.497 ± .020 (5 decisive games).
+
+### Cheaper transports, upkeep, beachhead hold, asymmetric maps (2026-11-27)
+
+**Rule changes** (the user's decisions):
+- Transports now cost 1, the same as an army (capacity still 2). This is the new naval default.
+- `upkeep` is a rule option, off by default.
+
+No golden or sample log changed. The greedy golden test plays twin-seas, which has no seas. The viewer's naval samples are old logs and still replay. Three engine naval tests built transports out of a pool sized for the old cost; their pools were adjusted.
+
+**Transport cost 1 vs 2** (greedy with plans vs `invasions=false`, 160 games each):
+
+| map | cost 1 | cost 2 |
+|---|---|---|
+| archipelago | **0.546 ± .024**, draw 0.494; held 204 vs 15; beachheads kept 57% | 0.430, draw 0.495; held 124 vs 19 |
+| twin-seas-naval | **0.523 ± .020**, draw 0.540, decisive 0.587 (46 games), 114/160 TL | 0.506, draw 0.516, decisive 0.559 (31 games), 129/160 TL |
+
+**Building with cheap transports.** The plans build twice as many transports: 34,653 vs 15,933 per 160 archipelago games. They also load about once per transport built (1.05 vs 0.93), so the extra transports don't sit idle, and the share of ships lost is similar (78% vs 68%). Most losses are empty transports sunk after the landing. I didn't re-tune the build logic.
+
+**Beachhead hold** (`inv_hold`; new `inv_hold_all`: hold against all adjacent enemy stacks plus the largest next reinforcement among their owners, plus the amphibious threat). Plans vs `invasions=false`, 160 games each; kept = beachheads still ours at our next turn:
+
+| setting | archipelago score | kept | held | twin-seas score | kept |
+|---|---|---|---|---|---|
+| default (`inv_hold` 1) | 0.546 | 57% | 204 | 0.523 | 59% |
+| `inv_hold=1.5` | 0.567 | 67% | 199 | 0.502 | 59% |
+| `inv_hold=2` | 0.564 | 67% | 186 | 0.518 | 59% |
+| `inv_hold_all` | 0.515 | 55% | 176 | 0.508 | 60% |
+| `inv_hold_all`, `inv_hold=1.5` | 0.537 | 70% | 177 | 0.513 | 70% |
+
+- Bigger holds keep more beachheads (up to 70%), but plans land less often (archipelago beachheads: 1,297 → 548), so islands held don't rise.
+- Every score is within about 1 se of the default.
+- The defaults are unchanged; `inv_hold_all` is off.
+
+**Asymmetric maps** (`tools/mapbuild/naval_maps.py`, deterministic, standard library only):
+- `mainland-islands`: a 30-territory mainland in 5 regions, plus four islands of 2–4 territories. 42 territories, 17 seas.
+- `world-naval`: "Americas" (14 territories, 3 regions; two lobes and an isthmus) against "Eurasia-Africa" (26 territories, 5 regions), with two mid-ocean islands. 44 territories, 20 seas. There is no land link between the continents.
+- `inland-sea`: a ring of land (34 territories, 6 regions) around a 5-zone inner sea with a 2-territory island in it. The land route goes round; the sea is the shortcut.
+- `europe-naval`: `europe-napoleonic` with 13 hand-placed seas. The 10 long sea lanes are removed, including Dover, the Channel and Harwich–Holland, so Britain needs ships. Short straits stay (Øresund, Messina, Gibraltar, Bonifacio, the Dardanelles). The shapes file is copied, so the viewer draws real borders.
+
+The generated maps use a 10 px grid with restricted Voronoi territories and flood-filled sea zones; region bonuses are mapgen's formula × 0.75. `viewer/test/naval-maps.test.mjs` checks that the four maps index and draw.
+
+**Results on the new maps** (default setup: random deal; 80 deals = 160 games per pairing, about ±.02). P = plans (waves off), W = plans with `inv_waves`. "Held (taken)" counts whole regions held at the end that the seat didn't start with (regions completed at some point). "Overseas" is the mean count of territories off the seat's home landmass, at the start and at the end. All of these are in `runs/maps-matrix-summary.md`.
+
+| map | rules | vs `invasions=false` | vs wolf | vs hahn | turn limit (P vs old / wolf / hahn) |
+|---|---|---|---|---|---|
+| mainland-islands | default | P 0.524 (draw 0.513), W 0.529 | P **0.575** (0.546), W 0.575 | P 0.509 (0.524), W 0.511 | 152 / 126 / 143 |
+| mainland-islands | upkeep 10 | P 0.511, W 0.520 | P 0.505, W 0.501 | P 0.503, W 0.514 | 157 / 142 / 150 |
+| world-naval | default | P 0.516 (0.522), W 0.519 | P 0.534 (0.530), W **0.552** | P 0.466 (0.498), W 0.470 | 150 / 99 / 143 |
+| world-naval | upkeep 10 | P **0.553** (0.540), W **0.557** | P 0.484, W 0.507 | P 0.507, W 0.489 | 149 / 136 / 152 |
+| inland-sea | default | P 0.500 (0.517), W 0.502 | P 0.439 (0.467), W 0.434 | P **0.561** (0.577), W 0.564 | 96 / 97 / 86 |
+| inland-sea | upkeep 10 | P 0.496, W 0.505 | P 0.418, W 0.417 | P 0.519, W 0.524 | 106 / 107 / 102 |
+| europe-naval | default | P 0.516 (0.497), W 0.514 | P 0.444 (0.463), W 0.438 | P **0.381** (0.399), W 0.380 | 157 / 133 / 95 |
+| europe-naval | upkeep 10 | P 0.481, W 0.487 | P 0.406, W 0.406 | P 0.357, W 0.364 | 158 / 139 / 128 |
+
+Overseas territories at the end (P; start → end, opponent's end): mainland-islands vs wolf 3.00 → 4.68 vs 1.32; world-naval vs wolf 4.36 → 8.19 vs 1.60, and vs old 5.67 vs 3.82; europe-naval vs old 1.37 vs 1.13.
+
+**Findings:**
+- **Waves on vs off: no difference on any map** (all pairs within 0.02).
+- **Plans pay most where the sea separates real prizes:**
+  - world-naval: 0.553 against old with upkeep; against wolf 8.19 overseas territories to 1.60.
+  - mainland-islands: 0.575 against wolf.
+  - Against `invasions=false` the gains are small: 0.50–0.56.
+- **On europe-naval greedy loses to hahn whatever it does.** The plans score 0.381 and `invasions=false` 0.469. Greedy also loses to hahn on the plain `europe-napoleonic` map (0.419 without seas, 0.391 with `naval=false`), so this is greedy's land play on Europe, not the naval play. Even so, plans there do worse against hahn than one-turn landings.
+- **Upkeep 10 doesn't make these maps more decisive.** It lowers income, so games get slower and the turn-limit rate rises (e.g. mainland-islands against wolf 126 → 142). On the archipelago it helped only together with bigger transports and fixed cards (above).
+- **Turn-limit rates stay high on the large-continent maps:** mainland-islands 126–157/160, Europe up to 158/160. Inland-sea is the most decisive (86–107/160).
 
 **Viewer:** naval logs replay in the viewer (`viewer/README.md`, "Naval games"): sea zones, coast links and sea lanes on the map, per-owner ship badges with cargo, ship moves and landings in the turn trail, and action-log text for every naval action and event. Demo games are in `viewer/samples/naval-*.jsonl`.
 

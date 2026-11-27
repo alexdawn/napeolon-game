@@ -49,6 +49,12 @@ pub struct RulesConfig {
     pub elimination_trade_hand: usize,
     /// The game is adjudicated after this many full rounds.
     pub max_rounds: u32,
+    /// Upkeep: when non-zero, each turn's reinforcements lose one army per `upkeep` armies the
+    /// player has (on its territories and aboard its transports), down to a minimum of 1. A soft
+    /// cap on stacks, so late games don't freeze into ever-growing garrisons. 0 (the default)
+    /// is off, and is left out of serialised configs.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub upkeep: u32,
     /// Ship rules; they only matter on maps with seas. Left out of serialised configs (and so
     /// of log headers) when default.
     #[serde(skip_serializing_if = "NavalRules::is_default")]
@@ -231,7 +237,7 @@ pub struct NavalRules {
 
 impl Default for NavalRules {
     fn default() -> Self {
-        NavalRules { fleet_cost: 3, transport_cost: 2, transport_capacity: 2, ship_moves: 2, fleet_hit: 4 }
+        NavalRules { fleet_cost: 3, transport_cost: 1, transport_capacity: 2, ship_moves: 2, fleet_hit: 4 }
     }
 }
 
@@ -239,6 +245,10 @@ impl NavalRules {
     pub fn is_default(&self) -> bool {
         *self == NavalRules::default()
     }
+}
+
+fn is_zero(x: &u32) -> bool {
+    *x == 0
 }
 
 impl Default for RulesConfig {
@@ -255,6 +265,7 @@ impl Default for RulesConfig {
             forced_trade_hand: 5,
             elimination_trade_hand: 6,
             max_rounds: 200,
+            upkeep: 0,
             naval: NavalRules::default(),
             forage: ForageRules::default(),
             marshals: MarshalRules::default(),
