@@ -792,7 +792,7 @@ Merged `human-naval`, `naval-heuristics`, `napoleonic` and `attitudes` into mast
 
 ## Greedy on Europe, and the Europe design (2026-11-27, branch `europe`)
 
-The design for the thematic Europe game (nations, 1805 starts, neutrals, the `napoleonic-europe` preset, victory cities, a phased plan) is in `docs/europe.md`, waiting for the user's decisions.
+The design for the thematic Europe game (seven nations, 1805 starts, neutrals, sea-zone trade income, the `napoleonic-europe` preset, victory cities, a phased plan) is in `docs/europe.md`, updated with the user's decisions of 2026-11-28 (recorded in `plan.md` on master). The scenario phases haven't started.
 
 **Greedy's weakness, with fixed cards.** Setup: 2 greedy against 2 of the opponent, 4 players, random deal, fixed cards, 60 deals = 120 games per cell (±0.025), seed 5. "Plain" = Risk rules; "nap" = forage, marshals, battles and units on. Script: `runs/eu/matrix.sh`; all rows are in `runs/eu/summary.txt`.
 
