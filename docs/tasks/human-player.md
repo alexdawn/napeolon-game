@@ -168,3 +168,12 @@ Decisions taken from the answers to the open questions: a local server (option A
 - Naval UI (ships on `seamap.js` from master, build/load/move/unload controls).
 - Resume a game from its log after a server restart; undo to the start of the turn.
 - WASM build behind the same `api.js` interface (M5).
+
+## Attitudes and difficulty (branch `attitudes`)
+
+Design, parameters and results: docs/attitudes.md.
+
+- **New-game screen:** a Difficulty select (Easy, Normal by default, Hard, Off) and a personality select per AI seat (Random by default, or one of the seven presets). The request gains `difficulty` and `personalities` (one entry per seat, `null` for random; ignored for humans). The server (`crates/play/src/attitudes.rs`) marks human seats with the difficulty's role. It adds `personality=NAME` to AI specs of the kinds that play by attitudes (`greedy`, `wolf`, `hahn`, `mcts`), unless the spec already has attitude keys. A random pick is fixed by the game seed. Seat labels stay the spec as typed; the personality is in the header config. `GET /api/options` lists `personalities` and `difficulties`.
+- **Play page:** an Attitudes panel under the player legend. For each AI it shows the attitude toward the human as a label (friendly, warm, neutral, wary, hostile) and the latest reason ("you broke its Westmarch bonus", "you took Kyoto", "you hit greedy#2", "it took Kyoto back from you"), plus "sees you as the leader" when the human's P(win) is well above a fair share. With several humans it groups the rows by human. The replay viewer shows the same panel for every pair (`viewer/js/attitudes.js`).
+- **Logs:** each `turn_end` carries `attitudes` (β matrix, P(win), incidents); see docs/log-format.md.
+- **Tests:** `cargo test -p play` (`attitudes::tests`), `viewer/test/attitudes.test.mjs`, `viewer/test/play-attitudes.test.mjs` (with `PLAY_URL`: a game under each difficulty, with roles in the header and β toward the human inside the range), and `tools/play_ui_check.py` (the one-human game must show attitude rows).

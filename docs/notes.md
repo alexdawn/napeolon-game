@@ -591,3 +591,14 @@ Neutral in score (both within ±0.02) and worse in attrition with escalating car
 ## Compressed run logs (2026-11-26)
 
 Run logs older than an hour were gzipped in place (`pigz`), which took the runs folders from about 35 GB to 6 GB. Everything that reads logs accepts `.jsonl.gz`: the viewer (by gzip magic bytes, via `DecompressionStream`), `arena features` (directories are searched for `*.jsonl` and `*.jsonl.gz`), tournament `--resume` (a log gzipped after it finished still counts), and the Python stats tools (`tools/logio.py`). To compress new runs: `find runs/x -name '*.jsonl' -print0 | xargs -0 pigz`.
+
+## Attitudes, personalities and difficulty (2026-11-27, branch `attitudes`)
+
+Full design, parameters and tables: docs/attitudes.md. Each AI keeps βᵢⱼ toward every other player and plays for `uᵢ = pᵢ + Σ β'ᵢⱼ pⱼ` (p from the learned evaluation). Harm and help are measured as changes in P(win) across each combat action. β' adds a near-win fade, "friendship ends with two players left", and a leader term. MCTS backs up utilities using every player's public attitudes; greedy, wolf and hahn scale attack values. Off by default: the golden logs of every agent kind are unchanged.
+
+- **Fun** (paired seeds, 4 maps, both card rules): lead changes +30–100%, comebacks +9–13 points, round-5-leader wins −5–14 points. This holds in heuristic fields (800 games per rule), mixed fields with MCTS (192) and MCTS-only fields (192, escalating cards). Feuds form (about 2–3 per game); alliances are rare and don't stall games. Under fixed cards the heuristic games get longer (22 → 35 rounds).
+- **Tuning:** the leader term causes most of the fun gain and the extra length (`att_leader=0` is close to off). Reciprocity sets the feuds and alliances (`att_khelp=4` gives about 1 alliance a game). The neutral defaults are kept.
+- **Strength:** 2 vs 2 on vs off: greedy .540 / .527, wolf .516 / .509, P .524 / .493 (esc / fixed; within noise for P). No loss.
+- **Personalities:** all seven within ±0.06 of each other, with no consistent order.
+- **Difficulty**, calibrated with a greedy stand-in (`greedy:human=LEVEL`) against 3 heuristic AIs: Easy .60, Normal .26, Hard .11 wins (the stand-in gets .18 with no attitudes). Against a field with MCTS, Easy only lifts it from .03 / .01 to .08 / .34 (esc / fixed).
+- **Found:** greedy never attacks with stacks above about 100 armies (`BattleOdds::expected_survivors` clamps at 80). This is the main cause of escalating-card turn limits among heuristic agents. It is not fixed here because the fix changes the baselines.
