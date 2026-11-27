@@ -11,7 +11,7 @@ test('every personality has a note', () => {
 });
 
 // Hard uses each AI's own personality range (widest: vengeful -0.5, fearful 0.5).
-const RANGES = { easy: [0.3, 0.8], normal: [-0.15, 0.35], hard: [-0.5, 0.5], expert: [-0.4, -0.05] };
+const RANGES = { easy: [0.15, 0.6], normal: [-0.3, 0.3], hard: [-0.5, 0.5], expert: [-0.4, -0.05] };
 
 test('live server: difficulty sets roles and ranges', { skip: !process.env.PLAY_URL }, async () => {
   const URL_ = process.env.PLAY_URL;

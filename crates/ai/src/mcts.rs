@@ -560,6 +560,17 @@ impl MctsAgent {
         let att = ctx.attitudes.clone();
         self.greedy.att = att.clone();
         let mut util = Vec::new();
+        // Difficulty toward humans: root actions that attack a human are credited less
+        // (`AttitudeView::root_penalty`; 0 unless a human seat's difficulty sets mcts_mercy).
+        let root_penalty = |a: &Action| -> f64 {
+            let Some(v) = &att else { return 0.0 };
+            let to = match *a {
+                Action::Attack { to, .. } | Action::Blitz { to, .. } | Action::Unload { to, .. } | Action::MarchArmy { to, .. } => to,
+                _ => return 0.0,
+            };
+            let owner = root.owner[to as usize];
+            if owner == self.me { 0.0 } else { v.root_penalty(self.me, owner) }
+        };
 
         let mut it = 0;
         while it < iterations {
@@ -724,7 +735,11 @@ impl MctsAgent {
                 v.utilities(&r, &mut util);
                 std::mem::swap(&mut r, &mut util);
             }
-            for &id in &path {
+            let pen = if path.len() > 1 { root_penalty(&self.nodes[path[1] as usize].action) } else { 0.0 };
+            for (depth, &id) in path.iter().enumerate() {
+                if depth == 1 {
+                    self.nodes[id as usize].reward -= pen;
+                }
                 let n = &mut self.nodes[id as usize];
                 n.visits += 1;
                 n.reward += match self.cfg.backup {

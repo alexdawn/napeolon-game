@@ -2,6 +2,17 @@
 
 What has been built, measured and concluded, in date order. Goals, techniques and the roadmap stay in `plan.md`; its "Status and next steps" section is the current to-do list.
 
+## Standard analysis setup (since 2026-11-27, branch `difficulty`)
+
+Use this for routine experiments unless a question needs something else; the dated sections below used other setups and say so.
+
+- **Maps:** twin-seas, gen-1-42, gen-2-42, japan-provinces; 4 players.
+- **Rules:** the standard rules, `RulesConfig::standard()`: the defaults with **fixed card bonuses**. The arena and the play server use them when no rules are given, and any `--rules` JSON without `card_bonus` means fixed cards. Escalating cards stay available (`{"card_bonus":"escalating"}`), but are no longer a main mode until a mercenaries mechanic replaces them. `RulesConfig::default()` in the engine is still escalating, so stored rules, golden logs and tests keep their meaning.
+- **Field:** greedy (the simple reference: heuristics against planning), wolf (the plan-based literature baseline and the strongest heuristic), and P = `mcts:selection=puct,rollout_policy=greedy,eval=learned` (search, 500 iterations). With 4 seats the fourth is the agent under test (or a second greedy for a baseline). hahn, aggressive, passive and random stay in the code for tests and as occasional references, but are not in the default fields; aggressive's style may come back as a personality.
+- **Game counts** (duplicate format, every seat rotation): heuristic-only fields 50 deals per map (800 games with 4 distinct agents; seconds); fields with MCTS 12 deals per map (192 games, about 3–10 minutes on 15 threads) for screening, 24–48 for conclusions. Standard errors: ±0.017 on a 0.5 rate at 800 games, ±0.035 at 192.
+- **Output:** `--logs --no-trace`, logs gzipped (`pigz`), `results.csv` kept; summaries to files.
+- **Difficulty calibration** uses the same maps and rules with a greedy stand-in marked as human (`greedy:human=LEVEL`) against field H (greedy neutral, wolf neutral, greedy vengeful) and field M (P, greedy, wolf, all neutral); see docs/attitudes.md.
+
 ## Phase 1: engine, agents, arena (2026-11-21)
 
 ### Built

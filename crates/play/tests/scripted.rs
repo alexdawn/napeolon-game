@@ -177,7 +177,7 @@ fn run_game_on(map_file: &str, name: &str, seats: Vec<SeatSpec>, rules: Value, s
     let req = NewGame { map: map_file.into(), seats: seats.clone(), seed: Some(seed), rules: Some(rules.clone()), attitudes: Default::default() };
     let s = Session::start(name.into(), &root, &req, Some(log.clone())).unwrap();
     let map = Arc::new(Map::load(&root.join(map_file)).unwrap());
-    let rules: RulesConfig = serde_json::from_value(rules).unwrap();
+    let rules = RulesConfig::from_json_standard(&rules).unwrap();
     let out = drive(&s, map, Arc::new(rules), seed);
     assert!(s.is_finished());
     let humans: Vec<usize> = seats.iter().enumerate().filter(|(_, x)| matches!(x, SeatSpec::Human { .. })).map(|(i, _)| i).collect();

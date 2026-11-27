@@ -122,10 +122,11 @@ pub struct HumanRange {
     /// Multiply κ_help and κ_harm toward the human (slow trust, fast grudges).
     pub help_scale: f64,
     pub harm_scale: f64,
-    /// Multiplies β' toward the human in MCTS utilities (`AttitudeView::utilities`). MCTS weighs
-    /// a friend's P(win) against its own, which reacts to β far less than a heuristic's attack
-    /// multiplier, so the biased levels push it harder. 1 at Hard.
-    pub mcts_gain: f64,
+    /// MCTS root term toward the human: an MCTS seat's root actions that attack the human are
+    /// credited about `mcts_mercy` less (`AttitudeView::root_penalty`), also in the final duel. The utility term alone can't make MCTS spare a human:
+    /// with two players left, `pᵢ + w·pⱼ = pᵢ(1 − w) + w` ranks moves exactly as pᵢ does for any
+    /// w < 1, and most Easy games end in a duel between the human and MCTS. 0 at Hard.
+    pub mcts_mercy: f64,
     /// Hard: ignore the fields above and use the AI's own personality toward the human, as
     /// toward any AI (rest, range, p_fade, leader pressure, κ). `h_*` overrides turn it off.
     pub unbiased: bool,
@@ -143,9 +144,9 @@ impl Difficulty {
     }
     pub fn range(self) -> HumanRange {
         // Calibrated with a greedy stand-in for the human, fixed cards (docs/attitudes.md).
-        let (rest, min, max, p_fade, leader_scale, mcts_gain) = match self {
-            Difficulty::Easy => (0.5, 0.3, 0.8, 0.9, 0.0, 1.0),
-            Difficulty::Normal => (0.1, -0.15, 0.35, 0.6, 0.6, 1.0),
+        let (rest, min, max, p_fade, leader_scale, mcts_mercy) = match self {
+            Difficulty::Easy => (0.3, 0.15, 0.6, 0.9, 0.5, 0.0),
+            Difficulty::Normal => (0.0, -0.3, 0.3, 0.6, 0.6, 0.0),
             // The neutral personality's values; with `unbiased` the AI's own personality is used.
             Difficulty::Hard => {
                 return HumanRange {
@@ -156,13 +157,13 @@ impl Difficulty {
                     leader_scale: 1.0,
                     help_scale: 1.0,
                     harm_scale: 1.0,
-                    mcts_gain: 1.0,
+                    mcts_mercy: 0.0,
                     unbiased: true,
                 }
             }
-            Difficulty::Expert => (-0.15, -0.4, -0.05, 0.6, 1.5, 1.0),
+            Difficulty::Expert => (-0.15, -0.4, -0.05, 0.6, 1.5, 0.0),
         };
-        HumanRange { rest, min, max, p_fade, leader_scale, help_scale: 0.5, harm_scale: 1.5, mcts_gain, unbiased: false }
+        HumanRange { rest, min, max, p_fade, leader_scale, help_scale: 0.5, harm_scale: 1.5, mcts_mercy, unbiased: false }
     }
 }
 
@@ -234,7 +235,7 @@ pub fn split_spec(params: &JsonMap<String, Value>) -> Result<(Option<Role>, Json
                     "h_leader" => r.leader_scale = x,
                     "h_help" => r.help_scale = x,
                     "h_harm" => r.harm_scale = x,
-                    "h_mcts" => r.mcts_gain = x,
+                    "h_mcts" => r.mcts_mercy = x,
                     _ => unreachable!(),
                 }
             }
@@ -324,8 +325,8 @@ pub struct AttitudeView {
     /// p_fade and leader weight per (i, j) (the leader weight already scaled for human j).
     pub p_fade: Vec<f64>,
     pub leader: Vec<f64>,
-    /// Multiplier on β'ᵢⱼ in `utilities` (the difficulty's `mcts_gain` for human j, else 1).
-    pub mcts_gain: Vec<f64>,
+    /// The difficulty's `mcts_mercy` toward human j, else 0.
+    pub mcts_mercy: Vec<f64>,
     pub sensitivity: Vec<f64>,
     /// Seats that play by attitudes (AI roles).
     pub active: Vec<bool>,
@@ -357,9 +358,7 @@ impl AttitudeView {
         faded - self.leader[k] * lead(p[j], alive)
     }
 
-    /// Every player's utility `uᵢ = pᵢ + Σⱼ gᵢⱼ·β'ᵢⱼ·pⱼ` (just pᵢ for inactive seats), with
-    /// gᵢⱼ the difficulty's MCTS gain toward a human j (1 otherwise). It applies to every row,
-    /// since the heuristic seats MCTS models react to β through their attack multipliers.
+    /// Every player's utility `uᵢ = pᵢ + Σⱼ β'ᵢⱼ·pⱼ` (just pᵢ for inactive seats).
     pub fn utilities(&self, p: &[f64], out: &mut Vec<f64>) {
         let alive = p.iter().filter(|&&x| x > 0.0).count();
         out.clear();
@@ -368,12 +367,36 @@ impl AttitudeView {
             if self.active[i] {
                 for j in 0..self.n {
                     if j != i && p[j] > 0.0 {
-                        u += self.mcts_gain[i * self.n + j] * self.beta_eff(i, j, p, alive) * p[j];
+                        u += self.beta_eff(i, j, p, alive) * p[j];
                     }
                 }
             }
             out.push(u);
         }
+    }
+
+    /// What MCTS seat i subtracts from the value of a root action that attacks human j:
+    /// `mcts_mercy · fade · (1 − pᵢ) · max(0, 1 + β − leader·Lⱼ)` with the turn-start P(win),
+    /// where `fade = max(0, 1 − pⱼ/p_fade)`. A reluctance to attack the human that grows with β,
+    /// shrinks with grudges and with the human's lead, fades as either side nears winning, and,
+    /// unlike the utility term, holds when j is the last opponent. 0 toward
+    /// AIs, at Hard (mcts_mercy 0) and for inactive seats.
+    pub fn root_penalty(&self, i: PlayerId, j: PlayerId) -> f64 {
+        let (i, j) = (i as usize, j as usize);
+        if i == j || !self.active[i] {
+            return 0.0;
+        }
+        let k = i * self.n + j;
+        let m = self.mcts_mercy[k];
+        if m == 0.0 {
+            return 0.0;
+        }
+        let alive = self.p.iter().filter(|&&x| x > 0.0).count();
+        let fade = (1.0 - self.p[j] / self.p_fade[k]).max(0.0);
+        // Only one player can win: the reluctance fades as either side nears winning, so a
+        // dominant AI still finishes the game (a constant penalty stalled duels).
+        let own = (1.0 - self.p[i]).max(0.0);
+        m * fade * own * (1.0 + self.beta[k] - self.leader[k] * lead(self.p[j], alive)).max(0.0)
     }
 
     /// Multiplier on the value heuristic agent i puts on attacking j: `1 − sensitivity · β'`,
@@ -479,7 +502,7 @@ impl Diplomacy {
                 beta: Vec::new(),
                 p_fade: Vec::new(),
                 leader: Vec::new(),
-                mcts_gain: Vec::new(),
+                mcts_mercy: Vec::new(),
                 sensitivity: Vec::new(),
                 active: Vec::new(),
                 p: Vec::new(),
@@ -532,7 +555,7 @@ impl Diplomacy {
             beta: self.beta.clone(),
             p_fade: vec![1.0; n * n],
             leader: vec![0.0; n * n],
-            mcts_gain: vec![1.0; n * n],
+            mcts_mercy: vec![0.0; n * n],
             sensitivity: vec![0.0; n],
             active: vec![false; n],
             p: self.p.clone(),
@@ -547,7 +570,7 @@ impl Diplomacy {
                         v.leader[i * n + j] = leader;
                     }
                     if let Some(Role::Human(_, r)) = &self.roles[j] {
-                        v.mcts_gain[i * n + j] = r.mcts_gain;
+                        v.mcts_mercy[i * n + j] = r.mcts_mercy;
                     }
                 }
             }
@@ -857,9 +880,10 @@ mod tests {
         // Clamping.
         assert_eq!(update(0.0, 0.0, 0.85, 5.0, 0.0, -0.3, 0.3), -0.3);
         assert_eq!(update(0.0, 0.0, 0.85, 0.0, 5.0, -0.3, 0.3), 0.3);
-        // Human range: Easy keeps β in [0.3, 0.8] whatever happens.
+        // Human range: Easy keeps β in its range whatever happens.
         let r = Difficulty::Easy.range();
-        assert_eq!(update(0.5, r.rest, 0.85, 10.0, 0.0, r.min, r.max), 0.3);
+        assert_eq!(update(0.5, r.rest, 0.85, 10.0, 0.0, r.min, r.max), r.min);
+        assert!(r.min > 0.0);
     }
 
     #[test]
@@ -874,7 +898,8 @@ mod tests {
         assert_eq!(hard.target_params(0, 1), hard.target_params(0, 2));
         assert_eq!(hard.kappas(0, 1), hard.kappas(0, 2));
         let v = hard.view();
-        assert_eq!(v.mcts_gain[1], 1.0);
+        assert_eq!(v.mcts_mercy[1], 0.0);
+        assert_eq!(v.root_penalty(0, 1), 0.0);
         let expert = Diplomacy::new(&s, roles(Difficulty::Expert)).unwrap();
         assert_ne!(expert.target_params(0, 1), expert.target_params(0, 2));
         assert_eq!(expert.beta(0, 1), -0.15);
@@ -886,7 +911,7 @@ mod tests {
             beta: vec![0.0, beta, 0.0, 0.0],
             p_fade: vec![1.0, p_fade, 1.0, 1.0],
             leader: vec![0.0, leader, 0.0, 0.0],
-            mcts_gain: vec![1.0; 4],
+            mcts_mercy: vec![0.0; 4],
             sensitivity: vec![2.5, 0.0],
             active: vec![true, false],
             // A third player still in the game (only its P(win) matters here).
