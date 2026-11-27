@@ -66,12 +66,20 @@ impl Agent for AggressiveAgent {
             return Decision::new(t);
         }
         // Marshal ruleset (our extension): armies attack what aggressive would, best odds first.
+        // With unit types, "outnumbers" becomes "typed P(win) above 1/2", ranked by that
+        // chance, and "outnumbered two to one" (retreat) becomes "typed P(win) below 0.1".
         let rule = |s: &GameState, att: u32, to: TerritoryId| {
+            if let Some(p) = marshal_util::typed_attack_p(s, att, to) {
+                return (p > 0.5).then_some(p);
+            }
             (att > s.armies[to as usize]).then(|| att as f64 / s.armies[to as usize] as f64)
         };
         // Joining: aggressive commits everything it can.
         if let Some(j) = marshal_util::join_action(s, legal, |_, _, _| true) {
             return Decision::new(j);
+        }
+        if let Some(b) = marshal_util::battle_action_typed(s, legal, 0.1) {
+            return Decision::new(b);
         }
         if let Some(b) = marshal_util::battle_action(s, legal, |a, d| a * 2 < d) {
             return Decision::new(b);
@@ -99,9 +107,11 @@ impl Agent for AggressiveAgent {
             Phase::Attack => legal
                 .iter()
                 .filter_map(|a| match *a {
-                    Action::Blitz { from, to } if s.armies[from as usize] - 1 > s.armies[to as usize] => {
-                        Some(((s.armies[from as usize] * 100) / s.armies[to as usize], *a))
-                    }
+                    Action::Blitz { from, to } => match marshal_util::typed_blitz_p(s, from, to) {
+                        Some(p) => (p > 0.5).then(|| ((p * 1000.0) as u32, *a)),
+                        None => (s.armies[from as usize] - 1 > s.armies[to as usize])
+                            .then(|| ((s.armies[from as usize] * 100) / s.armies[to as usize], *a)),
+                    },
                     _ => None,
                 })
                 .max_by_key(|x| x.0)

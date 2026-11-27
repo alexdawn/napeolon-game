@@ -2547,10 +2547,13 @@ impl GameState {
             return;
         }
         let (winner, _) = self.battle_kinds();
-        let free = units::free_round_hits(&winner, true, dice);
-        let pursuit = units::pursuit_hits(&winner, dice);
         let mut parts = vec![leaving_home];
         parts.extend(b.defender_units.iter().copied());
+        let mut fleeing = [0u32; 3];
+        for k in &parts {
+            units::add(&mut fleeing, k);
+        }
+        let (free, pursuit) = units::retreat_hits(&winner, true, &fleeing, &self.rules.units, dice);
         let loss = units::allocate(&parts, free + pursuit);
         let total: u32 = loss.iter().map(units::total).sum();
         let mut pursuit_left = pursuit.min(total);
@@ -2729,8 +2732,8 @@ impl GameState {
         let p = self.current;
         let (_, winner) = self.battle_kinds();
         let b = self.battle.clone().expect("in battle");
-        let free = units::free_round_hits(&winner, false, dice);
-        let pursuit = units::pursuit_hits(&winner, dice);
+        let fleeing = Self::sum_kinds(&b.attacker_units);
+        let (free, pursuit) = units::retreat_hits(&winner, false, &fleeing, &self.rules.units, dice);
         let loss = units::allocate(&b.attacker_units, free + pursuit);
         let mut pursuit_left = pursuit.min(loss.iter().map(units::total).sum());
         for (i, &(id, t, _)) in b.attackers.iter().enumerate() {

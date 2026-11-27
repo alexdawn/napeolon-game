@@ -13,6 +13,7 @@
 //!   then cavalry.
 
 use crate::battle::Dice;
+use crate::rules::UnitRules;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -166,9 +167,30 @@ pub fn free_round_hits<D: Dice + ?Sized>(side: &Kinds, attacker: bool, dice: &mu
     ranged_hits(side, attacker, dice) + melee_hits(side, attacker, dice)
 }
 
-/// Pursuit: each of the winner's cavalry rolls once more, hitting on its attack value (3).
-pub fn pursuit_hits<D: Dice + ?Sized>(side: &Kinds, dice: &mut D) -> u32 {
-    roll(dice, side[CAV], 3)
+/// Pursuit: each of the winner's cavalry rolls `r.pursuit_dice` dice, hitting on
+/// `r.pursuit_value` or less.
+pub fn pursuit_hits<D: Dice + ?Sized>(side: &Kinds, r: &UnitRules, dice: &mut D) -> u32 {
+    roll(dice, side[CAV] * r.pursuit_dice, r.pursuit_value)
+}
+
+/// Cavalry screen: hits of the free round and pursuit that the retreating side's cavalry
+/// cancel (each rolls one die, cancelling a hit on `r.cavalry_screen` or less), at most `hits`.
+pub fn screen_hits<D: Dice + ?Sized>(retreating: &Kinds, r: &UnitRules, hits: u32, dice: &mut D) -> u32 {
+    if hits == 0 {
+        return 0;
+    }
+    roll(dice, retreating[CAV], r.cavalry_screen).min(hits)
+}
+
+/// Retreat hits on `retreating` from `winner`: (free round, pursuit), after the retreating
+/// cavalry's screen (which cancels free-round hits first). `attacker` says whether the winner
+/// attacked (its free round fires at attack values).
+pub fn retreat_hits<D: Dice + ?Sized>(winner: &Kinds, attacker: bool, retreating: &Kinds, r: &UnitRules, dice: &mut D) -> (u32, u32) {
+    let free = free_round_hits(winner, attacker, dice);
+    let pursuit = pursuit_hits(winner, r, dice);
+    let screened = screen_hits(retreating, r, free + pursuit, dice);
+    let f = free.saturating_sub(screened);
+    (f, pursuit - (screened - (free - f)))
 }
 
 /// Hits on the defender when both sides would be wiped out in the same phase: the defender
@@ -221,7 +243,7 @@ pub fn fight_to_end<D: Dice + ?Sized>(att: &mut Kinds, def: &mut Kinds, salvo: b
 pub const SIMS: u32 = 256;
 
 thread_local! {
-    static ODDS: std::cell::RefCell<std::collections::HashMap<(Kinds, Kinds, bool), (f64, f64)>> =
+    static ODDS: std::cell::RefCell<std::collections::HashMap<(Kinds, Kinds, bool), (f64, f64, f64)>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -235,11 +257,18 @@ pub fn p_win(att: &Kinds, def: &Kinds, salvo: bool) -> f64 {
 /// if `salvo`), from [`SIMS`] simulated battles on a fixed seed derived from the forces, so
 /// the answer is deterministic and draws nothing from any game's dice. Cached per thread.
 pub fn estimate(att: &Kinds, def: &Kinds, salvo: bool) -> (f64, f64) {
+    let (p, la, _) = estimate_losses(att, def, salvo);
+    (p, la)
+}
+
+/// [`estimate`] with the expected defender losses too: `(P(win), attacker losses, defender
+/// losses)`.
+pub fn estimate_losses(att: &Kinds, def: &Kinds, salvo: bool) -> (f64, f64, f64) {
     if total(def) == 0 {
-        return (1.0, 0.0);
+        return (1.0, 0.0, 0.0);
     }
     if total(att) == 0 {
-        return (0.0, 0.0);
+        return (0.0, 0.0, 0.0);
     }
     let key = (*att, *def, salvo);
     if let Some(p) = ODDS.with(|c| c.borrow().get(&key).copied()) {
@@ -250,7 +279,7 @@ pub fn estimate(att: &Kinds, def: &Kinds, salvo: bool) -> (f64, f64) {
         seed = crate::rng::mix(seed, *v as u64);
     }
     let mut dice = SimDice(crate::rng::Rng::new(crate::rng::mix(seed, salvo as u64)));
-    let (mut wins, mut lost) = (0u32, 0u64);
+    let (mut wins, mut lost, mut killed) = (0u32, 0u64, 0u64);
     for _ in 0..SIMS {
         let (mut a, mut d) = (*att, *def);
         fight_to_end(&mut a, &mut d, salvo, &mut dice);
@@ -258,8 +287,10 @@ pub fn estimate(att: &Kinds, def: &Kinds, salvo: bool) -> (f64, f64) {
             wins += 1;
         }
         lost += (total(att) - total(&a)) as u64;
+        killed += (total(def) - total(&d)) as u64;
     }
-    let r = (wins as f64 / SIMS as f64, lost as f64 / SIMS as f64);
+    let n = SIMS as f64;
+    let r = (wins as f64 / n, lost as f64 / n, killed as f64 / n);
     ODDS.with(|c| {
         let mut c = c.borrow_mut();
         if c.len() > 500_000 {
@@ -326,6 +357,20 @@ mod tests {
         let (mut a, mut d) = ([3, 0, 0], [1, 0, 0]);
         fight_to_end(&mut a, &mut d, true, &mut Always(5));
         assert_eq!(total(&d), 1);
+    }
+
+    #[test]
+    fn pursuit_and_screen() {
+        let mut r = UnitRules { pursuit_dice: 2, pursuit_value: 3, cavalry_screen: 0, ..Default::default() };
+        // Every die rolls 1: the winner's 2 infantry and 1 cavalry hit in the free round
+        // (3 hits) and its cavalry hits twice in pursuit.
+        assert_eq!(retreat_hits(&[2, 1, 0], true, &[4, 2, 0], &r, &mut Always(0)), (3, 2));
+        // A screen of 6: each of the 2 retreating cavalry cancels a hit, free-round hits first.
+        r.cavalry_screen = 6;
+        assert_eq!(retreat_hits(&[2, 1, 0], true, &[4, 2, 0], &r, &mut Always(0)), (1, 2));
+        assert_eq!(retreat_hits(&[0, 1, 0], true, &[4, 4, 0], &r, &mut Always(0)), (0, 0));
+        // Every die rolls 4: the screen (6) still cancels, pursuit at 3 misses.
+        assert_eq!(retreat_hits(&[2, 1, 0], true, &[4, 1, 0], &r, &mut Always(3)), (0, 0));
     }
 
     #[test]

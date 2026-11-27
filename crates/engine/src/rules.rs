@@ -84,11 +84,28 @@ pub struct UnitRules {
     /// Most cavalry and most artillery in one army (a row of 6 each, within `army_cap`).
     pub cavalry_row: u32,
     pub artillery_row: u32,
+    /// Pursuit of a retreating enemy: each of the winner's cavalry rolls `pursuit_dice` dice,
+    /// each hitting on `pursuit_value` or less.
+    pub pursuit_dice: u32,
+    pub pursuit_value: u32,
+    /// Cavalry screen: each of the retreating side's cavalry rolls one die and, on
+    /// `cavalry_screen` or less, cancels one hit of the free round and pursuit (0: no screen,
+    /// 6: every cavalry cancels a hit).
+    pub cavalry_screen: u32,
 }
 
 impl Default for UnitRules {
     fn default() -> Self {
-        UnitRules { enabled: false, cavalry_cost: 2, artillery_cost: 2, cavalry_row: 6, artillery_row: 6 }
+        UnitRules {
+            enabled: false,
+            cavalry_cost: 2,
+            artillery_cost: 3,
+            cavalry_row: 6,
+            artillery_row: 6,
+            pursuit_dice: 2,
+            pursuit_value: 3,
+            cavalry_screen: 0,
+        }
     }
 }
 

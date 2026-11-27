@@ -105,6 +105,16 @@ pub struct GreedyConfig {
     /// infantry only (typed odds still used), for comparison.
     #[serde(skip_serializing_if = "is_true")]
     pub raise: bool,
+    /// Unit types: the chance that the enemy retreats from a battle an army fights (and,
+    /// the same, that the army retreats), which greedy's raise comparison uses to value
+    /// pursuit and the cavalry screen (`greedy_units`; 0 ignores them).
+    #[serde(skip_serializing_if = "is_default_raise_retreat")]
+    pub raise_retreat: f64,
+}
+
+pub(crate) const RAISE_RETREAT: f64 = 0.3;
+fn is_default_raise_retreat(x: &f64) -> bool {
+    *x == RAISE_RETREAT
 }
 
 const COMMIT_BONUS: f64 = 0.25;
@@ -175,6 +185,7 @@ impl Default for GreedyConfig {
             projection_weight: PROJECTION_WEIGHT,
             fleet_jobs: true,
             raise: true,
+            raise_retreat: RAISE_RETREAT,
         }
     }
 }

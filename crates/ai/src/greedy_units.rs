@@ -8,6 +8,12 @@
 //!   cavalry or artillery beats infantry by at least `RAISE_MARGIN`, raise it there; otherwise
 //!   greedy places infantry as usual. One bundle per decision, so a large pool is split over
 //!   several raises and the rows fill gradually.
+//! - **Retreats in the raise comparison:** each option also gets the value of its cavalry in
+//!   retreats, which a fight to the end leaves out: with chance `raise_retreat` the enemy
+//!   retreats (pursuit: the option's cavalry times the expected pursuit hits per cavalry),
+//!   and with the same chance the army retreats (screen: the hits its cavalry cancel, at most
+//!   a third of the defenders' units). Hits are turned into P(win) by the slope of the
+//!   infantry option's P(win) per defending unit around the half-way defender.
 //! - **Battle odds** for army attacks, joining and retreats come from the typed estimate
 //!   (`engine::units::estimate`) instead of the Risk table.
 //! - **Moves** (occupy, fortify) use the default mix: infantry first, guns kept back.
@@ -96,13 +102,26 @@ impl GreedyAgent {
                 }
             }
             let def = [lo, 0, 0];
-            let base = units::p_win(&inf, &def, true);
+            // P(win) per defending unit near the half-way point.
+            let slope = ((units::p_win(&inf, &[lo.saturating_sub(2).max(1), 0, 0], true)
+                - units::p_win(&inf, &[lo + 2, 0, 0], true))
+                / (lo + 2 - lo.saturating_sub(2).max(1)) as f64)
+                .max(0.0);
+            let ur = &r.units;
+            let retreat_value = |k: &Kinds| -> f64 {
+                let c = k[CAV] as f64;
+                let pursuit = c * ur.pursuit_dice as f64 * ur.pursuit_value.min(6) as f64 / 6.0;
+                let screen = (c * ur.cavalry_screen.min(6) as f64 / 6.0).min(lo as f64 / 3.0);
+                self.cfg.raise_retreat * (pursuit + screen) * slope
+            };
+            let value = |k: &Kinds| units::p_win(k, &def, true) + retreat_value(k);
+            let base = value(&inf);
             for (kind, unit) in [(ART, UnitKind::Artillery), (CAV, UnitKind::Cavalry)] {
                 let k = option(kind);
                 if k == army {
                     continue;
                 }
-                let gain = units::p_win(&k, &def, true) - base;
+                let gain = value(&k) - base;
                 if gain >= RAISE_MARGIN && best.as_ref().is_none_or(|b| gain > b.0) {
                     let a = Action::Raise { territory: t, unit, count: k[kind] - army[kind] };
                     if s.check(&a).is_ok() {
