@@ -314,6 +314,52 @@ Requirements: fast forward model and search (millions of state copies/playouts),
 
 ---
 
+# Europe ruleset: decisions and playtest questions (2026-11-28)
+
+The design draft is `docs/europe.md` (branch `europe`). These are the user's answers to its questions. Most are provisional until playtesting.
+
+1. **Nations:** have both Spain and the Ottomans. That makes a 7-player game, with Spain and the Ottomans each available as a nation. Playtest the 6- and 7-nation games.
+   - Cost of more seats for agents: greedy and wolf barely notice. MCTS does: a round becomes 7 player-turns, so the same iterations look less far ahead.
+2. **Fewer humans:** no special rules. Agents fill every nation that has no human, so the scenario always plays at full strength. (Dropped nations becoming neutral, or merging into a neighbour, aren't needed.)
+3. **Capitals count 1 VP,** like other cities. Losing a capital is already costly (income halved, no muster). Revisit only if testing shows capitals are ignored.
+4. **No flat income bonuses.** Bonus income must be something another player can take. Britain's trade income comes from controlling key sea zones it starts with, e.g. the Channel, North Sea and Atlantic approaches. An enemy fleet contesting or holding the zone takes the income away or diverts it. The same applies to Spanish silver, e.g. an Atlantic zone. To define: what "control" means (only your fleets there? no enemy fleet?), how much each zone pays, and whether a captor gains it.
+5. **Russia:** a small income penalty, to offset its safe edge-of-map position. It needs a way to lift the penalty mid- or late-game, to playtest. Candidates:
+   - holding a warm-water port (the Black Sea, or Constantinople);
+   - holding Warsaw or another western territory;
+   - "reforms" after round N.
+6. **Marshals can embark** with their army, otherwise Britain is stuck. Phase 4 of the draft (naval × Napoleonic) covers this: typed cargo, marshals at sea and typed landings.
+   - **Ships as stacks.** In play, each ship moves individually, which is fiddly. Ships should move as a group with shared movement, with a way to join and split groups, like other counters.
+   - This is mostly UI: a group move can be issued as several per-ship moves.
+   - But it also touches the rules: the engine fights fleets one at a time as they enter a sea, so a group moving together should attack together (a combined fleet battle). Decide in phase 4.
+7. **Neutral territories:** a reserved neutral owner in the engine is recommended over a passive extra seat. See the notes below.
+
+**Neutral owner, explained.** Territories can be owned by a special "nobody" owner (e.g. id 255) instead of a player.
+- Neutral territories hold a garrison and can be attacked like any territory.
+- Neutral is not a seat. It has no turn, no cards, no income and no placement in the results.
+- Conquering the last neutral territory eliminates nobody.
+- Code that indexes per-player arrays by owner needs a guard, because a neutral owner isn't a player index. The places: stats, features, attitudes, viewer colours and the play page.
+- The alternative, a passive seat that never moves, needs no engine work. But it adds a turn slot and an extra placement to every result. It also enters the duplicate seat rotation, the learned evaluation's softmax, attitudes and MCTS. Every per-seat statistic would need it filtered out.
+
+**Update (2026-11-28, second round):**
+- **One scenario only.** No 6-nation variant and no land-only variant: the Napoleonic Europe game is the 7-nation scenario on `europe-naval`.
+- **Trade zones:** the Channel, North Sea, North Atlantic (Britain) and Iberian Atlantic (Spain), 1 each, to start. Add others later if needed: the Baltic, the Mediterranean.
+- **Reform instead of a timed or territorial lift:** Russia starts with a small income penalty and can *spend* points to "reform" and remove it. The Ottomans get the same mechanic (historically Selim III's Nizam-i Cedid reforms), with their own penalty and cost. Both are tuned in playtesting.
+- **Transport capacity 3** on Europe. Groups of ships fight as one side (combined fleet battles).
+- **Minor powers instead of true neutrals** (replaces decision 7). The neutral territories (German states, Italian states, Scandinavia) are held by a minor-powers seat, run by a cheap agent, not MCTS.
+  - The agent's weights are very different from the majors: hold and maintain its garrisons, and retake lost home territories. It never expands.
+  - Because minors act little and predictably, MCTS can model them with that fixed policy, without branching on them.
+  - Results and statistics must mark minor seats, so they're excluded from scoring and per-seat comparisons.
+  - Later: alliances and diplomacy with the minors.
+- **Greedy:** after all branches are merged, make the compactness fix the default (`compact_weight=1`, `attack_threshold=0.7`) together with the big-stack fix. Then regenerate the golden logs, redo the difficulty calibration, and refit the learned evaluation.
+
+**To playtest:**
+- per-nation balance (target 0.35–0.65 mean placement);
+- VP sudden death at 9 of 16 and the 30-round limit;
+- how often Britain is invaded (target: possible but rare);
+- the sea-zone trade income;
+- Russia's penalty and how it's lifted;
+- group ship movement.
+
 # Paused work (2026-11-27)
 
 Paused by the user to make room for attitudes and difficulty (branch `attitudes`). Each branch has a `WIP` commit with the unfinished code; to resume, check out the worktree, `git merge master`, and pick up the tasks below.
