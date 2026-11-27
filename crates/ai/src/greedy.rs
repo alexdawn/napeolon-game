@@ -146,6 +146,15 @@ pub struct GreedyConfig {
     /// pursuit and the cavalry screen (`greedy_units`; 0 ignores them).
     #[serde(skip_serializing_if = "is_default_raise_retreat")]
     pub raise_retreat: f64,
+    /// Weight on keeping the territory compact: a conquest scores this much more for each of
+    /// our border territories it removes (a neighbour that becomes interior), and this much
+    /// less if the conquered territory itself becomes a border. 0 is off.
+    #[serde(skip_serializing_if = "is_zero_f")]
+    pub compact_weight: f64,
+}
+
+fn is_zero_f(x: &f64) -> bool {
+    *x == 0.0
 }
 
 pub(crate) const RAISE_RETREAT: f64 = 0.3;
@@ -251,6 +260,7 @@ impl Default for GreedyConfig {
             inv_safety: 1.0,
             raise: true,
             raise_retreat: RAISE_RETREAT,
+            compact_weight: 0.0,
         }
     }
 }
@@ -330,6 +340,11 @@ impl GreedyAgent {
         if s.owns_region(owner, r) {
             v += self.cfg.break_weight * bonus;
             say(&|| "breaks enemy region".into());
+        }
+        if self.cfg.compact_weight != 0.0 {
+            let d = border_change(s, me, to);
+            v -= self.cfg.compact_weight * d as f64;
+            say(&|| format!("border change {d:+}"));
         }
         if !s.conquered_this_turn {
             v += self.cfg.card_value;
@@ -1064,4 +1079,18 @@ mod tests {
             }
         }
     }
+}
+
+/// Change in the number of `me`'s border territories (territories with an enemy neighbour)
+/// if `me` took `to`: +1 if `to` would be a border, minus each neighbour of ours whose only
+/// enemy neighbour was `to`.
+pub(crate) fn border_change(s: &GameState, me: PlayerId, to: TerritoryId) -> i32 {
+    let nb = s.map.neighbours(to);
+    let mut d = nb.iter().any(|&n| s.owner[n as usize] != me) as i32;
+    for &n in nb {
+        if s.owner[n as usize] == me && s.map.neighbours(n).iter().all(|&x| x == to || s.owner[x as usize] == me) {
+            d -= 1;
+        }
+    }
+    d
 }

@@ -789,3 +789,51 @@ Full design, parameters and tables: docs/attitudes.md. Each AI keeps βᵢⱼ to
 ## Merge and cleanup (2026-11-27)
 
 Merged `human-naval`, `naval-heuristics`, `napoleonic` and `attitudes` into master; all worktrees removed and the merged branches deleted. Each worktree's `runs/` folder (git-ignored results) moved to `runs/worktrees/<name>/`, so paths quoted in the sections above as `runs/x` from those branches are now `runs/worktrees/<branch>/x` (e.g. attitudes' `runs/att/` is `runs/worktrees/attitudes/att/`). All logs there are gzipped.
+
+## Greedy on Europe, and the Europe design (2026-11-27, branch `europe`)
+
+The design for the thematic Europe game (nations, 1805 starts, neutrals, the `napoleonic-europe` preset, victory cities, a phased plan) is in `docs/europe.md`, waiting for the user's decisions.
+
+**Greedy's weakness, with fixed cards.** Setup: 2 greedy against 2 of the opponent, 4 players, random deal, fixed cards, 60 deals = 120 games per cell (±0.025), seed 5. "Plain" = Risk rules; "nap" = forage, marshals, battles and units on. Script: `runs/eu/matrix.sh`; all rows are in `runs/eu/summary.txt`.
+
+- **It isn't specific to Europe under fixed cards.** The earlier Europe numbers (0.419 and 0.38 against hahn) used escalating cards. With fixed cards, default greedy *beats* hahn on both Europe maps in plain rules (0.514, 0.538). It loses to wolf everywhere except twin-seas, and worst on gen-1-42 (0.375).
+- **Diagnosis from traces** (`tools/agent_profile.py` and two scratch scripts, 40 logged plain Europe games against wolf):
+  - Greedy leads in income at round 3 in 21 of 40 games, but converts only 6 of them. By round 9 wolf leads 28 to 10 (income 10.1 against 6.0).
+  - Greedy is the first player out in 28 of 40 games.
+  - **The cause is shape, not valuation or placement:** 89% of greedy's territories are borders, against 70% for wolf. Its armies are scattered in stacks of 2–3, with the largest stack 12% of its armies (wolf's is 17%).
+  - Every conquest with P(win) ≥ 0.6 scores at least 1 − loss, so greedy chains into any weak neighbour and ends up spread thin and indefensible. It never completes regions, while wolf's cluster and enemy-neighbour features keep its territory compact.
+- **Parameter sweeps don't fix it** (all within ±0.04 of default against wolf): `attack_threshold` 0.5 or 0.75; `card_value` 0.5 or 3; `defence_weight` 1.5; `loss_cost` 0.4. Moving every army forward when occupying (instead of greedy's split by threat): +0.04 on Europe, no change elsewhere.
+- **New option `compact_weight`** (`greedy.rs`, `border_change`): a conquest scores `compact_weight` less if the conquered territory becomes a border, and `compact_weight` more for each of our borders it turns interior. Default 0, so logs and golden hashes are unchanged.
+  - Weights 0.75–1.25 are all good; 2 is too much (greedy stops expanding: Europe 0.29).
+  - With it, `attack_threshold` 0.7 helps too (alone it doesn't).
+  - The mechanism checks out (plain Europe against wolf, 40 games): borders 89% → 76% of greedy's territories, income at round 9 6.0 → 9.3, first out 28 → 16 of 40.
+
+| rules | map | vs wolf: default | c1 | **c1t7** | vs hahn: default | c1 | **c1t7** |
+|---|---|---|---|---|---|---|---|
+| plain | europe-napoleonic | .406 | .490 | **.515** | .514 | .601 | **.635** |
+| plain | europe-naval | .432 | .493 | **.535** | .538 | .640 | **.610** |
+| plain | twin-seas | .526 | .546 | **.522** | .600 | .635 | **.656** |
+| plain | gen-1-42 | .375 | .487 | **.506** | .426 | .611 | **.640** |
+| nap | europe-napoleonic | .396 | .439 | **.493** | .551 | .597 | **.633** |
+| nap | europe-naval | .347 | .421 | **.426** | .572 | .632 | **.654** |
+| nap | twin-seas | .376 | .407 | **.499** | .528 | .592 | **.647** |
+| nap | gen-1-42 | .356 | .458 | **.478** | .549 | .629 | **.625** |
+
+c1 = `greedy:compact_weight=1`; c1t7 = `greedy:compact_weight=1,attack_threshold=0.7`.
+
+**Head to head, c1t7 against default greedy** (2 against 2, 120 games each; `runs/eu/h2h.txt`):
+- Fixed cards, plain rules: europe-napoleonic .615, europe-naval .613, twin-seas .578, gen-1-42 .628.
+- Fixed cards, nap rules: .599, .606, .601 and .621 on the same maps.
+- Escalating cards: europe-napoleonic .526, twin-seas .546, gen-1-42 .537.
+
+**Recommendation:** make `compact_weight=1, attack_threshold=0.7` greedy's default. It is better on every map and rule set measured. Not done here, because it changes the golden logs, MCTS's greedy rollouts and priors, the learned-evaluation training data and the `difficulty` branch's calibration (the same reason the stack-clamp fix in "Attitudes" was left out).
+
+**What remains:**
+- On europe-naval with nap rules, 103 of 120 games against wolf hit the turn limit, and greedy scores .43. The Napoleonic rules don't work with the naval rules yet (untyped cargo, no embarking marshals; `docs/europe.md`, section 2).
+- Against wolf, c1t7 is about even (.48–.53) rather than ahead.
+
+**Engine bug fixed: landings under unit types.** An amphibious landing subtracted plain losses from the territory total and left the defender's cavalry and artillery counts (and its armies' sizes) untouched. The infantry count (`armies − cavalry − artillery`) then underflowed, and garrison blitzes from that territory looped forever with 0 dice. One europe-naval nap game logged 6.4 million blitzes, and the first matrix run hung on it.
+- Now, with units on, a landing is fought with typed combat (cargo as infantry), and losses go through `take_home_losses`.
+- With marshals but no units, the armies on the coast are cut to the new total (`fix_units`).
+- Plain naval play is unchanged.
+- New test: `napoleonic_rules_on_a_naval_map_keep_unit_bookkeeping` (engine `tests/naval.rs`).

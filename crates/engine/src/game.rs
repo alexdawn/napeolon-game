@@ -1199,8 +1199,23 @@ impl GameState {
         }
         // Amphibious assault: every landed army fights, there is no retreat to the ship, and
         // the survivors of a successful landing all move in.
-        let (al, dl, rolls) = dice.blitz(count, self.armies[to as usize]);
-        self.armies[to as usize] -= dl;
+        let (al, dl, rolls) = if self.units_on() {
+            // Typed combat (cargo lands as infantry), so the defender's unit types and its
+            // armies' rows lose what it lost; a plain count would leave them stale.
+            let def0 = self.kinds_at(to);
+            let (mut a, mut d) = ([count, 0, 0], def0);
+            let rolls = units::fight_to_end(&mut a, &mut d, false, dice);
+            let mut lost = def0;
+            units::sub(&mut lost, &d);
+            self.take_home_losses(to, &lost);
+            (count - units::total(&a), units::total(&lost), rolls)
+        } else {
+            let (al, dl, rolls) = dice.blitz(count, self.armies[to as usize]);
+            self.armies[to as usize] -= dl;
+            // Marshal armies on the coast take their share of the losses.
+            self.fix_units(to);
+            (al, dl, rolls)
+        };
         let conquered = self.armies[to as usize] == 0;
         sink.emit(|| Event::Landed {
             player: p,
