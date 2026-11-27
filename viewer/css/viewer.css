@@ -423,3 +423,12 @@ pre.raw { font-size: 11px; background: var(--surface-2); padding: 6px; border-ra
 .interactive .shape.selectable:hover, .interactive .shape.target:hover { fill-opacity: calc(var(--shape-alpha) + 0.3); }
 .interactive .shape.selected { fill-opacity: calc(var(--shape-alpha) + 0.3); stroke: var(--hl); stroke-width: 2.5px; }
 .interactive .shape.target { stroke: var(--hl); stroke-width: 1.8px; stroke-dasharray: 5 3; }
+/* play: sea zones and ship badges as click targets (naval maps) */
+.interactive .sea-zone, .interactive .ship-stack { cursor: pointer; }
+.interactive .sea-zone.dim, .interactive .ship-stack.dim { cursor: default; }
+.interactive .sea-zone.dim { opacity: 0.6; }
+.interactive .sea-zone.selectable .sea-body { stroke: var(--hl); stroke-width: 3px; stroke-dasharray: none; }
+.interactive .sea-zone.selected .sea-body { stroke: var(--hl); stroke-width: 5px; stroke-dasharray: none; }
+.interactive .sea-zone.target .sea-body { stroke: var(--hl); stroke-width: 3.5px; stroke-dasharray: 4 3; fill: var(--sea); fill-opacity: 0.25; }
+.interactive .ship-stack.selected .ship-badge-bg { stroke: var(--hl); stroke-width: 3px; }
+.names text.ship-note { fill: var(--sea); font-style: normal; font-weight: 600; }

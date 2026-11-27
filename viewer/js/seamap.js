@@ -31,7 +31,7 @@ export class SeaLayer {
    * @param layers {edgesBefore, nodesBefore, badgesBefore, namesParent}: where to insert the groups
    * @param r      territory node radius (map units); nameFont: territory name size
    */
-  constructor(map, viewport, { edgesBefore, nodesBefore, badgesBefore, namesParent }, r, nameFont) {
+  constructor(map, viewport, { edgesBefore, nodesBefore, badgesBefore, namesParent }, r, nameFont, onClick = null) {
     this.map = map;
     this.r = r;
     this.zones = new Map(); // sea id -> {z, g, badges, nameG}
@@ -60,7 +60,9 @@ export class SeaLayer {
       const name = el('text', { x: 0, y: 0, class: 'name sea-name', style: `font-size:${nameFont}px` }, nameG);
       name.textContent = z.name ?? `Sea ${z.id}`;
       const badges = el('g', { class: 'ship-stack', 'data-sea': z.id }, this.gBadges);
-      this.zones.set(z.id, { z, g, badges, nameG, key: '' });
+      const note = el('text', { x: 0, y: nameFont * 1.25, class: 'name ship-note', style: `font-size:${(nameFont * 0.9).toFixed(1)}px` }, nameG);
+      if (onClick) for (const target of [g, badges]) target.addEventListener('click', (e) => onClick(z.id, e));
+      this.zones.set(z.id, { z, g, badges, nameG, note, key: '' });
     }
   }
 
@@ -101,6 +103,31 @@ export class SeaLayer {
         const t = el('text', { x: 0, y: h / 2, class: 'ship-badge-text', style: `font-size:${fs.toFixed(1)}px` }, b);
         t.textContent = text;
       });
+    }
+  }
+
+  /** Interactive play: classes on sea markers like MapView.setInteractive (null: off). */
+  setInteractive(opts) {
+    const on = Boolean(opts);
+    const sel = new Set(opts?.selectable || []);
+    const tg = new Set(opts?.targets || []);
+    const chosen = opts?.selected ?? null;
+    for (const [id, { g, badges }] of this.zones) {
+      const flags = {
+        selectable: on && sel.has(id) && id !== chosen,
+        selected: on && id === chosen,
+        target: on && tg.has(id),
+        dim: on && !sel.has(id) && !tg.has(id) && id !== chosen,
+      };
+      for (const [k, v] of Object.entries(flags)) { g.classList.toggle(k, v); badges.classList.toggle(k, v); }
+    }
+  }
+
+  /** A line of text under each sea's name (Map sea id -> text); others are cleared. */
+  setNotes(notes) {
+    for (const [id, zone] of this.zones) {
+      const t = notes?.get(id) || '';
+      if (zone.note.textContent !== t) zone.note.textContent = t;
     }
   }
 

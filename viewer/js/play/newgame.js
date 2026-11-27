@@ -51,7 +51,7 @@ export class NewGameForm {
     const sel = $('f-map');
     sel.textContent = '';
     for (const m of this.maps) {
-      sel.appendChild(h('option', { value: m.file }, `${m.name}${/territor/i.test(m.name) ? '' : ` (${m.territories} territories)`}${m.naval ? ' (naval: not supported yet)' : ''}`));
+      sel.appendChild(h('option', { value: m.file }, `${m.name}${/territor/i.test(m.name) ? '' : ` (${m.territories} territories)`}${m.naval ? ' (naval)' : ''}`));
     }
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(STORE) || 'null'); } catch { /* ignore */ }
@@ -80,12 +80,10 @@ export class NewGameForm {
     const m = this.selectedMap();
     const note = $('f-map-note');
     const naval = Boolean(m && m.naval);
-    note.textContent = naval
-      ? 'This is a naval map (seas and ships). Human play supports land maps only for now: pick another map.'
-      : m ? `${m.regions} regions${m.shapes ? ', drawn with territory shapes' : ''}.` : '';
-    note.classList.toggle('field-msg', naval);
-    note.classList.toggle('err', naval);
-    $('f-start').disabled = naval || !m;
+    note.textContent = m
+      ? `${m.regions} regions${m.shapes ? ', drawn with territory shapes' : ''}.${naval ? ' Naval map: sea zones, ships (fleets and transports) and landings.' : ''}`
+      : '';
+    $('f-start').disabled = !m;
     const max = m ? Math.min(8, m.territories) : 8;
     $('f-players').max = String(max);
     if (this.seatData.length > max) this.setPlayers(max);

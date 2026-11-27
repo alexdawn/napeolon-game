@@ -63,7 +63,7 @@ result
 
 `map_file` is relative to the repository root. A viewer should also let the user load the map by hand.
 
-Games played by people through `crates/play` (logged under `runs/human/`) use the same format. A human seat has `"agent": "human"`, `"config": {"name": "<name>"}` and `"name": "<name>#<seat>"`, and its actions have no `decision`.
+Games played by people through `crates/play` (logged under `runs/human/`) use the same format. A human seat has `"agent": "human"`, `"config": {"name": "<name>"}` and `"name": "<name>#<seat>"`, and its actions have no `decision`. That holds on naval maps too: a human's `build`, `load`, `move_ship` and `unload` actions and their events are exactly as an AI's (version 2, `"ruleset": "naval"`).
 
 ### `setup`
 

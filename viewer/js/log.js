@@ -33,10 +33,11 @@ function makeWarner(onWarn) {
  * Never throws for bad lines; problems are reported in `warnings`.
  * @returns {{header, setup, actions, turnEnds, result, warnings: string[], lineCount: number}}
  */
-export function parseLog(text, { onWarn = (m) => console.warn('[log] ' + m) } = {}) {
+export function parseLog(text, { onWarn = (m) => console.warn('[log] ' + m), shipIndex = new Map() } = {}) {
   const w = makeWarner(onWarn);
   const out = { header: null, setup: null, actions: [], turnEnds: [], result: null, warnings: w.list, lineCount: 0 };
-  const shipIndex = new Map(); // naval: ships followed while parsing (annotateNaval)
+  // Naval: ships followed while parsing (annotateNaval); appendLines passes the log's own index
+  // so ships built in an earlier chunk are known.
   let start = 0;
   let lineNo = 0;
   const len = text.length;
@@ -100,8 +101,10 @@ export function parseLog(text, { onWarn = (m) => console.warn('[log] ' + m) } = 
  * result as parsing the whole log at once. Built on parseLog. Returns the number of actions added.
  */
 export function appendLines(log, objs, { onWarn = (m) => console.warn('[log] ' + m) } = {}) {
+  if (!log._shipIndex) Object.defineProperty(log, '_shipIndex', { value: new Map(), enumerable: false });
   const chunk = parseLog(objs.map((o) => JSON.stringify(o)).join('\n'), {
     onWarn: (m) => { if (!/^no (setup|header) line found/.test(m)) onWarn(m); },
+    shipIndex: log._shipIndex,
   });
   const offset = log.actions.length;
   if (chunk.header && !log.header) log.header = chunk.header;

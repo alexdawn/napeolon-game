@@ -16,6 +16,16 @@ export function randomAction(prompt, rand) {
   if (prompt.trade && prompt.trade.sets.length && (mode === 'trade' || rand(3) === 0)) {
     return { action: ctl.tradeAction(pick(prompt.trade.sets).cards), ctl };
   }
+  // Naval: build in reinforce, command ships in attack (through sea and coast clicks).
+  if (mode === 'place' && prompt.build && rand(3) === 0) {
+    const r = ctl.clickSea(pick(prompt.build.zones).zone);
+    const pn = ctl.panel();
+    if (r.kind === 'select' && pn && pn.kind === 'build') return { action: ctl.buildAction(pick(pn.options).kind), ctl };
+  }
+  if (mode === 'attack' && ctl.activeShips().length && rand(2) === 0) {
+    const a = shipAction(ctl, rand, pick);
+    if (a) return { action: a, ctl };
+  }
   for (let tries = 0; tries < 20; tries++) {
     const h = ctl.highlight();
     if (mode === 'occupy') return { action: ctl.occupyAction(prompt.occupy.min + rand(prompt.occupy.max - prompt.occupy.min + 1)), ctl };
@@ -34,4 +44,24 @@ export function randomAction(prompt, rand) {
     if (pn.kind === 'fortify') return { action: ctl.fortifyAction(1 + rand(pn.max)), ctl };
   }
   return { action: ctl.endAction(), ctl };
+}
+
+/** Select a ship by clicking its sea (cycling to it), then click one of its targets. */
+export function shipAction(ctl, rand, pick) {
+  const sh = pick(ctl.activeShips());
+  for (let i = 0; i < 10 && ctl.ship !== sh.ship; i++) ctl.clickSea(sh.zone);
+  if (ctl.ship !== sh.ship) return null;
+  const h = ctl.highlight();
+  const seas = h.seas.targets, coasts = h.targets;
+  if (seas.length && (!coasts.length || rand(2) === 0)) {
+    const r = ctl.clickSea(pick(seas));
+    if (r.kind === 'action') return r.action;
+    return ctl.moveShipAction(); // a battle: confirmed
+  }
+  if (!coasts.length) return null;
+  ctl.click(pick(coasts));
+  const pn = ctl.panel();
+  if (pn.kind === 'load') return pn.unload && rand(2) === 0 ? ctl.unloadAction() : ctl.loadAction(1 + rand(pn.max));
+  if (pn.kind === 'unload') return ctl.unloadAction();
+  return null;
 }

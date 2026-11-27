@@ -27,6 +27,15 @@ fn tmp_dir(name: &str) -> PathBuf {
 /// A random choice from the prompt, biased so games finish: mostly attack, place in chunks.
 fn choose(p: &Prompt, rng: &mut Rng) -> Action {
     let all = p.all_actions();
+    // Naval maps: ship actions often, so games build, sail, load and land.
+    let naval: Vec<Action> = all
+        .iter()
+        .copied()
+        .filter(|a| matches!(a, Action::Build { .. } | Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. }))
+        .collect();
+    if !naval.is_empty() && rng.below(10) < 5 {
+        return naval[rng.below(naval.len() as u32) as usize];
+    }
     let attacks: Vec<Action> = all.iter().copied().filter(|a| matches!(a, Action::Blitz { .. } | Action::Attack { .. })).collect();
     if p.phase == "attack" && !attacks.is_empty() && rng.below(10) < 8 {
         return attacks[rng.below(attacks.len() as u32) as usize];
@@ -112,7 +121,19 @@ fn drive(s: &Session, map: Arc<Map>, rules: Arc<RulesConfig>, seed: u64) -> Outc
     // full log.
     let full = s.full_lines();
     assert_eq!(ui_lines.len(), full.len());
-    for l in &ui_lines {
+    for (l, f) in ui_lines.iter().zip(&full) {
+        // Nothing else differs: in particular every naval event reaches the UI unchanged.
+        let strip = |v: &Value| {
+            let mut v = v.clone();
+            v.as_object_mut().unwrap().remove("decision");
+            for e in v.get_mut("events").and_then(|e| e.as_array_mut()).into_iter().flatten() {
+                if e["kind"] == "card_drawn" {
+                    e["card"] = Value::Null;
+                }
+            }
+            v
+        };
+        assert_eq!(strip(l), strip(f));
         if let Some(d) = l.get("decision") {
             let keys: Vec<&String> = d.as_object().unwrap().keys().collect();
             assert_eq!(keys, ["agent", "summary"], "{d}");
@@ -146,12 +167,16 @@ fn check_log(path: &std::path::Path, humans: &[usize]) -> Vec<Value> {
 }
 
 fn run_game(name: &str, seats: Vec<SeatSpec>, rules: Value, seed: u64) -> (Outcome, Vec<Value>) {
+    run_game_on("maps/gen-1-42.json", name, seats, rules, seed)
+}
+
+fn run_game_on(map_file: &str, name: &str, seats: Vec<SeatSpec>, rules: Value, seed: u64) -> (Outcome, Vec<Value>) {
     let root = root();
     let dir = tmp_dir(name);
     let log = dir.join("game.jsonl");
-    let req = NewGame { map: "maps/gen-1-42.json".into(), seats: seats.clone(), seed: Some(seed), rules: Some(rules.clone()) };
+    let req = NewGame { map: map_file.into(), seats: seats.clone(), seed: Some(seed), rules: Some(rules.clone()) };
     let s = Session::start(name.into(), &root, &req, Some(log.clone())).unwrap();
-    let map = Arc::new(Map::load(&root.join("maps/gen-1-42.json")).unwrap());
+    let map = Arc::new(Map::load(&root.join(map_file)).unwrap());
     let rules: RulesConfig = serde_json::from_value(rules).unwrap();
     let out = drive(&s, map, Arc::new(rules), seed);
     assert!(s.is_finished());
@@ -195,14 +220,59 @@ fn hot_seat_humans_only() {
     assert!(o.prompts > 20);
 }
 
+/// Count the naval actions a seat took, and the naval events of the game.
+fn naval_counts(lines: &[Value], seats: &[u64]) -> (std::collections::HashMap<String, usize>, std::collections::HashMap<String, usize>) {
+    let (mut acts, mut evs) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+    for l in lines.iter().filter(|l| l["type"] == "action") {
+        if seats.contains(&l["player"].as_u64().unwrap()) {
+            *acts.entry(l["action"]["kind"].as_str().unwrap().to_string()).or_insert(0) += 1;
+        }
+        for e in l["events"].as_array().unwrap() {
+            *evs.entry(e["kind"].as_str().unwrap().to_string()).or_insert(0) += 1;
+        }
+    }
+    (acts, evs)
+}
+
+#[test]
+fn naval_one_human_vs_ais() {
+    let (o, lines) =
+        run_game_on("maps/twin-seas-naval.json", "naval-solo", vec![human("Ann"), ai("greedy"), ai("random")], json!({"max_rounds": 30}), 4);
+    assert!(o.prompts > 50 && o.rejected > 0, "prompts {} rejected {}", o.prompts, o.rejected);
+    assert_eq!(lines[0]["ruleset"], "naval");
+    let (acts, evs) = naval_counts(&lines, &[0]);
+    for k in ["build", "load", "move_ship", "unload"] {
+        assert!(acts.get(k).copied().unwrap_or(0) > 0, "human never did {k}: {acts:?}");
+    }
+    assert!(evs.contains_key("ship_built") && (evs.contains_key("landed") || evs.contains_key("unloaded")), "{evs:?}");
+}
+
+#[test]
+fn naval_hot_seat_archipelago() {
+    let rules = json!({"max_rounds": 25, "setup": "deal_regions"});
+    let (o, lines) =
+        run_game_on("maps/archipelago-8x5-1.json", "naval-hotseat", vec![human("Ann"), human("Bob"), ai("greedy"), ai("wolf")], rules, 7);
+    assert!(o.prompts > 50);
+    let (acts, evs) = naval_counts(&lines, &[0, 1]);
+    for k in ["build", "load", "move_ship", "unload"] {
+        assert!(acts.get(k).copied().unwrap_or(0) > 0, "humans never did {k}: {acts:?}");
+    }
+    assert!(evs.contains_key("landed"), "{evs:?}");
+}
+
 #[test]
 fn setup_errors() {
     let root = root();
     let start = |map: &str, seats: Vec<SeatSpec>, rules: Option<Value>| {
         Session::start("x".into(), &root, &NewGame { map: map.into(), seats, seed: Some(1), rules }, None).map(|_| ())
     };
-    let e = start("maps/twin-seas-naval.json", vec![human("a"), ai("greedy")], None).unwrap_err();
-    assert!(e.message.contains("naval"), "{e}");
+    // Naval maps are playable; the marshal, forage and battle rulesets are not offered.
+    start("maps/twin-seas-naval.json", vec![human("a"), ai("greedy")], None).unwrap();
+    start("maps/twin-seas-naval.json", vec![human("a"), ai("greedy")], Some(json!({"naval": {"fleet_cost": 4}}))).unwrap();
+    for key in ["marshals", "forage", "battles"] {
+        let e = start("maps/gen-1-42.json", vec![human("a"), ai("greedy")], Some(json!({key: {}}))).unwrap_err();
+        assert_eq!(e.field.as_deref(), Some("rules"), "{key}: {e}");
+    }
     let e = start("maps/gen-1-42.json", vec![human("a"), ai("greedy:bogus=1")], None).unwrap_err();
     assert_eq!(e.field.as_deref(), Some("seat 2"));
     let e = start("maps/gen-1-42.json", vec![human("a"), ai("nope")], None).unwrap_err();

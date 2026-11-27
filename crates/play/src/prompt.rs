@@ -3,8 +3,9 @@
 
 use engine::cards::{self, Card, CardBonus};
 use engine::rules::FortifyMode;
-use engine::{Action, GameState, Phase, PlayerId, TerritoryId};
+use engine::{Action, BattleOdds, GameState, Phase, PlayerId, SeaId, ShipId, ShipKind, TerritoryId};
 use serde::Serialize;
+use std::sync::OnceLock;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Prompt {
@@ -26,8 +27,302 @@ pub struct Prompt {
     pub occupy: Option<OccupyInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fortify: Vec<FortifyFrom>,
+    /// Naval maps, reinforce phases: seas where ships can be bought now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<BuildInfo>,
+    /// Naval maps: every ship of the prompted seat, with its options (attack phase only; empty
+    /// option lists in other phases).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ships: Vec<ShipInfo>,
     /// `"end_attack"`, `"end_turn"` or null: the action that ends the current phase.
     pub can_end: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct BuildInfo {
+    /// Reinforcement points per ship.
+    pub fleet_cost: u32,
+    pub transport_cost: u32,
+    pub zones: Vec<BuildZone>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct BuildZone {
+    pub zone: SeaId,
+    /// Kinds affordable from the pool (fleet before transport).
+    pub kinds: Vec<ShipKind>,
+    /// Enemy transports in the sea (always unescorted here): a fleet built there sinks them.
+    pub sinks: u32,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ShipInfo {
+    pub ship: ShipId,
+    pub kind: ShipKind,
+    pub zone: SeaId,
+    pub cargo: u32,
+    /// Transport capacity (0 for fleets).
+    pub capacity: u32,
+    pub moves_left: u8,
+    /// Loaded this turn: can't unload until next turn.
+    pub loaded_this_turn: bool,
+    /// Load any count from 1 to `max` from `from`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub load: Vec<LoadFrom>,
+    /// Adjacent seas the ship may sail into now.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<ShipMove>,
+    /// Coasts the cargo may be unloaded on (all of it): friendly ones are a move, enemy ones a
+    /// landing (with odds).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unload: Vec<UnloadTo>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct LoadFrom {
+    pub from: TerritoryId,
+    pub max: u32,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ShipMove {
+    pub to: SeaId,
+    /// A fleet entering enemy fleets fights at once (and stops there).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battle: Option<FleetBattle>,
+    /// Enemy transports there that a fleet sinks on arrival when no enemy fleet is left.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sinks: u32,
+}
+
+fn is_zero(x: &u32) -> bool {
+    *x == 0
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct FleetBattle {
+    /// Our fleets in the sea after moving in (all of them fight).
+    pub attackers: u32,
+    /// Enemy fleets there (fought owner by owner, in seat order).
+    pub defenders: u32,
+    /// P(we keep at least one fleet: every enemy ship there is sunk).
+    pub p_win: f64,
+    /// P(every fleet on both sides is sunk: transports survive).
+    pub p_draw: f64,
+    /// Expected fleets we have left.
+    pub expected_left: f64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct UnloadTo {
+    pub to: TerritoryId,
+    /// Present when `to` is an enemy territory: an amphibious assault (blitz, no retreat).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landing: Option<Landing>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Landing {
+    pub attackers: u32,
+    pub defenders: u32,
+    pub p_win: f64,
+    /// Expected survivors of the landed armies (whether or not the landing wins).
+    pub expected_left: f64,
+}
+
+fn battle_odds() -> &'static BattleOdds {
+    static ODDS: OnceLock<BattleOdds> = OnceLock::new();
+    ODDS.get_or_init(|| BattleOdds::new(200))
+}
+
+/// Round to 4 decimals (keeps prompts short and comparable).
+fn r4(x: f64) -> f64 {
+    (x * 1e4).round() / 1e4
+}
+
+/// One naval battle fought to the end, `a` attacking fleets against `d`, each die hitting with
+/// probability `p`: (`win[k]` = P(the attacker ends with k ≥ 1 fleets), P(both wiped out)).
+pub fn fleet_battle_outcome(a: u32, d: u32, p: f64) -> (Vec<f64>, f64) {
+    let (a, d) = (a as usize, d as usize);
+    let binom = |n: usize| -> Vec<f64> {
+        let mut row = vec![0.0; n + 1];
+        row[0] = 1.0;
+        for _ in 0..n {
+            for h in (0..row.len()).rev() {
+                row[h] = row[h] * (1.0 - p) + if h > 0 { row[h - 1] * p } else { 0.0 };
+            }
+        }
+        row
+    };
+    let bins: Vec<Vec<f64>> = (0..=a.max(d)).map(binom).collect();
+    // reach[i][j] = P(passing through state (i attackers, j defenders)), conditioned on rounds
+    // where someone hits. States only go down, so process in decreasing i + j.
+    let w = d + 1;
+    let mut reach = vec![0.0; (a + 1) * w];
+    reach[a * w + d] = 1.0;
+    let mut win = vec![0.0; a + 1];
+    let mut draw = 0.0;
+    for sum in (0..=a + d).rev() {
+        for i in 0..=a.min(sum) {
+            let j = sum - i;
+            if j > d {
+                continue;
+            }
+            let pr = reach[i * w + j];
+            if pr == 0.0 {
+                continue;
+            }
+            if i == 0 || j == 0 {
+                if j == 0 && i > 0 {
+                    win[i] += pr;
+                } else if i == 0 && j == 0 {
+                    draw += pr;
+                }
+                continue;
+            }
+            let stay = bins[i][0] * bins[j][0];
+            for (ha, &pa) in bins[i].iter().enumerate() {
+                for (hd, &pd) in bins[j].iter().enumerate() {
+                    if ha == 0 && hd == 0 {
+                        continue;
+                    }
+                    let (i2, j2) = (i - hd.min(i), j - ha.min(j));
+                    reach[i2 * w + j2] += pr * pa * pd / (1.0 - stay);
+                }
+            }
+        }
+    }
+    (win, draw)
+}
+
+/// Odds of the current player's fleet moving into `z` (where it is not yet): the engine fights
+/// each enemy with fleets there in seat order, with all our fleets in the sea.
+fn fleet_battle(s: &GameState, z: SeaId, p: PlayerId) -> Option<FleetBattle> {
+    let fleets = |q: PlayerId| s.ships.iter().filter(|sh| sh.zone == z && sh.owner == q && sh.kind == ShipKind::Fleet).count() as u32;
+    let enemies: Vec<u32> = (0..s.num_players).filter(|&q| q != p).map(fleets).filter(|&d| d > 0).collect();
+    if enemies.is_empty() {
+        return None;
+    }
+    let a0 = fleets(p) + 1;
+    let hit = (7.0 - s.rules.naval.fleet_hit as f64).clamp(0.0, 6.0) / 6.0;
+    // dist[k] = P(k of our fleets left) before the next enemy.
+    let mut dist = vec![0.0; a0 as usize + 1];
+    dist[a0 as usize] = 1.0;
+    let mut draw = 0.0;
+    for (n, &d) in enemies.iter().enumerate() {
+        let last = n + 1 == enemies.len();
+        let mut next = vec![0.0; a0 as usize + 1];
+        for (k, &pk) in dist.iter().enumerate() {
+            if pk == 0.0 {
+                continue;
+            }
+            if k == 0 {
+                next[0] += pk;
+                continue;
+            }
+            let (win, dr) = fleet_battle_outcome(k as u32, d, hit);
+            for (k2, &pw) in win.iter().enumerate() {
+                next[k2] += pk * pw;
+            }
+            let lost = 1.0 - win.iter().sum::<f64>();
+            next[0] += pk * lost;
+            if last {
+                draw += pk * dr;
+            }
+        }
+        dist = next;
+    }
+    let p_win: f64 = dist.iter().skip(1).sum();
+    let expected: f64 = dist.iter().enumerate().map(|(k, &x)| k as f64 * x).sum();
+    Some(FleetBattle {
+        attackers: a0,
+        defenders: enemies.iter().sum(),
+        p_win: r4(p_win),
+        p_draw: r4(draw),
+        expected_left: r4(expected),
+    })
+}
+
+fn enemy_transports(s: &GameState, z: SeaId, p: PlayerId) -> u32 {
+    s.ships.iter().filter(|sh| sh.zone == z && sh.owner != p && sh.kind == ShipKind::Transport).count() as u32
+}
+
+fn build_info(s: &GameState, p: PlayerId) -> Option<BuildInfo> {
+    let kinds: Vec<ShipKind> = [ShipKind::Fleet, ShipKind::Transport].into_iter().filter(|&k| s.pool >= s.ship_cost(k)).collect();
+    if kinds.is_empty() {
+        return None;
+    }
+    let zones: Vec<BuildZone> = (0..s.map.num_seas() as SeaId)
+        .filter(|&z| s.can_build_in(z, p))
+        .map(|z| BuildZone { zone: z, kinds: kinds.clone(), sinks: enemy_transports(s, z, p) })
+        .collect();
+    (!zones.is_empty()).then(|| BuildInfo {
+        fleet_cost: s.ship_cost(ShipKind::Fleet),
+        transport_cost: s.ship_cost(ShipKind::Transport),
+        zones,
+    })
+}
+
+/// The seat's ships; with `options`, what each can do now (mirrors `GameState::check`).
+fn ship_infos(s: &GameState, p: PlayerId, options: bool) -> Vec<ShipInfo> {
+    let cap = s.rules.naval.transport_capacity;
+    s.ships
+        .iter()
+        .filter(|sh| sh.owner == p)
+        .map(|sh| {
+            let transport = sh.kind == ShipKind::Transport;
+            let mut info = ShipInfo {
+                ship: sh.id,
+                kind: sh.kind,
+                zone: sh.zone,
+                cargo: sh.cargo,
+                capacity: if transport { cap } else { 0 },
+                moves_left: sh.moves_left,
+                loaded_this_turn: sh.cargo > 0 && sh.loaded_turn == s.turn,
+                load: Vec::new(),
+                moves: Vec::new(),
+                unload: Vec::new(),
+            };
+            if !options {
+                return info;
+            }
+            if transport && !sh.moved && sh.cargo < cap {
+                for &t in s.map.sea_coasts(sh.zone) {
+                    let a = s.armies[t as usize];
+                    if s.owner[t as usize] == p && a >= 2 {
+                        info.load.push(LoadFrom { from: t, max: (cap - sh.cargo).min(a - 1) });
+                    }
+                }
+            }
+            if transport && sh.cargo > 0 && sh.loaded_turn != s.turn {
+                for &t in s.map.sea_coasts(sh.zone) {
+                    let landing = (s.owner[t as usize] != p).then(|| {
+                        let d = s.armies[t as usize];
+                        let o = battle_odds();
+                        Landing {
+                            attackers: sh.cargo,
+                            defenders: d,
+                            p_win: r4(o.p_win(sh.cargo, d)),
+                            expected_left: r4(o.expected_survivors(sh.cargo, d).0),
+                        }
+                    });
+                    info.unload.push(UnloadTo { to: t, landing });
+                }
+            }
+            if sh.moves_left > 0 {
+                for &z in s.map.sea_neighbours(sh.zone) {
+                    if transport {
+                        if !s.enemy_fleets_in(z, p) {
+                            info.moves.push(ShipMove { to: z, battle: None, sinks: 0 });
+                        }
+                    } else {
+                        info.moves.push(ShipMove { to: z, battle: fleet_battle(s, z, p), sinks: enemy_transports(s, z, p) });
+                    }
+                }
+            }
+            info
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -130,8 +425,13 @@ impl Prompt {
             attack: Vec::new(),
             occupy: None,
             fortify: Vec::new(),
+            build: None,
+            ships: Vec::new(),
             can_end: None,
         };
+        if s.phase != Phase::SetupPlace && s.phase != Phase::GameOver {
+            out.ships = ship_infos(s, p, s.phase == Phase::Attack);
+        }
         let owned: Vec<TerritoryId> = s.owned_by(p).collect();
         match s.phase {
             // Battle: the marshal rulesets aren't offered in human play yet (parse_rules rejects them).
@@ -158,6 +458,7 @@ impl Prompt {
                 }
                 if !forced && s.pool > 0 {
                     out.place = Some(PlaceInfo { territories: owned, max: s.pool });
+                    out.build = build_info(s, p);
                 }
             }
             Phase::Attack => {
@@ -218,6 +519,18 @@ impl Prompt {
                 v.push(Action::Blitz { from: a.from, to });
             }
         }
+        if let Some(b) = &self.build {
+            for z in &b.zones {
+                v.extend(z.kinds.iter().map(|&k| Action::Build { zone: z.zone, ship_kind: k }));
+            }
+        }
+        for sh in &self.ships {
+            for l in &sh.load {
+                v.extend((1..=l.max).map(|count| Action::Load { ship: sh.ship, from: l.from, count }));
+            }
+            v.extend(sh.moves.iter().map(|m| Action::MoveShip { ship: sh.ship, to: m.to }));
+            v.extend(sh.unload.iter().map(|u| Action::Unload { ship: sh.ship, to: u.to }));
+        }
         if let Some(o) = &self.occupy {
             v.extend((o.min..=o.max).map(|count| Action::Occupy { count }));
         }
@@ -243,9 +556,120 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::Arc;
 
+    fn load(name: &str) -> Arc<Map> {
+        let path = format!("{}/../../maps/{name}", env!("CARGO_MANIFEST_DIR"));
+        Arc::new(Map::load(std::path::Path::new(&path)).unwrap())
+    }
     fn map() -> Arc<Map> {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/gen-1-42.json");
-        Arc::new(Map::load(std::path::Path::new(path)).unwrap())
+        load("gen-1-42.json")
+    }
+
+    /// Our chained-battle DP agrees with the engine's `NavalOdds` for one enemy.
+    #[test]
+    fn fleet_odds_match_engine() {
+        let o = engine::NavalOdds::new(12, 0.5);
+        for a in 1..8 {
+            for d in 1..8 {
+                let (win, draw) = fleet_battle_outcome(a, d, 0.5);
+                let pw: f64 = win.iter().sum();
+                assert!((pw - o.p_win(a, d)).abs() < 1e-9, "{a}v{d}: {pw} vs {}", o.p_win(a, d));
+                assert!((draw - o.p_draw(a, d)).abs() < 1e-9);
+                assert_eq!(win[0], 0.0);
+            }
+        }
+    }
+
+    /// Naval maps: random games that favour ship actions; the prompt equals the rules there too.
+    #[test]
+    fn naval_prompt_matches_rules() {
+        let mut seen = HashSet::new();
+        let mut checked = 0;
+        for (name, rules) in [
+            ("twin-seas-naval.json", RulesConfig::default()),
+            ("archipelago-8x5-1.json", RulesConfig { setup: SetupMode::DealRegions, ..Default::default() }),
+        ] {
+            let map = load(name);
+            let rules = Arc::new(rules);
+            for seed in 0..6u64 {
+                let mut s = GameState::new(map.clone(), rules.clone(), 2 + (seed % 3) as u8, seed * 13 + 1);
+                let mut dice = RngDice::for_game(seed);
+                let mut rng = engine::Rng::new(seed + 100);
+                let mut steps = 0;
+                while !s.is_over() && steps < 4000 {
+                    let p = Prompt::new(&s, s.current);
+                    let all = p.all_actions();
+                    assert!(!all.is_empty(), "no actions in {:?}", s.phase);
+                    let set: HashSet<Action> = all.iter().copied().collect();
+                    for a in &all {
+                        s.check(a).unwrap_or_else(|e| panic!("prompt offered illegal {a:?}: {e}"));
+                    }
+                    for a in s.legal_actions() {
+                        assert!(set.contains(&a), "legal {a:?} missing from prompt in {:?}", s.phase);
+                    }
+                    // Fleet battle odds against the engine itself (Monte Carlo).
+                    if checked < 6 {
+                        if let Some((sh, m)) = p.ships.iter().find_map(|sh| sh.moves.iter().find(|m| m.battle.is_some()).map(|m| (sh, m))) {
+                            let b = m.battle.as_ref().unwrap();
+                            let (n, mut wins, mut draws) = (3000, 0, 0);
+                            for k in 0..n {
+                                let mut c = s.clone();
+                                c.apply(Action::MoveShip { ship: sh.ship, to: m.to }, &mut RngDice::for_game(k * 7 + 1), &mut ()).unwrap();
+                                let me = c.ships.iter().any(|x| x.zone == m.to && x.owner == s.current && x.kind == ShipKind::Fleet);
+                                let them = c.enemy_fleets_in(m.to, s.current);
+                                wins += me as u32;
+                                draws += (!me && !them) as u32;
+                            }
+                            let (pw, pd) = (wins as f64 / n as f64, draws as f64 / n as f64);
+                            assert!((pw - b.p_win).abs() < 0.035, "{b:?}: simulated win {pw}");
+                            assert!((pd - b.p_draw).abs() < 0.035, "{b:?}: simulated draw {pd}");
+                            checked += 1;
+                        }
+                    }
+                    for sh in &p.ships {
+                        let real = s.ship(sh.ship).unwrap();
+                        assert_eq!((real.zone, real.cargo, real.moves_left), (sh.zone, sh.cargo, sh.moves_left));
+                        for m in &sh.moves {
+                            if m.battle.is_some() {
+                                seen.insert("battle");
+                            }
+                        }
+                        if sh.unload.iter().any(|u| u.landing.is_some()) {
+                            seen.insert("landing");
+                        }
+                    }
+                    if p.build.is_some() {
+                        seen.insert("build");
+                    }
+                    let naval: Vec<Action> = all
+                        .iter()
+                        .copied()
+                        .filter(|a| matches!(a, Action::Build { .. } | Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. }))
+                        .collect();
+                    let attacks: Vec<Action> = all.iter().copied().filter(|a| matches!(a, Action::Blitz { .. })).collect();
+                    let pick = if !naval.is_empty() && rng.below(10) < 6 {
+                        naval[rng.below(naval.len() as u32) as usize]
+                    } else if !attacks.is_empty() && rng.below(10) < 7 {
+                        attacks[rng.below(attacks.len() as u32) as usize]
+                    } else {
+                        all[rng.below(all.len() as u32) as usize]
+                    };
+                    let mut ev = Vec::new();
+                    s.apply(pick, &mut dice, &mut ev).unwrap();
+                    for e in &ev {
+                        match e {
+                            engine::Event::Landed { .. } => seen.insert("landed"),
+                            engine::Event::NavalBattle { .. } => seen.insert("naval_battle"),
+                            _ => false,
+                        };
+                    }
+                    steps += 1;
+                }
+            }
+        }
+        assert!(checked > 0, "no fleet battle odds checked");
+        for k in ["build", "battle", "landing", "landed", "naval_battle"] {
+            assert!(seen.contains(k), "never saw {k}: {seen:?}");
+        }
     }
 
     /// Over many random games: every action the prompt offers passes `check`, and every

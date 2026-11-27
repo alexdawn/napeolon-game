@@ -17,6 +17,7 @@ import { Controller, promptMode, needsCover, turnKey, holdTime } from './control
 import { odds, rollTable } from './odds.js';
 import { httpApi } from './api.js';
 import { NewGameForm } from './newgame.js';
+import { SHIP_ICON, hasSeas } from '../naval.js';
 
 const api = httpApi;
 const $ = (id) => document.getElementById(id);
@@ -58,6 +59,7 @@ const ctl = new Controller();
 
 const mapView = new MapView($('map'), {
   onTerritoryClick: (t, e) => onMapClick(t, e),
+  onSeaClick: (z, e) => onSeaClick(z, e),
   onMarkHover: (m) => actionLog.setLinked(m ? m.idxs : null),
   onMarkClick: (m) => goHistory(m.idxs[m.idxs.length - 1] + 1),
   describeMark: (m) => m.idxs.map((i, k) => `${m.steps[k]}. ${describeAction(g.log.actions[i], g.namer)}`).join('\n'),
@@ -103,6 +105,7 @@ function seatName(seat) {
   return g.namer ? g.namer.player(seat) : s ? s.name : `Seat ${seat + 1}`;
 }
 const terr = (t) => (g.namer ? g.namer.terr(t) : `#${t}`);
+const sea = (z) => (g.namer ? g.namer.sea(z) : `Sea ${z}`);
 
 // ---------------------------------------------------------------- game start / ingest
 
@@ -190,7 +193,7 @@ async function initBoard() {
   g.shownTurnEnds = -1;
   chart.setData([], g.nSeats, g.namer);
   fillChartLegend(chartLegend, g.nSeats, g.namer);
-  actionLog.setData(g.shown, g.namer, g.nSeats);
+  actionLog.setData(g.shown, g.namer, g.nSeats, { naval: hasSeas(g.map) });
   const humans = [...g.humanSeats].map(seatName);
   $('game-meta').textContent = [g.map.name || g.map.id, `seed ${header.seed}`,
     humans.length ? `${humans.length} human${humans.length > 1 ? 's' : ''}` : 'AIs only', g.logFile].filter(Boolean).join(' · ');
@@ -317,6 +320,15 @@ function onMapClick(t, e) {
   if (r.kind === 'target' && ctl.panel()?.kind === 'attack') openPopover(e);
 }
 
+function onSeaClick(z, e) {
+  if (!inputReady()) return;
+  const r = ctl.clickSea(z);
+  if (r.kind === 'action') { submit(r.action); return; }
+  if (r.kind === 'ignored') return;
+  g.lastError = '';
+  render();
+}
+
 async function submit(action) {
   if (!action || !inputReady()) return;
   const err = ctl.validate(action);
@@ -380,8 +392,13 @@ function confirmPanel() {
   if (!inputReady()) return false;
   const pn = ctl.panel();
   if (!pn) return false;
+  if (pn.kind === 'move') { submit(ctl.moveShipAction()); return true; }
+  if (pn.kind === 'unload') { submit(ctl.unloadAction()); return true; }
+  if (pn.kind === 'build') { if (pn.options.length === 1) submit(ctl.buildAction(pn.options[0].kind)); return pn.options.length === 1; }
+  if (pn.kind === 'ship') return false;
   const v = currentValue(pn);
   if (pn.kind === 'place') submit(ctl.placeAction(v));
+  else if (pn.kind === 'load') submit(ctl.loadAction(v));
   else if (pn.kind === 'fortify') submit(ctl.fortifyAction(v));
   else if (pn.kind === 'occupy') submit(ctl.occupyAction(v));
   else return false;
@@ -390,7 +407,7 @@ function confirmPanel() {
 
 // ---------------------------------------------------------------- count controls
 
-function panelKey(pn) { return pn ? `${g.promptId}:${pn.kind}:${pn.territory ?? ''}:${pn.from ?? ''}:${pn.to ?? ''}` : ''; }
+function panelKey(pn) { return pn ? `${g.promptId}:${pn.kind}:${pn.territory ?? ''}:${pn.from ?? ''}:${pn.to ?? ''}:${pn.ship ?? ''}:${pn.zone ?? ''}` : ''; }
 function currentValue(pn) {
   const key = panelKey(pn);
   if (g.panelKey !== key) { g.panelKey = key; g.panelValue = pn.value; }
@@ -449,6 +466,7 @@ function render() {
   renderStatus(line, current);
   renderPlayback(pos);
   mapView.setInteractive(ready ? ctl.highlight() : null);
+  mapView.setSeaNotes(ready ? shipNotes(g.prompt) : null);
   renderActionBar();
   renderHand();
   renderModal();
@@ -550,8 +568,11 @@ function renderActionBar() {
       if (pn) bar.append(msg('Place'), countCtl(pn), msg('on ', h('b', {}, terr(pn.territory))), btn('Place', () => confirmPanel(), { primary: true, key: '⏎' }), btn('Cancel', () => { ctl.cancel(); render(); }));
       break;
     case 'place':
-      if (!pn) bar.append(msg('Reinforce: ', h('b', {}, `${p.pool}`), ` armies to place. Click one of your territories (shift-click places 1).`));
-      else bar.append(msg('Place'), countCtl(pn), msg(`of ${p.pool} on `, h('b', {}, terr(pn.territory))), btn('Place', () => confirmPanel(), { primary: true, key: '⏎' }), btn('Cancel', () => { ctl.cancel(); render(); }, { key: 'Esc' }));
+      if (pn && pn.kind === 'build') { renderBuild(bar, pn, btn, msg); break; }
+      if (!pn) {
+        bar.append(msg('Reinforce: ', h('b', {}, `${p.pool}`), ` armies to place. Click one of your territories (shift-click places 1).`));
+        if (p.build) bar.append(msg(`Or click a highlighted sea to build a ship (fleet ${SHIP_ICON.fleet} ${p.build.fleet_cost}, transport ${SHIP_ICON.transport} ${p.build.transport_cost}).`));
+      } else bar.append(msg('Place'), countCtl(pn), msg(`of ${p.pool} on `, h('b', {}, terr(pn.territory))), btn('Place', () => confirmPanel(), { primary: true, key: '⏎' }), btn('Cancel', () => { ctl.cancel(); render(); }, { key: 'Esc' }));
       if (p.trade && p.trade.sets.length && !pn) bar.append(msg('· you can trade a card set below.'));
       break;
     case 'trade':
@@ -559,11 +580,12 @@ function renderActionBar() {
       break;
     case 'attack': {
       const src = ctl.source(ctl.sel);
-      if (!p.attack || !p.attack.length) bar.append(msg('No attacks possible.'));
-      else if (!src) bar.append(msg('Attack: click one of your territories with 2+ armies, then an enemy neighbour.'));
+      if (ctl.ship !== null && pn) renderShip(bar, pn, btn, msg);
+      else if (!p.attack || !p.attack.length) bar.append(msg(ctl.activeShips().length ? 'No land attacks possible. Click a highlighted sea to command your ships.' : 'No attacks possible.'));
+      else if (!src) bar.append(msg(`Attack: click one of your territories with 2+ armies, then an enemy neighbour.${ctl.activeShips().length ? ' Ships: click a highlighted sea.' : ''}`));
       else if (!pn) bar.append(msg('Attack from ', h('b', {}, terr(src.from)), ': click a highlighted enemy territory.'));
       else bar.append(msg('Attack ', h('b', {}, terr(pn.to)), ' from ', h('b', {}, terr(pn.from)), '.'), btn('Options…', (e) => openPopover(e)));
-      bar.append(h('span', { class: 'spacer' }), btn('End attack', () => submit(ctl.endAction()), { primary: !src, key: 'E', title: 'Move on to fortifying' }));
+      bar.append(h('span', { class: 'spacer' }), btn('End attack', () => submit(ctl.endAction()), { primary: !src && ctl.ship === null, key: 'E', title: 'Move on to fortifying' }));
       break;
     }
     case 'occupy':
@@ -581,6 +603,87 @@ function renderActionBar() {
       bar.append(msg(p.phase));
   }
   if (g.lastError) bar.append(h('span', { class: 'err' }, `Not allowed: ${g.lastError}`));
+}
+
+// ---------------------------------------------------------------- naval
+
+const pct0 = (x) => `${Math.round(x * 100)}%`;
+const armies = (n) => `${n} ${n === 1 ? 'army' : 'armies'}`;
+
+/** One ship for the action bar, e.g. "⛵ transport #5 · 1/2 aboard · 2 moves left". */
+function shipLabel(sh) {
+  const parts = [`${SHIP_ICON[sh.kind]} ${sh.kind} #${sh.ship}`];
+  if (sh.kind === 'transport') parts.push(`${sh.cargo}/${sh.capacity} aboard${sh.loaded_this_turn ? ' (loaded this turn)' : ''}`);
+  parts.push(`${sh.moves_left} ${sh.moves_left === 1 ? 'move' : 'moves'} left`);
+  return parts.join(' · ');
+}
+
+/** Under each sea with the seat's ships: cargo and moves left per ship, e.g. "⚓2 ⛵1/2·2". */
+function shipNotes(p) {
+  const notes = new Map();
+  if (!p || !p.ships || !p.ships.length) return notes;
+  for (const sh of p.ships) {
+    const t = sh.kind === 'fleet' ? `${SHIP_ICON.fleet}${sh.moves_left}` : `${SHIP_ICON.transport}${sh.cargo}/${sh.capacity}·${sh.moves_left}`;
+    notes.set(sh.zone, notes.has(sh.zone) ? `${notes.get(sh.zone)} ${t}` : t);
+  }
+  return notes;
+}
+
+function renderBuild(bar, pn, btn, msg) {
+  bar.append(msg('Build in ', h('b', {}, sea(pn.zone)), `: (pool ${pn.pool})`));
+  for (const o of pn.options) {
+    bar.append(btn(`Build ${o.kind} ${SHIP_ICON[o.kind]} (${o.cost})`, () => submit(ctl.buildAction(o.kind)), { primary: true,
+      title: o.kind === 'fleet' ? 'Fights: 1 die per fleet, hits on 4+' : 'Carries armies; sunk if left alone with enemy fleets' }));
+  }
+  if (pn.sinks) bar.append(msg(`A fleet here sinks ${pn.sinks} enemy transport${pn.sinks > 1 ? 's' : ''}.`));
+  bar.append(msg('Ships can sail from your next turn.'), btn('Cancel', () => { ctl.cancel(); render(); }, { key: 'Esc' }));
+}
+
+function renderShip(bar, pn, btn, msg) {
+  const cancel = btn('Cancel', () => { ctl.cancel(); render(); }, { key: 'Esc' });
+  switch (pn.kind) {
+    case 'ship': {
+      const sh = pn.info;
+      bar.append(msg(h('b', {}, shipLabel(sh)), ` in ${sea(sh.zone)}.`));
+      const what = [];
+      if (sh.moves?.length) what.push('a highlighted sea to sail there');
+      if (sh.load?.length) what.push('a highlighted coast of yours to load');
+      if (sh.unload?.length) what.push(`a highlighted coast to unload${sh.unload.some((u) => u.landing) ? ' or land' : ''}`);
+      bar.append(msg(`Click ${what.join(', ')}.`));
+      if (sh.kind === 'transport' && sh.loaded_this_turn && !sh.unload?.length) bar.append(msg('Armies loaded this turn can be unloaded from next turn.'));
+      for (const o of pn.others) bar.append(btn(`${SHIP_ICON[o.kind]} #${o.ship}${o.kind === 'transport' ? ` ${o.cargo}/${o.capacity}` : ''}`, () => { ctl.selectShip(o.ship); render(); }, { title: `Select ${shipLabel(o)}` }));
+      bar.append(cancel);
+      break;
+    }
+    case 'move': {
+      const b = pn.battle;
+      bar.append(msg(`Sail ${SHIP_ICON.fleet} fleet #${pn.ship} into `, h('b', {}, sea(pn.to)), ': sea battle, ',
+        h('b', {}, `${b.attackers}`), ' of your fleets against ', h('b', {}, `${b.defenders}`), '. Win ', h('b', {}, pct0(b.p_win)),
+        b.p_draw > 0.005 ? ` · both sunk ${pct0(b.p_draw)}` : '', ` · about ${b.expected_left.toFixed(1)} fleets left.`,
+        pn.sinks ? ` Winning sinks ${pn.sinks} transport${pn.sinks > 1 ? 's' : ''} there.` : '', ' The fleet stops there.'));
+      bar.append(btn('Sail and attack', () => submit(ctl.moveShipAction()), { primary: true, key: '⏎' }), cancel);
+      break;
+    }
+    case 'load':
+      bar.append(msg('Load'), countCtl(pn), msg('from ', h('b', {}, terr(pn.from)), ` onto transport #${pn.ship}`),
+        btn('Load', () => confirmPanel(), { primary: true, key: '⏎' }));
+      if (pn.unload) bar.append(btn(`Unload ${armies(pn.cargo)} here instead`, () => submit(ctl.unloadAction())));
+      bar.append(cancel);
+      break;
+    case 'unload': {
+      const l = pn.landing;
+      if (!l) {
+        bar.append(msg(`Unload ${armies(pn.cargo)} from transport #${pn.ship} onto `, h('b', {}, terr(pn.to)), '.'),
+          btn('Unload', () => submit(ctl.unloadAction()), { primary: true, key: '⏎' }), cancel);
+      } else {
+        bar.append(msg(`Land ${armies(l.attackers)} on `, h('b', {}, terr(pn.to)), ` (${armies(l.defenders)}): all fight, no retreat. Win `,
+          h('b', {}, pct0(l.p_win)), ` · about ${l.expected_left.toFixed(1)} of ${l.attackers} left.`),
+        btn('Land', () => submit(ctl.unloadAction()), { primary: true, key: '⏎' }), cancel);
+      }
+      break;
+    }
+    default: break;
+  }
 }
 
 // ---------------------------------------------------------------- cards

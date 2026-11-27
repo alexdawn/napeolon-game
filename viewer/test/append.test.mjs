@@ -52,3 +52,23 @@ test('Replay.append in uneven chunks matches a full rebuild at every position', 
   for (let p = 0; p <= full.length; p++) sameState(live.stateAt(p), full.stateAt(p), `pos ${p}`);
   sameState(live.finalState, full.finalState, 'final');
 });
+
+test('naval log: chunked appends keep ship annotations and ship state', () => {
+  const ntext = readFileSync(resolve(ROOT, 'viewer/samples/naval-archipelago-greedy-s4.jsonl'), 'utf8');
+  const nobjs = ntext.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
+  const full = parseLog(ntext, quiet);
+  const log = emptyLog();
+  appendLines(log, nobjs.slice(0, 2), quiet);
+  const live = new Replay(log, { interval: 9, ...quiet });
+  const fullReplay = new Replay(full, { interval: 9, ...quiet });
+  for (let i = 2; i < nobjs.length; i += 3) live.append(nobjs.slice(i, i + 3));
+  assert.equal(log.actions.length, full.actions.length);
+  // Annotations made while parsing (ship kinds, the sea of loads and landings) are the same.
+  const ann = (l) => JSON.stringify([l._shipKind, l.events.map((e) => [e._shipKind, e._zone])]);
+  full.actions.forEach((a, i) => assert.equal(ann(log.actions[i]), ann(a), `action ${i}`));
+  for (let p = 0; p <= full.actions.length; p += 17) {
+    const a = live.stateAt(p), b = fullReplay.stateAt(p);
+    sameState(a, b, `pos ${p}`);
+    assert.deepEqual([...a.ships.values()], [...b.ships.values()], `ships at ${p}`);
+  }
+});
