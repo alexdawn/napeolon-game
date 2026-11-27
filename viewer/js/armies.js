@@ -18,6 +18,8 @@ function num(x) {
 function fromSnapshot(m) {
   return {
     id: m.id, owner: m.owner, territory: m.territory ?? null, units: num(m.units),
+    // Unit types (step 4): cavalry and artillery among the units (absent: 0; the rest infantry).
+    cavalry: num(m.cavalry), artillery: num(m.artillery),
     movement: num(m.movement) || 1, supply: num(m.supply), wins: num(m.wins), pending: num(m.pending),
   };
 }
@@ -45,14 +47,19 @@ export function applyArmyEvent(state, ev) {
   const m = state.marshals.get(ev.marshal);
   switch (ev.kind) {
     case 'army_moved':
-      if (m) { m.territory = ev.to; m.units = num(ev.count); }
+      if (m) {
+        m.territory = ev.to; m.units = num(ev.count);
+        // Unit types: the army's composition after the move; untyped logs keep infantry only.
+        if (Array.isArray(ev.units)) { m.cavalry = num(ev.units[1]); m.artillery = num(ev.units[2]); }
+        else { m.cavalry = Math.min(m.cavalry || 0, m.units); m.artillery = Math.min(m.artillery || 0, m.units - m.cavalry); }
+      }
       break;
     case 'marshal_placed':
-      if (m) { m.territory = ev.territory; m.units = num(ev.units); }
-      else state.marshals.set(ev.marshal, { id: ev.marshal, owner: ev.player, territory: ev.territory, units: num(ev.units), movement: 1, supply: 0, wins: 0, pending: 0 });
+      if (m) { m.territory = ev.territory; m.units = num(ev.units); m.cavalry = 0; m.artillery = 0; }
+      else state.marshals.set(ev.marshal, { id: ev.marshal, owner: ev.player, territory: ev.territory, units: num(ev.units), cavalry: 0, artillery: 0, movement: 1, supply: 0, wins: 0, pending: 0 });
       break;
     case 'marshal_lost':
-      if (m) { m.territory = null; m.units = 0; m.pending = 0; }
+      if (m) { m.territory = null; m.units = 0; m.cavalry = 0; m.artillery = 0; m.pending = 0; }
       break;
     case 'marshal_level':
       if (m) { if (ev.skill === 'movement') m.movement = num(ev.level); else m.supply = num(ev.level); m.pending = Math.max(0, m.pending - 1); }
@@ -83,16 +90,40 @@ export function armiesByTerritory(state) {
   return out;
 }
 
-/** Badge text for the armies on one territory, e.g. "⚔12" or "⚔12+5". */
+/** Unit types: an army's composition, e.g. "8i 2c 2a" (types with none left out), or null for
+ * an army of infantry only (and in games without unit types). */
+export function armyComposition(m) {
+  const c = num(m.cavalry), a = num(m.artillery);
+  if (!c && !a) return null;
+  const i = Math.max(0, num(m.units) - c - a);
+  return [[i, 'i'], [c, 'c'], [a, 'a']].filter(([n]) => n > 0).map(([n, l]) => `${n}${l}`).join(' ');
+}
+
+/** Badge text for the armies on one territory, e.g. "⚔12" or "⚔12+5"; with unit types
+ * "⚔12: 8i 2c 2a" (several armies: "⚔12: 8i 2c 2a + 5"). */
 export function armyBadgeText(list) {
-  return ARMY_ICON + list.map((m) => m.units).join('+');
+  const parts = list.map((m) => {
+    const k = armyComposition(m);
+    return k ? `${m.units}: ${k}` : `${m.units}`;
+  });
+  return ARMY_ICON + parts.join(list.some((m) => armyComposition(m)) ? ' + ' : '+');
+}
+
+/** Army losses by type (unit types: `army_losses.by_unit`). */
+export function applyArmyLosses(m, ev) {
+  m.units = Math.max(0, m.units - num(ev.count));
+  if (Array.isArray(ev.by_unit)) {
+    m.cavalry = Math.max(0, num(m.cavalry) - num(ev.by_unit[1]));
+    m.artillery = Math.max(0, num(m.artillery) - num(ev.by_unit[2]));
+  }
 }
 
 /** Tooltip line for one army. */
 export function armyLine(m, train = null) {
   const t = train != null ? ` (train +${train})` : '';
   const lost = m.territory == null ? ' · away' : '';
-  return `Army ${m.id}: ${m.units} units · movement ${m.movement} · supply ${m.supply}${t} · ${m.wins} win${m.wins === 1 ? '' : 's'}${m.pending ? ` · ${m.pending} level${m.pending === 1 ? '' : 's'} to spend` : ''}${lost}`;
+  const k = armyComposition(m);
+  return `Army ${m.id}: ${m.units} units${k ? ` (${k})` : ''} · movement ${m.movement} · supply ${m.supply}${t} · ${m.wins} win${m.wins === 1 ? '' : 's'}${m.pending ? ` · ${m.pending} level${m.pending === 1 ? '' : 's'} to spend` : ''}${lost}`;
 }
 
 /** Forage train of an army under the header's marshal rules (defaults as the engine's). */

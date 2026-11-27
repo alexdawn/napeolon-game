@@ -1759,8 +1759,9 @@ impl GameState {
             + self.marshals.iter().filter(|m| m.territory == Some(t)).map(|m| self.army_room(m, kind)).sum::<u32>()
     }
 
-    /// Add `count` new units of type `kind` for the current player on `t`: garrison first (up
-    /// to its cap), then armies there (up to theirs, and their row for cavalry and artillery).
+    /// Add `count` new units of type `kind` for the current player on `t`: infantry fills the
+    /// garrison first (up to its cap), then the armies there (up to theirs); cavalry and
+    /// artillery fill the armies' rows first, then the garrison.
     /// With `spill`, what doesn't fit goes to the nearest own territories with room (breadth
     /// first over the map), and what fits nowhere is lost.
     fn muster<S: EventSink>(&mut self, t: TerritoryId, kind: usize, count: u32, source: PlaceSource, spill: bool, sink: &mut S) {
@@ -1797,7 +1798,11 @@ impl GameState {
             if put == 0 {
                 continue;
             }
-            let mut to_armies = put - put.min(self.garrison_room(u));
+            // Infantry fills the garrison first; cavalry and artillery fill the armies' rows
+            // first (they are raised for the armies), the garrison with what is left.
+            let army_room: u32 =
+                self.marshals.iter().filter(|m| m.territory == Some(u)).map(|m| self.army_room(m, kind)).sum();
+            let mut to_armies = if kind == INF { put - put.min(self.garrison_room(u)) } else { put.min(army_room) };
             for i in 0..self.marshals.len() {
                 if self.marshals[i].territory != Some(u) {
                     continue;
@@ -2028,7 +2033,7 @@ impl GameState {
 
     /// Units army `id` can commit to the current battle: its units, keeping the last unit of
     /// its territory at home after what other armies from there already committed.
-    fn spare_units(&self, id: MarshalId) -> u32 {
+    pub fn spare_units(&self, id: MarshalId) -> u32 {
         let m = &self.marshals[id as usize];
         let Some(t) = m.territory else { return 0 };
         let committed: u32 = self
@@ -2344,6 +2349,7 @@ impl GameState {
             } else {
                 (units::melee_hits(&a, true, dice), units::melee_hits(&d, false, dice))
             };
+            let ha = units::cap_mutual(ha, hd, units::total(&a), units::total(&d));
             let b = self.battle.as_ref().unwrap();
             let att_loss = units::allocate(&b.attacker_units, hd);
             units::add(&mut lead, &self.hit_attackers_typed(&att_loss, sink));

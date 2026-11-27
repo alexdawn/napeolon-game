@@ -89,6 +89,10 @@ pub fn play_match(
         if !state.marshals.is_empty() {
             setup["marshals"] = json!(state.marshals);
         }
+        if state.units_on() {
+            setup["cavalry"] = json!(state.cavalry);
+            setup["artillery"] = json!(state.artillery);
+        }
         write_line(w, &setup)?;
     }
 
@@ -130,6 +134,14 @@ pub fn play_match(
                     "income": st.income, "alive": st.alive});
                 if !state.marshals.is_empty() {
                     end["marshals"] = json!(state.marshals);
+                }
+                if state.units_on() {
+                    // Each player's units by type, [infantry, cavalry, artillery].
+                    let mut units = vec![[0u32; 3]; n as usize];
+                    for t in 0..state.map.num_territories() as u16 {
+                        engine::units::add(&mut units[state.owner[t as usize] as usize], &state.kinds_at(t));
+                    }
+                    end["units"] = json!(units);
                 }
                 write_line(w, &end)?;
             }

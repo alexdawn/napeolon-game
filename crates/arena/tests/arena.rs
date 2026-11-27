@@ -640,3 +640,38 @@ fn gzipped_logs_read_like_plain_ones() {
     assert_eq!(a.rows, b.rows);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Unit types: the main agents (and random/MCTS) play legal games; greedy raises cavalry or
+/// artillery; logs replay through `arena features`, which checks the typed totals against
+/// every turn_end's `units`.
+#[test]
+fn unit_games_replay_with_types() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/twin-seas.json");
+    let mut text_all = String::new();
+    for seed in 0..6u64 {
+        let rules = RulesConfig {
+            forage: engine::rules::ForageRules { enabled: seed % 2 == 0, ..Default::default() },
+            marshals: engine::rules::MarshalRules { enabled: true, ..Default::default() },
+            battles: engine::rules::BattleRules { enabled: true, ..Default::default() },
+            units: engine::rules::UnitRules { enabled: true, ..Default::default() },
+            ..Default::default()
+        };
+        let lineup: Vec<&str> = if seed < 4 {
+            let l = ["greedy", "wolf", "hahn", "aggressive"];
+            (0..4).map(|i| l[(i + seed as usize) % 4]).collect()
+        } else {
+            vec!["random", "greedy", "mcts:iterations=20,selection=puct,rollout_policy=greedy", "passive"]
+        };
+        let (mut a, labels) = agents(&lineup);
+        let ms = MatchSpec { map: twin_seas(), map_file: Some(path.into()), rules: Arc::new(rules), seed };
+        let mut buf = Vec::new();
+        play_match(&ms, &mut a, &labels, Some(&mut buf), false).unwrap();
+        replay_and_check(&buf, &twin_seas());
+        let text = String::from_utf8(buf).unwrap();
+        arena::features::rows_from_log(&text, "units", 2).unwrap();
+        text_all.push_str(&text);
+    }
+    for k in ["\"kind\":\"raise\"", "\"by_unit\":", "\"units\":[[", "\"artillery\":"] {
+        assert!(text_all.contains(k), "{k} never appears");
+    }
+}

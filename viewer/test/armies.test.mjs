@@ -66,3 +66,36 @@ test('badge and tooltip text', () => {
   assert.equal(trainOf(a, log.header), 6);
   assert.equal(armyLine(a, 6), 'Army 3: 12 units · movement 2 · supply 1 (train +6) · 2 wins · 1 level to spend');
 });
+
+// Unit types (step 4): army compositions follow army_moved/army_losses and match turn_end.
+test('unit-type sample: army compositions match snapshots and badges show them', async () => {
+  const { armyBadgeText: badge, armyComposition } = await import('../js/armies.js');
+  const { describeActionObject } = await import('../js/log.js');
+  const ulog = parseLog(readFileSync(resolve(ROOT, 'viewer/samples/units-twin-seas-s5.jsonl'), 'utf8'), quiet);
+  assert.deepEqual(ulog.warnings, []);
+  const r = new Replay(ulog, quiet);
+  assert.deepEqual(r.warnings, []);
+  const s = initialState(ulog);
+  let typed = 0;
+  for (const a of ulog.actions) {
+    applyAction(s, { ...a, _turnEnd: null });
+    // An army's composition after a typed army_moved is the event's.
+    const moves = (a.events || []).filter((e) => e.kind === 'army_moved' && Array.isArray(e.units));
+    const last = new Map(moves.map((e) => [e.marshal, e]));
+    for (const [id, e] of last) {
+      const m = s.marshals.get(id);
+      if (m.territory === e.to) assert.deepEqual([m.cavalry, m.artillery], [e.units[1], e.units[2]]);
+    }
+    const te = a._turnEnd;
+    if (!te) continue;
+    syncMarshals(s, te.marshals);
+    for (const list of armiesByTerritory(s).values()) if (list.some((m) => armyComposition(m))) typed++;
+  }
+  assert.ok(typed > 0, 'some armies have cavalry or artillery');
+  assert.match(badge([{ units: 12, cavalry: 2, artillery: 2 }]), /^⚔12: 8i 2c 2a$/);
+  assert.equal(badge([{ units: 12 }, { units: 5 }]), '⚔12+5');
+  assert.equal(badge([{ units: 12, artillery: 3 }, { units: 5 }]), '⚔12: 9i 3a + 5');
+  const namer = makeNamer(map, ulog.header);
+  assert.match(describeActionObject({ kind: 'raise', territory: 0, unit: 'artillery', count: 3 }, namer), /^raise 3 artillery on /);
+  assert.match(describeActionObject({ kind: 'fortify_units', from: 0, to: 1, units: [1, 2, 0] }, namer), /^fortify 1i 2c from /);
+});

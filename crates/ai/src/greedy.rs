@@ -101,6 +101,10 @@ pub struct GreedyConfig {
     /// our coasts.
     #[serde(skip_serializing_if = "is_true")]
     pub fleet_jobs: bool,
+    /// Unit types: raise cavalry and artillery for armies (`greedy_units`); `false` plays
+    /// infantry only (typed odds still used), for comparison.
+    #[serde(skip_serializing_if = "is_true")]
+    pub raise: bool,
 }
 
 const COMMIT_BONUS: f64 = 0.25;
@@ -170,6 +174,7 @@ impl Default for GreedyConfig {
             sea_threat_weight: 1.0,
             projection_weight: PROJECTION_WEIGHT,
             fleet_jobs: true,
+            raise: true,
         }
     }
 }
@@ -612,15 +617,25 @@ impl GreedyAgent {
                 if let Some(t) = best_trade(s, legal) {
                     return Choice::Fixed(t);
                 }
+                if let Some(r) = self.raise_action(s, legal) {
+                    return Choice::Fixed(r);
+                }
                 Choice::Scored(self.placement_candidates(s, legal, s.pool, explain))
             }
-            Phase::PlaceAfterTrade => Choice::Scored(self.placement_candidates(s, legal, s.pool, explain)),
+            Phase::PlaceAfterTrade => {
+                if let Some(r) = self.raise_action(s, legal) {
+                    return Choice::Fixed(r);
+                }
+                Choice::Scored(self.placement_candidates(s, legal, s.pool, explain))
+            }
             Phase::SetupPlace => Choice::Scored(self.setup_candidates(s, explain)),
             Phase::Attack => Choice::Scored(self.attack_candidates(s, legal, explain)),
             Phase::Occupy { from, to, min } => {
                 Choice::Fixed(Action::Occupy { count: self.occupy_count(s, from, to, min) })
             }
             Phase::Fortify => Choice::Scored(self.fortify_candidates(s, explain)),
+            Phase::Join if s.units_on() => Choice::Fixed(self.join_typed(s, legal).unwrap_or(legal[0])),
+            Phase::Battle if s.units_on() => Choice::Fixed(self.battle_typed(s, legal).unwrap_or(legal[0])),
             Phase::Join => Choice::Fixed(
                 crate::marshal_util::join_action(s, legal, crate::marshal_util::join_for_odds(self.cfg.join_enough, self.cfg.join_gain))
                     .unwrap_or(legal[0]),

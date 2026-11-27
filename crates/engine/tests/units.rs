@@ -75,20 +75,27 @@ fn raising_fills_the_garrison_then_army_rows_then_spills() {
     s.pool = 40;
     set(&mut s, 0, [6, 0, 0]);
     s.marshals[0].set_kinds(&[4, 0, 0]);
-    // Garrison 2 has room for 4, then the army's cavalry row (6) for the rest; 2 spill.
+    // The other armies stand elsewhere.
+    let away = s.map.neighbours(0).iter().copied().find(|&t| t != s_neighbour()).unwrap();
+    s.marshals[1].territory = Some(away);
+    s.marshals[2].territory = Some(away);
+    // The army's cavalry row (6) first, then garrison room (4); 2 spill.
     let mut ev = Vec::new();
     s.apply(Action::Raise { territory: 0, unit: UnitKind::Cavalry, count: 12 }, &mut AllHit(true), &mut ev).unwrap();
     assert_eq!(s.pool, 40 - 24);
     assert_eq!(s.marshals[0].kinds(), [4, 6, 0]);
     assert_eq!(s.garrison_kinds(0), [2, 4, 0]);
+    // Artillery goes into the army's row.
+    s.apply(Action::Raise { territory: 0, unit: UnitKind::Artillery, count: 2 }, &mut AllHit(true), &mut ()).unwrap();
+    assert_eq!(s.marshals[0].kinds(), [4, 6, 2]);
     let placed: u32 = ev.iter().filter_map(|e| match e {
         Event::Placed { unit: Some(UnitKind::Cavalry), count, .. } => Some(*count),
         _ => None,
     }).sum();
     assert_eq!(placed, 12);
-    // Plain placement stays infantry.
+    // Plain placement stays infantry (the garrison is full, so into the army).
     s.apply(Action::Place { territory: 0, count: 2 }, &mut AllHit(true), &mut ()).unwrap();
-    assert_eq!(s.marshals[0].kinds(), [6, 6, 0]);
+    assert_eq!(s.marshals[0].kinds(), [6, 6, 2]);
     // Not enough points for a raise.
     s.pool = 1;
     assert!(s.check(&Action::Raise { territory: 0, unit: UnitKind::Artillery, count: 1 }).is_err());
@@ -212,7 +219,7 @@ fn attrition_takes_infantry_first() {
 fn random_unit_games_keep_invariants_and_replay() {
     let mut raised = 0;
     let mut typed_moves = 0;
-    for seed in 0..30 {
+    for seed in 0..60 {
         let mut s = GameState::new(twin_seas(), Arc::new(rules(seed % 2 == 0)), 4, seed);
         let mut dice = RngDice::for_game(seed);
         let mut r = Rng::new(seed);
@@ -229,6 +236,9 @@ fn random_unit_games_keep_invariants_and_replay() {
                 replay(&mut mirror, e);
             }
             for t in 0..n as u16 {
+                if !matches!(s.phase, Phase::Occupy { .. }) {
+                    assert!(s.armies[t as usize] >= 1, "seed {seed}: territory {t} empty after {a:?}: {ev:?}");
+                }
                 let k = s.kinds_at(t);
                 assert_eq!(mirror[t as usize], k, "seed {seed}: replay of {t} after {a:?}: {ev:?}");
                 let mut armies = [0u32; 3];

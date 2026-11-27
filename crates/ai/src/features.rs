@@ -49,8 +49,11 @@ pub const NAMES: [&str; NUM] = [
     "army_front",
     "army_starving",
     "marshals_away",
+    "cavalry_share",
+    "artillery_share",
+    "gun_support",
 ];
-pub const NUM: usize = 33;
+pub const NUM: usize = 36;
 
 /// P(win) at or above this counts as "can take it" for `vulnerable` and `attack_targets`.
 const TAKE_P: f64 = 0.5;
@@ -340,6 +343,36 @@ pub fn features(s: &GameState, out: &mut Vec<[f64; NUM]>) {
     if s.marshals_on() {
         army_features(s, out);
     }
+    if s.units_on() {
+        unit_features(s, out);
+    }
+}
+
+/// Unit-type features (all 0 without unit types):
+/// - `cavalry_share`, `artillery_share`: the player's cavalry and artillery over its units.
+/// - `gun_support`: share of the infantry in the player's armies supported by a gun (one
+///   infantry per artillery in the same army).
+fn unit_features(s: &GameState, out: &mut [[f64; NUM]]) {
+    let np = s.num_players as usize;
+    let mut k = vec![[0u32; 3]; np];
+    for t in 0..s.map.num_territories() as u16 {
+        engine::units::add(&mut k[s.owner[t as usize] as usize], &s.kinds_at(t));
+    }
+    let (mut inf, mut supported) = (vec![0u32; np], vec![0u32; np]);
+    for m in s.marshals.iter().filter(|m| m.territory.is_some()) {
+        let mk = m.kinds();
+        inf[m.owner as usize] += mk[0];
+        supported[m.owner as usize] += mk[0].min(mk[2]);
+    }
+    for p in 0..np {
+        if !s.alive[p] {
+            continue;
+        }
+        let total = engine::units::total(&k[p]).max(1) as f64;
+        out[p][33] = k[p][1] as f64 / total;
+        out[p][34] = k[p][2] as f64 / total;
+        out[p][35] = if inf[p] > 0 { supported[p] as f64 / inf[p] as f64 } else { 0.0 };
+    }
 }
 
 /// Marshal ruleset features (all 0 without marshals, so fits without them still apply):
@@ -444,6 +477,9 @@ const BUILTIN: [f64; NUM] = [
     0.0, // army_front
     0.0, // army_starving
     0.0, // marshals_away
+    0.0, // cavalry_share (unit types: not fitted)
+    0.0, // artillery_share
+    0.0, // gun_support
 ];
 
 /// `P(p wins) = softmax over living players of w · features(p)`.

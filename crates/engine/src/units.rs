@@ -171,6 +171,13 @@ pub fn pursuit_hits<D: Dice + ?Sized>(side: &Kinds, dice: &mut D) -> u32 {
     roll(dice, side[CAV], 3)
 }
 
+/// Hits on the defender when both sides would be wiped out in the same phase: the defender
+/// keeps its last unit (a territory is never left empty, and the attacker can't occupy with
+/// no one left).
+pub fn cap_mutual(ha: u32, hd: u32, att_units: u32, def_units: u32) -> u32 {
+    if hd >= att_units && ha >= def_units && def_units > 0 { def_units - 1 } else { ha }
+}
+
 /// One phase between two single forces: both fire, then casualties come off. Returns the
 /// losses (attacker, defender).
 pub fn exchange<D: Dice + ?Sized>(att: &mut Kinds, def: &mut Kinds, ranged: bool, dice: &mut D) -> (Kinds, Kinds) {
@@ -179,6 +186,7 @@ pub fn exchange<D: Dice + ?Sized>(att: &mut Kinds, def: &mut Kinds, ranged: bool
     } else {
         (melee_hits(att, true, dice), melee_hits(def, false, dice))
     };
+    let ha = cap_mutual(ha, hd, total(att), total(def));
     let la = pick_casualties(att, hd);
     let ld = pick_casualties(def, ha);
     sub(att, &la);
@@ -213,19 +221,25 @@ pub fn fight_to_end<D: Dice + ?Sized>(att: &mut Kinds, def: &mut Kinds, salvo: b
 pub const SIMS: u32 = 256;
 
 thread_local! {
-    static ODDS: std::cell::RefCell<std::collections::HashMap<(Kinds, Kinds, bool), f64>> =
+    static ODDS: std::cell::RefCell<std::collections::HashMap<(Kinds, Kinds, bool), (f64, f64)>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// Estimated chance that `att` destroys `def` fighting to the end (opening salvo first if
-/// `salvo`): [`SIMS`] simulated battles on a fixed seed derived from the forces, so the answer
-/// is deterministic and draws nothing from any game's dice. Cached per thread.
+/// `salvo`): see [`estimate`].
 pub fn p_win(att: &Kinds, def: &Kinds, salvo: bool) -> f64 {
+    estimate(att, def, salvo).0
+}
+
+/// `(P(att destroys def), expected attacker losses)` fighting to the end (opening salvo first
+/// if `salvo`), from [`SIMS`] simulated battles on a fixed seed derived from the forces, so
+/// the answer is deterministic and draws nothing from any game's dice. Cached per thread.
+pub fn estimate(att: &Kinds, def: &Kinds, salvo: bool) -> (f64, f64) {
     if total(def) == 0 {
-        return 1.0;
+        return (1.0, 0.0);
     }
     if total(att) == 0 {
-        return 0.0;
+        return (0.0, 0.0);
     }
     let key = (*att, *def, salvo);
     if let Some(p) = ODDS.with(|c| c.borrow().get(&key).copied()) {
@@ -236,23 +250,24 @@ pub fn p_win(att: &Kinds, def: &Kinds, salvo: bool) -> f64 {
         seed = crate::rng::mix(seed, *v as u64);
     }
     let mut dice = SimDice(crate::rng::Rng::new(crate::rng::mix(seed, salvo as u64)));
-    let mut wins = 0;
+    let (mut wins, mut lost) = (0u32, 0u64);
     for _ in 0..SIMS {
         let (mut a, mut d) = (*att, *def);
         fight_to_end(&mut a, &mut d, salvo, &mut dice);
         if total(&d) == 0 {
             wins += 1;
         }
+        lost += (total(att) - total(&a)) as u64;
     }
-    let p = wins as f64 / SIMS as f64;
+    let r = (wins as f64 / SIMS as f64, lost as f64 / SIMS as f64);
     ODDS.with(|c| {
         let mut c = c.borrow_mut();
         if c.len() > 500_000 {
             c.clear();
         }
-        c.insert(key, p);
+        c.insert(key, r);
     });
-    p
+    r
 }
 
 struct SimDice(crate::rng::Rng);
