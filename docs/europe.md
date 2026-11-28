@@ -1,6 +1,6 @@
 # Napoleonic Europe: nations, starts and the `napoleonic-europe` preset (design)
 
-Status: **phase 1 implemented (2026-11-28), with the user's decisions of both rounds applied.** The decisions are recorded in `plan.md`, "Europe ruleset: decisions and playtest questions" (including the second-round update). Most are provisional until playtesting. Done: greedy's phase 0, and phase 1 (the scenario in the map, minor powers, trade zones, reforms, transports of 3, nation names in logs, viewer and play page; section 5). The first measurements are in `docs/notes.md`, "Europe 1805: phase 1". The questions still open are at the end.
+Status: **phases 1 and 3 implemented (2026-11-28), with the user's decisions of three rounds applied** (third round: "Phase 3 decisions" below; measurements in `docs/notes.md`, "Europe 1805: phase 3"). The decisions are recorded in `plan.md`, "Europe ruleset: decisions and playtest questions" (including the second-round update). Most are provisional until playtesting. Done: greedy's phase 0, and phase 1 (the scenario in the map, minor powers, trade zones, reforms, transports of 3, nation names in logs, viewer and play page; section 5). The first measurements are in `docs/notes.md`, "Europe 1805: phase 1". The questions still open are at the end.
 
 The game is played on `europe-naval`: 61 territories, 10 regions and 13 seas, with Britain cut off by sea. It is asymmetric like Axis & Allies: the nations start unequal in land, armies and fleets, and every nation should still have a real chance. Earlier decisions by the user:
 - Region-based starts.
@@ -58,7 +58,8 @@ Some sea zones are **trade zones**, each paying a fixed amount at the start of i
 
   The Baltic (grain and naval stores) and the Aegean (the Levant trade) are candidates for later, as contested prizes for Russia, Prussia and the Ottomans.
 - **When it's checked:** at the start of the owner's turn, together with income, so a raid has to hold the zone through the victim's next turn to cost it anything. Each zone paid is logged as a `trade_income` event.
-- **Agents:** greedy's fleet jobs and the learned evaluation don't know about trade zones yet. A first step is to value a fleet in an enemy trade zone at the income it moves (a "raid" job for `greedy_naval`).
+- **Agents (phase 3):** greedy's fleet job "hold or raid trade" (`trade_weight`) values a fleet move by the trade income it gains, denies an enemy (half weight) or gives up; the learned evaluation has a `trade_share` feature (weight 0 until a refit).
+- **The Americas (phase 3, rule `scenario_rules.colonies`):** the off-map sea West Indies, reached from the North Atlantic and the Iberian Atlantic, is a colonial trade zone paying 2 to a controller with any port. Britain's North Atlantic fleet starts there when colonies are in play.
 
 ### Reforms: Russia's and the Ottomans' penalties
 
@@ -144,10 +145,10 @@ A named preset, so the arena, the play page and logs can say `--rules napoleonic
 | battles | on (joining by choice, retreat) |
 | units | on (cavalry 2, artillery 3, pursuit 2 dice at 3) |
 | naval | on (transport cost 1, **capacity 3**); trade zones; ships move in groups (phase 4) |
-| win | victory cities (section 3; phase 3, not in yet: for now conquest or the round limit, adjudicated by territories) |
+| win | victory cities (section 3): sudden death at 9 VP, else conquest or the round limit (VP, territories, armies) |
 | max rounds | 30 |
 
-Implemented as `RulesConfig::preset("napoleonic-europe")`: `--rules napoleonic-europe` in the arena, or `{"preset": "napoleonic-europe", ...}` with overrides (arena and play page). Victory cities and group movement are not in it yet.
+Implemented as `RulesConfig::preset("napoleonic-europe")`: `--rules napoleonic-europe` in the arena, or `{"preset": "napoleonic-europe", ...}` with overrides (arena and play page). Victory cities are in it (`scenario_rules.victory_vp: 9`); the other phase 3 options (`scenario_rules.colonies`, `trade_vp`, `reform_success`, `reform_cost_factor`, `marshals.battle_dice`, `marshals.dead_stay_dead`) are off by default. Group movement is not in yet.
 
 ### Rule interactions that don't work yet
 
@@ -171,7 +172,7 @@ Found by reading the engine (`game.rs`, `naval.rs`, `units.rs`). Each item gives
 Total conquest of 61 territories with seven unequal nations is long, and the current turn-limit order (territories, then armies) rewards sprawl, not the thematic goals.
 
 **Victory cities with a round limit and sudden death** (capitals count 1 VP like any other city: decision 3):
-- A new map field `vp` marks 16 cities: Paris (Île-de-France), London (Southern England), Vienna (Austria), Berlin (Brandenburg), St Petersburg (Ingria), Moscow (Muscovy), Madrid (New Castile), Lisbon (Portugal), Amsterdam (Holland), Milan (Lombardy-Venetia), Rome (Papal States), Naples, Warsaw, Munich (Bavaria), Copenhagen (Denmark) and Constantinople (Rumelia).
+- A scenario field `victory_cities` (territory to city name; implemented in the scenario rather than the map, as it's scenario data) marks 16 cities: Paris (Île-de-France), London (Southern England), Vienna (Austria), Berlin (Brandenburg), St Petersburg (Ingria), Moscow (Muscovy), Madrid (New Castile), Lisbon (Portugal), Amsterdam (Holland), Milan (Lombardy-Venetia), Rome (Papal States), Naples, Warsaw, Munich (Bavaria), Copenhagen (Denmark) and Constantinople (Rumelia).
 - **Sudden death:** a player holding 9 VP at the end of a round wins outright.
 - **Round limit** (30): placements by VP held, then territories, then armies, which is the current tie-break with VP put first.
 - **Capitals** (phase 6, from "Cities, capital and treasury" in the Napoleonic draft): losing your capital halves income and stops mustering until it's retaken. Revisit capital VP only if testing shows capitals are ignored.
@@ -206,7 +207,7 @@ Each phase is small, with its own measure. The golden logs stay unchanged unless
 | 0 (done; default flip pending) | Greedy's play on Europe: `compact_weight` (with `attack_threshold` 0.7) fixes its scattered territory; engine fix for landings under unit types (`docs/notes.md`, "Greedy on Europe") | greedy vs wolf/hahn on both Europe maps, controls on twin-seas and gen-1-42 |
 | 1 (done) | Minor-power seats and the `minor` agent; `SetupMode::Scenario`; the scenario field in the map and builder; starting ships and marshal positions; trade-zone income; reforms; transports of 3; the `napoleonic-europe` preset; nation names, colours and marshal names in logs, viewer and play page | engine tests (`crates/engine/tests/scenario.rs`); golden logs unchanged; 7 greedy and a mixed field on 1805 (`docs/notes.md`, "Europe 1805: phase 1") |
 | 2 | Marshal names in the viewer's army badges and action text; trade zones and reforms shown on the map and in the income breakdown; the play page's human controls for marshals (not there yet for any map) and reforms | viewer tests; the play page shows nations |
-| 3 | Victory cities: `vp` map field, sudden death, VP tie-break, `EndReason::Victory`, arena scoring | turn-limit rate and game length (target: most games decided by round 30); per-nation VP curves |
+| 3 (done) | Victory cities: `victory_cities` scenario field, sudden death, VP tie-break, `EndReason::Victory`, arena scoring; the Americas, marshal, reform and trade options of the third round | turn-limit rate and game length (target: most games decided by round 30): 37% reach the limit with 7 greedy (`docs/notes.md`, "Europe 1805: phase 3") |
 | 4 | Naval with the Napoleonic rules: typed cargo, marshals embark, ship groups (`MoveShips`, combined fleet battles, join and split), typed landings as battles, the garrison cap on unload, the landing flag | engine tests; on `europe-naval`, invasions of Britain attempted and succeeded per 100 games (target: possible but rare, about 5–20%); trade income moved by raids |
 | 5 | Balance pass: tune armies, garrisons, trade amounts, the reform penalties and costs, minor garrisons and goals | per-nation mean placement with 7 greedy and with a mixed field (target: every nation within 0.35–0.65) |
 | 6 | Capitals (income halved, no muster), then treasury and mercenaries (which replace escalating cards) | games with a capital lost; comebacks (`tools/fun_stats.py`) |
@@ -236,5 +237,6 @@ Still open (proposals above; to settle in playtesting or when the phase starts):
 - **Trade-zone control:** is "at least one fleet, no other player's fleet" right, and the captor gaining it with a port on the zone? Should the Baltic and the Mediterranean become trade zones?
 - **Reform sizes:** Russia −2 for 6, Ottomans −1 for 4 (proposed). Agents reform at once, so as tuned the reform is a first-turn tax; a larger cost (a two-turn saving) would make it a real decision.
 - **Minor-power income** (home held, halved, rounded up) and goals (Sweden only so far).
-- **Sudden death** at 9 of 16 VP, and the 30-round limit, to playtest with 7 players (phase 3).
+- **Sudden death** at 9 of 16 VP, and the 30-round limit: measured in phase 3 (37% of 7-greedy games reach the limit; 27% at 8 VP).
+- **Phase 3 options** awaiting the user's choice: see `docs/notes.md`, "Europe 1805: phase 3", recommendations.
 - **Greedy's defaults:** flip to `compact_weight=1, attack_threshold=0.7` after the `difficulty` branch merges (decided; plan.md).
