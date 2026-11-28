@@ -282,6 +282,82 @@ func _initialize() -> void:
 	check(trade_text and eu.texts()[0].begins_with("Turn 1 · France"), "Europe action text names nations and trade income")
 	check((scene._legend_rows[0][1] as Label).tooltip_text.contains("greedy"), "player spec tooltip")
 
+	# 4b. M3 viewer set: trail, ships, army pills, decision, chart, attitudes, result banner.
+	for f in ["sample-game.jsonl", "naval-sea-battles-s65.jsonl", "marshals-twin-seas-s3.jsonl", "attitudes-twin-seas-s4.jsonl"]:
+		check(scene.open_log(sdir.path_join(f)) == "", "M3 %s opens" % f)
+		var rr: ReplayLog = scene.replay
+		var mv: MapView = scene.view
+		var trail_ok := true
+		var ships_ok := true
+		var kinds := {}
+		for p in range(0, rr.step_count() + 1, 13):
+			scene.seek(p)
+			var ms: Array = rr.marks(p)
+			trail_ok = trail_ok and mv.trail.marks.size() == ms.size() and (p > 0 or ms.is_empty())
+			for m in ms:
+				kinds[m.kind] = true
+				trail_ok = trail_ok and m.lines.size() > 0 and int(m.lines[m.lines.size() - 1]) <= p
+			var n := 0
+			for z in mv.ships.groups:
+				for g in mv.ships.groups[z]:
+					n += g.fleets + g.transports
+			ships_ok = ships_ok and n == (scene.state.ships as Array).size()
+		check(trail_ok and not kinds.is_empty(), "%s trail marks drawn as ReplayLog.marks (%s)" % [f, kinds.keys()])
+		check(ships_ok, "%s ship badges count every ship" % f)
+		if f.begins_with("naval"):
+			check(kinds.has("sail") and kinds.has("build"), "%s naval marks" % f)
+		scene.set_trail(false)
+		check(not mv.trail.visible_trail and not scene.trail_check.button_pressed, "%s trail toggles off" % f)
+		scene.set_trail(true)
+		# Chart: a point per turn_end, click seeks to its position.
+		var c := rr.chart()
+		check(scene.chart_view.point_count() == (c.turns as PackedInt32Array).size() and scene.chart_view.point_count() > 0
+			and scene.metric_pick.item_count == (c.metrics as PackedStringArray).size(), "%s chart points and metrics" % f)
+		scene.chart_view.seek_requested.emit(int((c.positions as PackedInt32Array)[0]))
+		check(scene.pos == int((c.positions as PackedInt32Array)[0]), "%s chart click seeks" % f)
+		# Decision tab.
+		scene.tabs.current_tab = scene.TAB_DECISION
+		scene.seek(5)
+		var root_item: TreeItem = scene.decision_panel.get_root()
+		check(root_item != null and root_item.get_child_count() >= 2 and root_item.get_child(0).get_text(0) == rr.line(5).text,
+			"%s decision panel headline" % f)
+		if f == "sample-game.jsonl":
+			var found := false
+			for k in range(1, 60):
+				var d := rr.decision(k)
+				if d.get("has_decision", false) and not (d.candidates as Array).is_empty():
+					scene.seek(k)
+					found = true
+					var txt := ""
+					for it in scene.decision_panel.get_root().get_children():
+						txt += it.get_text(0) + "|"
+					check(txt.contains("Candidates") and txt.contains("Decision"), "decision panel lists candidates: %s" % txt)
+					break
+			check(found, "sample-game has a decision with candidates")
+		# Attitudes tab: only for logs with attitudes.
+		check(scene.tabs.is_tab_hidden(scene.TAB_ATTITUDES) == not rr.has_attitudes(), "%s attitudes tab visibility" % f)
+		if rr.has_attitudes():
+			scene.tabs.current_tab = scene.TAB_ATTITUDES
+			scene.seek(rr.step_count())
+			var at := rr.attitudes(rr.step_count())
+			check(scene.attitude_tree.get_root().get_child_count() == (at.rows as Array).size() + 1 and (at.rows as Array).size() > 0,
+				"%s attitude rows %d" % [f, (at.rows as Array).size()])
+		scene.tabs.current_tab = scene.TAB_LOG
+		# Result banner at the end only.
+		scene.seek(rr.step_count())
+		check(scene.result_label.visible == (rr.header().result != null) and (not scene.result_label.visible or scene.result_label.text.contains("turns")),
+			"%s result banner: %s" % [f, scene.result_label.text])
+		scene.seek(1)
+		check(not scene.result_label.visible, "%s no banner mid-game" % f)
+	# Army pills on the marshal sample: each pill lists the armies standing there.
+	scene.open_log(sdir.path_join("marshals-twin-seas-s3.jsonl"))
+	scene.seek(150)
+	var pills := 0
+	for t in scene.view.badges.marshals:
+		if scene.view.badges.marshals[t].has("units"):
+			pills += 1
+	check(pills > 0, "army pills at position 150 (%d)" % pills)
+
 	# 5. Recent logs: dedupe, newest first, capped, missing files dropped, menu filled.
 	RecentLogsScript.clear()
 	var files: Array = []

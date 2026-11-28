@@ -1,0 +1,90 @@
+## Ships on sea zones (M3), as the web viewer's seamap.js badges them: one pill per (zone,
+## owner) in the owner's colour, "⚓2 ⛵1 (+5)" for fleets, transports and the armies aboard.
+## Several owners in one zone stack upwards. Constant screen size; data from the replay state's
+## `ships` (or a live session's view).
+extends Node2D
+
+const FONT_PX := 11
+const H_PX := 16.0
+
+var data: MapData
+var zoom := 1.0
+## zone -> Array of {owner, fleets, transports, cargo, colour}
+var groups := {}
+
+
+## ships: [{id, owner, kind, zone, cargo}]; colours per seat.
+func set_ships(ships: Array, colours: Array[Color]) -> void:
+	groups.clear()
+	var by_key := {}
+	for s in ships:
+		var z := int(s.zone)
+		var o := int(s.owner)
+		var key := z * 1000 + o
+		if not by_key.has(key):
+			var g := {"owner": o, "fleets": 0, "transports": 0, "cargo": 0,
+				"colour": colours[o] if o >= 0 and o < colours.size() else MapView.seat_colour(o)}
+			by_key[key] = g
+			if not groups.has(z):
+				groups[z] = []
+			groups[z].append(g)
+		var g: Dictionary = by_key[key]
+		if str(s.kind) == "fleet":
+			g.fleets += 1
+		else:
+			g.transports += 1
+		g.cargo += int(s.cargo)
+	queue_redraw()
+
+
+func set_zoom(z: float) -> void:
+	zoom = z
+	queue_redraw()
+
+
+static func group_text(g: Dictionary) -> String:
+	var parts := PackedStringArray()
+	if g.fleets > 0:
+		parts.append("⚓%d" % g.fleets)
+	if g.transports > 0:
+		parts.append("⛵%d" % g.transports)
+	var t := " ".join(parts)
+	if g.cargo > 0:
+		t += " (+%d)" % g.cargo
+	return t
+
+
+## The ship groups in zone z as text lines (for the tooltip).
+func zone_lines(z: int, names: PackedStringArray) -> PackedStringArray:
+	var out := PackedStringArray()
+	for g in groups.get(z, []):
+		var o: int = g.owner
+		out.append("%s: %s" % [names[o] if o < names.size() else "?", group_text(g)])
+	return out
+
+
+func _draw() -> void:
+	if data == null:
+		return
+	var font := ThemeDB.fallback_font
+	var inv := Vector2.ONE / zoom
+	for z in groups:
+		var list: Array = groups[z]
+		var base := data.sea_position(z)
+		for i in list.size():
+			var g: Dictionary = list[i]
+			var text := group_text(g)
+			var size := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, FONT_PX)
+			var w := size.x + 10.0
+			draw_set_transform(base, 0.0, inv)
+			# To the right of the sea marker, several owners stacked downwards.
+			var y := -H_PX * 0.5 + i * (H_PX + 2.0)
+			var x0 := 18.0
+			var rect := Rect2(x0, y, w, H_PX)
+			var col: Color = g.colour
+			draw_rect(rect, col.darkened(0.15))
+			draw_rect(rect, Color.WHITE, false, 1.0)
+			var fg := Color.WHITE if col.get_luminance() < 0.62 else Color("#1d1d1b")
+			draw_string(font, Vector2(x0 + 5.0, y + H_PX * 0.5 + (font.get_ascent(FONT_PX) - font.get_descent(FONT_PX)) * 0.5),
+				text, HORIZONTAL_ALIGNMENT_LEFT, -1, FONT_PX, fg)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

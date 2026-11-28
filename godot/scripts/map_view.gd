@@ -6,6 +6,8 @@ extends Node2D
 
 const LinkLayer := preload("res://scripts/link_layer.gd")
 const BadgeLayer := preload("res://scripts/badge_layer.gd")
+const TrailLayer := preload("res://scripts/trail_layer.gd")
+const ShipLayer := preload("res://scripts/ship_layer.gd")
 
 ## Seat colours (the web viewer's --seat-N, light theme); more seats get generated hues.
 const SEAT_COLOURS := [
@@ -42,6 +44,8 @@ var sea_labels: Array[Node2D] = []
 var lines: Array[Line2D] = []  # every Line2D, with its screen width in meta "px"
 var links: LinkLayer
 var badges: BadgeLayer
+var trail: TrailLayer
+var ships: ShipLayer
 ## Owner colours per territory (replays), or empty for region colours.
 var territory_colours := PackedColorArray()
 var hovered := -1
@@ -96,10 +100,18 @@ func build(md: MapData) -> void:
 	add_child(links)
 	_highlight = _layer("Highlight")
 	var labels := _layer("Labels")
+	trail = TrailLayer.new()
+	trail.name = "Trail"
+	trail.data = md
+	add_child(trail)
 	badges = BadgeLayer.new()
 	badges.name = "Badges"
 	badges.data = self
 	add_child(badges)
+	ships = ShipLayer.new()
+	ships.name = "Ships"
+	ships.data = md
+	add_child(ships)
 
 	var n := md.territory_count()
 	for t in n:
@@ -155,6 +167,8 @@ func set_zoom(z: float) -> void:
 		return
 	links.set_zoom(z)
 	badges.set_zoom(z)
+	trail.set_zoom(z)
+	ships.set_zoom(z)
 	var name_px := minf(14.0, name_size * z)
 	var show_names := name_px >= 7.0 or not data.has_shapes()
 	var label_scale := Vector2.ONE * (maxf(name_px, 9.0) / LABEL_FONT_SIZE / z)

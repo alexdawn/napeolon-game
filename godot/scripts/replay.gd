@@ -3,7 +3,9 @@
 ## All game state comes from ReplayLog (Rust); this script only draws and handles input.
 ## Command line (after `--`): --log FILE, --pos N (position to show), --root DIR (repository
 ## root for the log's map_file), --screenshot FILE.png (save one frame and quit).
-## Keys: Left/Right step, Shift+Left/Right previous/next turn, Space play/pause, Home/End, F fit.
+## Keys: Left/Right step, Shift+Left/Right previous/next turn, Space play/pause, Home/End, F fit,
+## T trail on/off. M3 adds the turn trail, ships on seas, army pills, and the Decision, Chart and
+## Attitudes tabs beside the action log, plus a result banner.
 extends Node2D
 
 ## Emitted by request_retry() (the "Retry as … from here" button, disabled until live play
@@ -17,11 +19,17 @@ const SPEEDS := [["Slow", 1.0], ["Normal", 0.4], ["Fast", 0.12], ["Very fast", 0
 ## Playback hold per action class (ReplayLog.line_paces()), times the speed's base delay:
 ## marshal battles and conquests hold longer, failed battles and plain moves are quicker.
 const PACE := {"marshal_battle": 2.5, "conquest": 1.8, "battle": 0.7, "move": 0.5, "other": 1.0}
+const ATTITUDE_COLOURS := {"friendly": Color("#6fcf6f"), "warm": Color("#b5d98a"), "neutral": Color(0.8, 0.8, 0.78),
+	"wary": Color("#e8b04a"), "hostile": Color("#e86a5a")}
 const RETRY_TIP := "Coming soon: take over the selected player from this position and play on."
 
 ## A log to open on the next _ready (set by the map browser's recent list).
 static var pending_log := ""
 const PANEL_W := 420.0
+const TAB_LOG := 0
+const TAB_DECISION := 1
+const TAB_CHART := 2
+const TAB_ATTITUDES := 3
 const TOP_H := 40.0
 const BOTTOM_H := 92.0
 
@@ -64,6 +72,14 @@ var players_head: Label
 var recent_btn: MenuButton
 var retry_seat: OptionButton
 var retry_btn: Button
+var tabs: TabContainer
+var decision_panel: DecisionPanel
+var chart_view: ChartView
+var metric_pick: OptionButton
+var attitude_tree: Tree
+var result_label: Label
+var trail_check: CheckBox
+var _has_attitudes := false
 
 
 func _ready() -> void:
@@ -128,6 +144,16 @@ func open_log(path: String) -> String:
 	file_label.text = path.get_file()
 	slider.max_value = replay.step_count()
 	_fill_log()
+	chart_view.set_chart(replay.chart(), seat_colours)
+	metric_pick.clear()
+	for m in chart_view.chart.get("metrics", PackedStringArray()):
+		metric_pick.add_item(m)
+	if metric_pick.item_count > 0:
+		metric_pick.select(maxi(0, (chart_view.chart.metrics as PackedStringArray).find(chart_view.metric)))
+	_has_attitudes = replay.has_attitudes()
+	tabs.set_tab_hidden(TAB_ATTITUDES, not _has_attitudes)
+	if not _has_attitudes and tabs.current_tab == TAB_ATTITUDES:
+		tabs.current_tab = TAB_LOG
 	_build_legend()
 	_fill_retry_seats()
 	var w := replay.get_warnings()
@@ -178,6 +204,11 @@ func seek(p: int) -> void:
 	view.set_badges(state.armies, badge_cols, replay.changed(p))
 	view.badges.set_units(state.cavalry, state.artillery)
 	view.badges.set_marshals(_marshal_markers())
+	view.trail.set_marks(replay.marks(p), seat_colours)
+	view.ships.set_ships(state.ships, seat_colours)
+	chart_view.set_position_marker(p)
+	_update_tab()
+	_update_result()
 	slider.set_value_no_signal(p)
 	pos_label.text = "%d / %d · %s" % [p, replay.step_count(), _turn_text(p)]
 	if p > 0:
@@ -203,7 +234,68 @@ func _marshal_markers() -> Dictionary:
 		if not out.has(t):
 			out[t] = {"names": PackedStringArray(), "colour": seat_colour(int(m.get("owner", -1)))}
 		out[t].names.append(marshal_name(int(m.id)))
+		if m.get("units") != null and int(m.units) > 0:
+			if not out[t].has("units"):
+				out[t]["units"] = PackedInt32Array()
+			out[t].units.append(int(m.units))
 	return out
+
+
+## Fill the visible side tab for the current position (the others update when shown).
+func _update_tab() -> void:
+	if replay == null:
+		return
+	match tabs.current_tab:
+		TAB_DECISION:
+			decision_panel.show_decision(replay.decision(pos))
+		TAB_ATTITUDES:
+			_fill_attitudes()
+
+
+func _fill_attitudes() -> void:
+	attitude_tree.clear()
+	var root := attitude_tree.create_item()
+	var a := replay.attitudes(pos)
+	if a.is_empty():
+		var it := attitude_tree.create_item(root)
+		it.set_text(0, "No attitudes yet (they are logged at the end of each turn).")
+		return
+	var head := attitude_tree.create_item(root)
+	head.set_text(0, "After turn %d" % a.turn)
+	head.set_custom_color(0, Color(0.7, 0.7, 0.68))
+	for row in a.rows:
+		var it := attitude_tree.create_item(root)
+		var f := int(row.from)
+		var t := int(row.to)
+		it.set_text(0, "%s → %s" % [_short(f), _short(t)])
+		it.set_custom_color(0, seat_colour(f).lightened(0.3))
+		it.set_text(1, "%s (%+.2f)" % [row.label, float(row.beta)])
+		it.set_custom_color(1, ATTITUDE_COLOURS.get(str(row.label), Color.WHITE))
+		it.set_text(2, str(row.reason))
+		it.set_tooltip_text(2, str(row.reason))
+
+
+func _short(seat: int) -> String:
+	var ps: Array = replay.header().players
+	return str(ps[seat].short) if seat >= 0 and seat < ps.size() else "?"
+
+
+## Result banner at the last position of a finished log.
+func _update_result() -> void:
+	var res = replay.header().result
+	if res == null or pos < replay.step_count():
+		result_label.visible = false
+		return
+	var w = res.get("winner")
+	var text := "Game over"
+	if w != null and int(w) >= 0 and int(w) < _names.size():
+		text = "Winner: %s" % _names[int(w)]
+	elif res.get("reason") != null:
+		text = "Game over (%s)" % res.reason
+	if res.get("turns") != null:
+		text += " after %d turns" % int(res.turns)
+	result_label.text = text
+	result_label.visible = true
 
 
 func marshal_name(id: int) -> String:
@@ -217,6 +309,13 @@ func _turn_text(p: int) -> String:
 	if p == replay.step_count() and replay.header().result != null:
 		return "game over"
 	return "setup" if t == 0 else "turn %d" % t
+
+
+func set_trail(on: bool) -> void:
+	view.trail.visible_trail = on
+	view.trail.queue_redraw()
+	if trail_check:
+		trail_check.set_pressed_no_signal(on)
 
 
 func step(d: int) -> void:
@@ -317,6 +416,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			seek(replay.step_count() if replay else 0)
 		KEY_F:
 			camera.fit()
+		KEY_T:
+			set_trail(not view.trail.visible_trail)
 		KEY_O:
 			file_dialog.popup_centered_ratio(0.6)
 		_:
@@ -327,9 +428,19 @@ func _unhandled_input(event: InputEvent) -> void:
 func _hover(screen_pos: Vector2) -> void:
 	if data == null or state.is_empty():
 		return
-	var t := data.territory_at(camera.screen_to_map(screen_pos))
+	var mp := camera.screen_to_map(screen_pos)
+	var t := data.territory_at(mp)
 	view.set_hovered(t)
-	if t < 0 or screen_pos.x > get_viewport_rect().size.x - PANEL_W:
+	if screen_pos.x > get_viewport_rect().size.x - PANEL_W:
+		tooltip.visible = false
+		return
+	var z := data.sea_at(mp, 18.0 / camera.zoom.x) if data.sea_count() > 0 else -1
+	if z >= 0:
+		var sl := PackedStringArray([data.sea_name(z)])
+		sl.append_array(view.ships.zone_lines(z, _names))
+		_show_tooltip(sl, screen_pos)
+		return
+	if t < 0:
 		tooltip.visible = false
 		return
 	var o: int = state.owner[t]
@@ -349,6 +460,10 @@ func _hover(screen_pos: Vector2) -> void:
 		lines.append(("Marshal: " if mn.size() == 1 else "Marshals: ") + ", ".join(mn))
 	if _cities.has(t):
 		lines.append("Victory city: %s (1 VP)" % _cities[t])
+	_show_tooltip(lines, screen_pos)
+
+
+func _show_tooltip(lines: PackedStringArray, screen_pos: Vector2) -> void:
 	tooltip_text.text = "\n".join(lines)
 	tooltip.reset_size()
 	var p := screen_pos + Vector2(14, 14)
@@ -455,10 +570,17 @@ func _build_ui() -> void:
 	maps_btn.text = "Maps"
 	maps_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/main.tscn"))
 	row.add_child(maps_btn)
+	trail_check = CheckBox.new()
+	trail_check.text = "Trail (T)"
+	trail_check.button_pressed = true
+	trail_check.focus_mode = Control.FOCUS_NONE
+	trail_check.tooltip_text = "Arrows and placements of the turn being shown"
+	trail_check.toggled.connect(set_trail)
 	var fit_btn := Button.new()
 	fit_btn.text = "Fit (F)"
 	fit_btn.pressed.connect(func(): camera.fit())
 	row.add_child(fit_btn)
+	row.add_child(trail_check)
 	recent_btn = MenuButton.new()
 	recent_btn.text = "Recent"
 	recent_btn.flat = false
@@ -513,12 +635,47 @@ func _build_ui() -> void:
 	retry_btn.focus_mode = Control.FOCUS_NONE
 	retry_btn.pressed.connect(request_retry)
 	retry_row.add_child(retry_btn)
+	result_label = Label.new()
+	result_label.visible = false
+	result_label.add_theme_color_override("font_color", Color("#f2d16b"))
+	result_label.add_theme_font_size_override("font_size", 16)
+	col.add_child(result_label)
 	col.add_child(HSeparator.new())
+	tabs = TabContainer.new()
+	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tabs.focus_mode = Control.FOCUS_NONE
+	col.add_child(tabs)
 	log_list = ItemList.new()
-	log_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	log_list.name = "Log"
 	log_list.add_theme_font_size_override("font_size", 13)
 	log_list.item_selected.connect(func(i: int): seek(i + 1))
-	col.add_child(log_list)
+	tabs.add_child(log_list)
+	decision_panel = DecisionPanel.new()
+	decision_panel.name = "Decision"
+	tabs.add_child(decision_panel)
+	var chart_box := VBoxContainer.new()
+	chart_box.name = "Chart"
+	tabs.add_child(chart_box)
+	metric_pick = OptionButton.new()
+	metric_pick.focus_mode = Control.FOCUS_NONE
+	metric_pick.item_selected.connect(func(i: int): chart_view.set_metric(metric_pick.get_item_text(i)))
+	chart_box.add_child(metric_pick)
+	chart_view = ChartView.new()
+	chart_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	chart_view.custom_minimum_size = Vector2(0, 200)
+	chart_view.seek_requested.connect(func(p: int): seek(p))
+	chart_box.add_child(chart_view)
+	attitude_tree = Tree.new()
+	attitude_tree.name = "Attitudes"
+	attitude_tree.columns = 3
+	attitude_tree.hide_root = true
+	attitude_tree.add_theme_font_size_override("font_size", 13)
+	attitude_tree.set_column_expand(0, false)
+	attitude_tree.set_column_custom_minimum_width(0, 150)
+	attitude_tree.set_column_expand(1, false)
+	attitude_tree.set_column_custom_minimum_width(1, 110)
+	tabs.add_child(attitude_tree)
+	tabs.tab_changed.connect(func(_i: int): _update_tab())
 
 	# Bottom: the current line, then the timeline controls.
 	var bottom := PanelContainer.new()

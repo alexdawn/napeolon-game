@@ -105,6 +105,7 @@ func _draw() -> void:
 			_unit_bar(r, unit_mix(t))
 		if marshals.has(t):
 			_marshal_marker(r, marshals[t], font)
+			_army_pill(r, marshals[t], font, t < cavalry.size() and cavalry[t] + artillery[t] > 0)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
@@ -120,6 +121,25 @@ func _unit_bar(r: float, mix: PackedInt32Array) -> void:
 		if seg > 0.0:
 			draw_rect(Rect2(x, y, seg, BAR_H_PX), UNIT_COLOURS[k])
 			x += seg
+
+
+## Army pill under the badge (the web viewer's armylayer.js): each army's size, "⚔12+5".
+func _army_pill(r: float, m: Dictionary, font: Font, has_bar: bool) -> void:
+	var sizes: PackedInt32Array = m.get("units", PackedInt32Array())
+	if sizes.is_empty():
+		return
+	var parts := PackedStringArray()
+	for n in sizes:
+		parts.append(str(n))
+	var text := "⚔" + "+".join(parts)
+	var px := 10
+	var size := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, px)
+	var y := r + 3.0 + (BAR_H_PX + 2.0 if has_bar else 0.0)
+	var rect := Rect2(-size.x * 0.5 - 4.0, y, size.x + 8.0, 13.0)
+	draw_rect(rect, (m.colour as Color).darkened(0.35))
+	draw_rect(rect, MARSHAL_RING, false, 1.0)
+	draw_string(font, Vector2(-size.x * 0.5, y + 6.5 + (font.get_ascent(px) - font.get_descent(px)) * 0.5), text,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, px, Color.WHITE)
 
 
 func _marshal_marker(r: float, m: Dictionary, font: Font) -> void:
