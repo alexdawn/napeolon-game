@@ -365,6 +365,8 @@ impl MctsAgent {
                 Action::ContinueBattle | Action::RetreatBattle | Action::JoinBattle { .. } => true,
                 // Unit types: MCTS plays infantry only, with default mixes.
                 Action::Raise { .. } | Action::OccupyUnits { .. } | Action::FortifyUnits { .. } => false,
+                // Scenario reforms: offered, so the search can decide when.
+                Action::Reform => true,
             };
             if keep {
                 out.push(a);
@@ -517,16 +519,22 @@ impl MctsAgent {
                 (self.cfg.w_regions, reg)
             }
         };
-        let wsum = self.cfg.w_territory + self.cfg.w_armies + self.cfg.w_income + w_reg;
+        // Victory cities (scenarios): VP share, weighted like income (no extra config, so
+        // other games evaluate as before).
+        let vp_total = s.vp_total() as f64;
+        let w_vp = if vp_total > 0.0 { self.cfg.w_income } else { 0.0 };
+        let wsum = self.cfg.w_territory + self.cfg.w_armies + self.cfg.w_income + w_reg + w_vp;
         (0..np)
             .map(|p| {
-                if !st.alive[p] {
+                // Minor powers (scenarios) are not a side that can win.
+                if !st.alive[p] || s.is_minor(p as PlayerId) {
                     return 0.0;
                 }
                 let r = if w_reg > 0.0 { w_reg * reg[p] } else { 0.0 };
                 (self.cfg.w_territory * st.territories[p] as f64 / tt
                     + self.cfg.w_armies * (st.armies[p] as f64 + card_armies.get(p).copied().unwrap_or(0.0)) / ta
                     + self.cfg.w_income * st.income[p] as f64 / ti
+                    + if w_vp > 0.0 { w_vp * s.vp(p as PlayerId) as f64 / vp_total } else { 0.0 }
                     + r)
                     / wsum
             })
@@ -560,6 +568,17 @@ impl MctsAgent {
         let att = ctx.attitudes.clone();
         self.greedy.att = att.clone();
         let mut util = Vec::new();
+        // Difficulty toward humans: root actions that attack a human are credited less
+        // (`AttitudeView::root_penalty`; 0 unless a human seat's difficulty sets mcts_mercy).
+        let root_penalty = |a: &Action| -> f64 {
+            let Some(v) = &att else { return 0.0 };
+            let to = match *a {
+                Action::Attack { to, .. } | Action::Blitz { to, .. } | Action::Unload { to, .. } | Action::MarchArmy { to, .. } => to,
+                _ => return 0.0,
+            };
+            let owner = root.owner[to as usize];
+            if owner == self.me { 0.0 } else { v.root_penalty(self.me, owner) }
+        };
 
         let mut it = 0;
         while it < iterations {
@@ -580,6 +599,13 @@ impl MctsAgent {
 
             // Selection / expansion.
             while !s.is_over() {
+                // Minor powers (scenarios) play their fixed policy, with no tree node.
+                if s.is_minor(s.current) {
+                    s.legal_actions_into(&mut scratch);
+                    let a = crate::minor::choose(&s, &scratch);
+                    s.apply(a, &mut dice, &mut ()).expect("minor action legal");
+                    continue;
+                }
                 self.actions(&s, &mut acts, &mut scratch);
                 if self.cfg.selection == Selection::Puct {
                     // Add every action seen for the first time, with its prior from this sample.
@@ -693,9 +719,22 @@ impl MctsAgent {
             sum_depth += depth as u64;
             sum_turns += tree_turns as u64;
 
-            // Rollout.
+            // Rollout. With minor powers, the horizon counts major powers' turns only, and
+            // minors play their fixed policy.
             let stop_turn = s.turn + self.cfg.rollout_turns;
-            while !s.is_over() && s.turn < stop_turn {
+            let minors = s.scenario.as_ref().is_some_and(|sc| sc.majors() < sc.seats());
+            let (mut major_turns, mut last_turn) = (0u32, s.turn);
+            while !s.is_over() && if minors { major_turns < self.cfg.rollout_turns } else { s.turn < stop_turn } {
+                if minors && s.is_minor(s.current) {
+                    s.legal_actions_into(&mut scratch);
+                    let a = crate::minor::choose(&s, &scratch);
+                    s.apply(a, &mut dice, &mut ()).expect("minor action legal");
+                    if s.turn != last_turn {
+                        last_turn = s.turn;
+                        major_turns += !s.is_minor(s.current) as u32;
+                    }
+                    continue;
+                }
                 let eps = self.cfg.rollout_epsilon > 0.0 && rrng.f64() < self.cfg.rollout_epsilon;
                 let hold = self.rollout_holds(&s);
                 let a = if eps || self.cfg.rollout_policy == RolloutPolicy::Random {
@@ -715,6 +754,10 @@ impl MctsAgent {
                     }
                 };
                 s.apply(a, &mut dice, &mut ()).expect("rollout action legal");
+                if minors && s.turn != last_turn {
+                    last_turn = s.turn;
+                    major_turns += !s.is_minor(s.current) as u32;
+                }
             }
             sum_horizon += (s.turn - root_turn) as u64;
 
@@ -724,7 +767,11 @@ impl MctsAgent {
                 v.utilities(&r, &mut util);
                 std::mem::swap(&mut r, &mut util);
             }
-            for &id in &path {
+            let pen = if path.len() > 1 { root_penalty(&self.nodes[path[1] as usize].action) } else { 0.0 };
+            for (depth, &id) in path.iter().enumerate() {
+                if depth == 1 {
+                    self.nodes[id as usize].reward -= pen;
+                }
                 let n = &mut self.nodes[id as usize];
                 n.visits += 1;
                 n.reward += match self.cfg.backup {

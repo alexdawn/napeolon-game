@@ -459,6 +459,33 @@ fn a_destroyed_army_loses_its_marshal_killed_or_captured() {
     assert_eq!(s.marshals[0].away, 2 * s.rules.marshals.return_turns);
 }
 
+#[test]
+fn dead_marshals_stay_dead_with_the_rule() {
+    let s0 = GameState::new(twin_seas(), Arc::new(on()), 2, 1);
+    let (a, b) = neighbours(&s0);
+    let mut s = battles_on(duel(a, b));
+    let mut r = (*s.rules).clone();
+    r.marshals.dead_stay_dead = true;
+    s.rules = Arc::new(r);
+    s.armies[a as usize] = 3;
+    s.marshals[0].units = 2;
+    s.armies[b as usize] = 20;
+    let mut ev = Vec::new();
+    s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut Fixed(false), &mut ev).unwrap();
+    assert!(ev.contains(&Event::MarshalLost { player: 0, marshal: 0, territory: a, fate: Some(Fate::Killed) }));
+    assert_eq!(s.marshals[0].away, u8::MAX, "never returns");
+    // Play on: the marshal never comes back.
+    let mut dice = RngDice::for_game(3);
+    for _ in 0..400 {
+        if s.result.is_some() {
+            break;
+        }
+        let a = s.legal_actions().iter().copied().find(|a| matches!(a, Action::EndAttack | Action::EndTurn)).unwrap_or(s.legal_actions()[0]);
+        s.apply(a, &mut dice, &mut ()).unwrap();
+        assert_eq!(s.marshals[0].territory, None);
+    }
+}
+
 /// Under forage limits a joined army follows the lead into the conquered territory only if
 /// the territory can feed it (its train included).
 #[test]

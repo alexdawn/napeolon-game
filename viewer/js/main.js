@@ -1,10 +1,10 @@
 // Entry point: loading (URL params, file pickers, drag-and-drop) and wiring the views together.
-import { parseLog, Replay, seatCount, makeNamer, indexMap, describeAction } from './log.js';
+import { parseLog, Replay, seatCount, makeNamer, nationsOf, indexMap, describeAction, victoryCities } from './log.js';
 import { MapView, fallbackMap } from './map.js';
 import { LineChart } from './chart.js';
 import { Timeline } from './timeline.js';
 import { ActionLog, DecisionPanel, PlayerLegend, RegionLegend, ResultBanner, resultText } from './panels.js';
-import { seatColor } from './colors.js';
+import { seatColor, setSeatColours } from './colors.js';
 import { AttitudePanel } from './attitudes.js';
 import { turnGroups, buildTrail, summarizeTurn } from './trail.js';
 import { analyzeShapes, isShapesFile, shapesPathFor } from './shapes.js';
@@ -302,7 +302,9 @@ function start(initialPos) {
   app.replay = new Replay(log, { interval: 64, onWarn: (m) => { replayWarnings.push(m); console.warn('[log] ' + m); } });
   console.info(`[viewer] replay built: ${app.replay.snapshots.length} snapshots in ${(performance.now() - t0).toFixed(0)} ms`);
   app.nSeats = seatCount(log);
-  app.namer = makeNamer(map, log.header);
+  // Scenario logs name their nations and colour them (old logs: seat slots).
+  setSeatColours(nationsOf(log)?.map((n) => n.colour) ?? null);
+  app.namer = makeNamer(map, log.header, log.setup);
   app.groups = turnGroups(log.actions);
   app.turnStarts = app.groups.starts;
   let shapeInfo = null;
@@ -323,7 +325,10 @@ function start(initialPos) {
   ui.app.hidden = false;
   mapView.setMap(map, app.namer, shapeInfo);
   mapView.header = log.header; // marshal ruleset: rules for army trains in tooltips
+  const cities = victoryCities(log); // scenario logs: victory cities (star, label, VP count)
+  mapView.setVictoryCities(cities);
   playerLegend.setPlayers(h, app.nSeats, app.namer);
+  playerLegend.setVictoryCities(cities);
   attitudePanel.setPlayers(h, app.nSeats, app.namer, { color: seatColor });
   regionLegend.setMap(map);
   chart.setData(log.turnEnds, app.nSeats, app.namer);

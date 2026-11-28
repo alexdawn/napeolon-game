@@ -193,7 +193,7 @@ impl GreedyAgent {
             .neighbours(t)
             .iter()
             .filter(|&&n| s.owner[n as usize] != me)
-            .map(|&n| s.armies[n as usize] - 1 + s.reinforcement(s.owner[n as usize]))
+            .map(|&n| s.armies[n as usize].saturating_sub(1) + s.reinforcement(s.owner[n as usize]))
             .max()
             .unwrap_or(0);
         if !self.cfg.inv_hold_all {
@@ -206,7 +206,7 @@ impl GreedyAgent {
             .neighbours(t)
             .iter()
             .filter(|&&n| s.owner[n as usize] != me)
-            .map(|&n| s.armies[n as usize] - 1)
+            .map(|&n| s.armies[n as usize].saturating_sub(1))
             .sum();
         let income = s
             .map
@@ -391,7 +391,7 @@ impl GreedyAgent {
                 .sea_coasts(zone)
                 .iter()
                 .filter(|&&t| s.owner[t as usize] == me)
-                .map(|&t| s.armies[t as usize] - 1)
+                .map(|&t| s.armies[t as usize].saturating_sub(1))
                 .sum(),
             escort_need: 0,
             escort_have: sea.fleets(me, zone),
@@ -613,7 +613,7 @@ impl GreedyAgent {
                             .iter()
                             .copied()
                             .filter(|&t| s.owner[t as usize] == me)
-                            .map(|t| (t, (s.armies[t as usize] - 1).saturating_sub(self.inv_threat(s, &sea, t).ceil() as u32)))
+                            .map(|t| (t, s.armies[t as usize].saturating_sub(1).saturating_sub(self.inv_threat(s, &sea, t).ceil() as u32)))
                             .filter(|x| x.1 > 0)
                             .max_by_key(|x| (x.1, std::cmp::Reverse(x.0)));
                         if let Some((from, spare)) = best {
@@ -636,7 +636,7 @@ impl GreedyAgent {
                 let (from, count) = s
                     .owned_by(me)
                     .filter(|&t| t != port && comp[t as usize] == comp[port as usize] && !s.map.is_coast(t, zone))
-                    .map(|t| (t, (s.armies[t as usize] - 1).saturating_sub(self.inv_threat(s, &sea, t).ceil() as u32)))
+                    .map(|t| (t, s.armies[t as usize].saturating_sub(1).saturating_sub(self.inv_threat(s, &sea, t).ceil() as u32)))
                     .filter(|x| x.1 > 0)
                     .max_by_key(|x| (x.1, std::cmp::Reverse(x.0)))?;
                 let a = Action::Fortify { from, to: port, count };
@@ -665,7 +665,7 @@ impl GreedyAgent {
             let gather: u32 = s
                 .owned_by(me)
                 .filter(|&t| comp[t as usize] == comp[port as usize])
-                .map(|t| s.armies[t as usize] - 1)
+                .map(|t| s.armies[t as usize].saturating_sub(1))
                 .sum::<u32>()
                 / 2;
             let transports = s
@@ -903,7 +903,7 @@ impl GreedyAgent {
                 let a = Action::Load {
                     ship: sh.id,
                     from,
-                    count: (cap - sh.cargo).min(s.armies[from as usize] - 1),
+                    count: (cap - sh.cargo).min(s.armies[from as usize].saturating_sub(1)),
                 };
                 legal_has(&a).then_some(a)
             }
@@ -919,7 +919,7 @@ impl GreedyAgent {
                     })
                     .map(|t| {
                         let reserve = self.inv_threat(s, &sea, t).ceil() as u32;
-                        (t, (s.armies[t as usize] - 1).saturating_sub(reserve))
+                        (t, s.armies[t as usize].saturating_sub(1).saturating_sub(reserve))
                     })
                     .filter(|x| x.1 > 0)
                     .max_by_key(|x| (x.1, std::cmp::Reverse(x.0)))?;

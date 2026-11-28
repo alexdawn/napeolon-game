@@ -14,6 +14,7 @@ pub mod mapgen;
 pub mod naval;
 pub mod rng;
 pub mod rules;
+pub mod scenario;
 pub mod units;
 
 pub use action::{Action, EndReason, Event, EventSink, PlayerId, UnitLosses};
@@ -23,5 +24,5 @@ pub use map::{Map, MapDef, SeaId, TerritoryId};
 pub use marshal::{ArmyBattle, Fate, Marshal, MarshalId, Skill};
 pub use naval::{NavalOdds, Ship, ShipId, ShipKind};
 pub use rng::Rng;
-pub use rules::RulesConfig;
+pub use rules::{RulesConfig, ScenarioRules};
 pub use units::{Kinds, UnitKind};

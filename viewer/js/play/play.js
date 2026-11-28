@@ -6,11 +6,11 @@
 // playback reaches the end and a human is prompted, a full-screen cover ("Start <name>'s turn")
 // is shown if a new human turn begins; only after it is clicked are that player's cards shown
 // and the board interactive.
-import { emptyLog, appendLines, Replay, seatCount, makeNamer, describeAction } from '../log.js';
+import { emptyLog, appendLines, Replay, seatCount, makeNamer, nationsOf, describeAction } from '../log.js';
 import { MapView } from '../map.js';
 import { LineChart } from '../chart.js';
 import { ActionLog, PlayerLegend, RegionLegend, resultText } from '../panels.js';
-import { seatColor } from '../colors.js';
+import { seatColor, setSeatColours } from '../colors.js';
 import { turnGroups, buildTrail, summarizeTurn } from '../trail.js';
 import { loadMapWithShapes, fillChartLegend } from '../common.js';
 import { Controller, promptMode, needsCover, turnKey, holdTime } from './controller.js';
@@ -184,7 +184,8 @@ async function initBoard() {
     throw e;
   }
   g.map = loaded.map;
-  g.namer = makeNamer(g.map, header);
+  setSeatColours(nationsOf(g.log)?.map((n) => n.colour) ?? null);
+  g.namer = makeNamer(g.map, header, g.log.setup);
   g.replay = new Replay(g.log, { interval: 64, onWarn: (m) => console.warn('[play] ' + m) });
   g.groups = turnGroups(g.log.actions);
   mapView.setMap(g.map, g.namer, loaded.shapeInfo);

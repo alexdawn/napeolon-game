@@ -146,6 +146,36 @@ pub struct GreedyConfig {
     /// pursuit and the cavalry screen (`greedy_units`; 0 ignores them).
     #[serde(skip_serializing_if = "is_default_raise_retreat")]
     pub raise_retreat: f64,
+    /// Weight on keeping the territory compact: a conquest scores this much more for each of
+    /// our border territories it removes (a neighbour that becomes interior), and this much
+    /// less if the conquered territory itself becomes a border. 0 is off.
+    #[serde(skip_serializing_if = "is_zero_f")]
+    pub compact_weight: f64,
+    /// Victory cities (scenario rule `victory_vp`): a city is worth this many territories
+    /// more as a target, and its defence pressure counts `1 + vp_weight / 3` times. Taking
+    /// the city that reaches the sudden-death VP, or one from a player at it, is worth
+    /// `VP_DECISIVE` more. Only matters when victory cities are in play.
+    #[serde(skip_serializing_if = "is_default_vp_weight")]
+    pub vp_weight: f64,
+    /// Trade zones (scenarios): a fleet move that gains us a zone's income, or takes it from
+    /// an enemy (half weight), scores `trade_weight` per income point; leaving a zone we
+    /// collect costs the same ("hold or raid trade"). Only matters with trade zones.
+    #[serde(skip_serializing_if = "is_default_trade_weight")]
+    pub trade_weight: f64,
+}
+
+pub(crate) const VP_WEIGHT: f64 = 3.0;
+pub(crate) const VP_DECISIVE: f64 = 10.0;
+pub(crate) const TRADE_WEIGHT: f64 = 2.0;
+fn is_default_vp_weight(x: &f64) -> bool {
+    *x == VP_WEIGHT
+}
+fn is_default_trade_weight(x: &f64) -> bool {
+    *x == TRADE_WEIGHT
+}
+
+fn is_zero_f(x: &f64) -> bool {
+    *x == 0.0
 }
 
 pub(crate) const RAISE_RETREAT: f64 = 0.3;
@@ -251,6 +281,9 @@ impl Default for GreedyConfig {
             inv_safety: 1.0,
             raise: true,
             raise_retreat: RAISE_RETREAT,
+            compact_weight: 0.0,
+            vp_weight: VP_WEIGHT,
+            trade_weight: TRADE_WEIGHT,
         }
     }
 }
@@ -331,6 +364,11 @@ impl GreedyAgent {
             v += self.cfg.break_weight * bonus;
             say(&|| "breaks enemy region".into());
         }
+        if self.cfg.compact_weight != 0.0 {
+            let d = border_change(s, me, to);
+            v -= self.cfg.compact_weight * d as f64;
+            say(&|| format!("border change {d:+}"));
+        }
         if !s.conquered_this_turn {
             v += self.cfg.card_value;
             say(&|| "earns card".into());
@@ -338,6 +376,15 @@ impl GreedyAgent {
         if s.territory_count[owner as usize] == 1 {
             v += self.cfg.elimination_value + s.hands[owner as usize].len() as f64;
             say(&|| "eliminates player".into());
+        }
+        if self.cfg.vp_weight != 0.0 && s.vp_cities().contains(&to) {
+            v += self.cfg.vp_weight;
+            let need = s.rules.scenario_rules.victory_vp;
+            if s.vp(me) + 1 >= need || (!s.is_minor(owner) && s.vp(owner) >= need) {
+                v += VP_DECISIVE;
+                say(&|| "decides victory cities".into());
+            }
+            say(&|| "victory city".into());
         }
         if let Some(att) = &self.att {
             let m = att.attack_mult(me, owner);
@@ -435,7 +482,10 @@ impl GreedyAgent {
             .map(|&n| self.blitz_score(s, a - 1, n, None).0)
             .fold(0.0, f64::max);
         let thr = self.total_threat(s, v, t);
-        let pressure = (thr / (s.armies[t as usize] as f64 + 1.0)).min(3.0);
+        let mut pressure = (thr / (s.armies[t as usize] as f64 + 1.0)).min(3.0);
+        if self.cfg.vp_weight != 0.0 && s.vp_cities().contains(&t) {
+            pressure *= 1.0 + self.cfg.vp_weight / 3.0;
+        }
         let staging = if v.is_some() { self.staging_bonus(s, v, t, count) } else { 0.0 };
         let mut score = best_attack + self.cfg.defence_weight * pressure + staging;
         if s.rules.forage.enabled {
@@ -703,6 +753,12 @@ impl GreedyAgent {
         if let Some(l) = self.best_level_up(s, legal) {
             return Choice::Fixed(l);
         }
+        // Scenario reforms: before an invasion plan spends the pool (after any trade).
+        if matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) && best_trade(s, legal).is_none() {
+            if let Some(r) = crate::util::reform_action(s, legal) {
+                return Choice::Fixed(r);
+            }
+        }
         // Invasion plan: its action first; otherwise normal play doesn't load or build
         // transports, and leaves the plan's ships alone.
         let inv = self.inv_override(s, legal);
@@ -726,12 +782,18 @@ impl GreedyAgent {
                 if let Some(t) = best_trade(s, legal) {
                     return Choice::Fixed(t);
                 }
+                if let Some(r) = crate::util::reform_action(s, legal) {
+                    return Choice::Fixed(r);
+                }
                 if let Some(r) = self.raise_action(s, legal) {
                     return Choice::Fixed(r);
                 }
                 Choice::Scored(self.placement_candidates(s, legal, s.pool, explain))
             }
             Phase::PlaceAfterTrade => {
+                if let Some(r) = crate::util::reform_action(s, legal) {
+                    return Choice::Fixed(r);
+                }
                 if let Some(r) = self.raise_action(s, legal) {
                     return Choice::Fixed(r);
                 }
@@ -788,8 +850,16 @@ impl GreedyAgent {
             }
             _ => Vec::new(),
         };
+        let reform = if trade.is_none() { crate::util::reform_action(s, legal) } else { None };
         for &a in legal {
             let score = match a {
+                Action::Reform => {
+                    if reform.is_some() {
+                        TRADE_SCORE
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
                 Action::TradeCards { .. } => {
                     if Some(a) == trade {
                         TRADE_SCORE
@@ -1064,4 +1134,18 @@ mod tests {
             }
         }
     }
+}
+
+/// Change in the number of `me`'s border territories (territories with an enemy neighbour)
+/// if `me` took `to`: +1 if `to` would be a border, minus each neighbour of ours whose only
+/// enemy neighbour was `to`.
+pub(crate) fn border_change(s: &GameState, me: PlayerId, to: TerritoryId) -> i32 {
+    let nb = s.map.neighbours(to);
+    let mut d = nb.iter().any(|&n| s.owner[n as usize] != me) as i32;
+    for &n in nb {
+        if s.owner[n as usize] == me && s.map.neighbours(n).iter().all(|&x| x == to || s.owner[x as usize] == me) {
+            d -= 1;
+        }
+    }
+    d
 }

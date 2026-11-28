@@ -184,6 +184,8 @@ export class NewGameForm {
       let extra;
       try { extra = JSON.parse(raw); } catch (e) { throw new Error(`advanced rules: invalid JSON (${e.message})`); }
       if (!extra || typeof extra !== 'object' || Array.isArray(extra)) throw new Error('advanced rules: expected a JSON object');
+      // A named preset (e.g. {"preset": "napoleonic-europe"}) brings its own setup and cards.
+      if (extra.preset) return extra;
       Object.assign(r, extra);
     }
     return r;

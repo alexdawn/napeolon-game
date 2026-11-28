@@ -224,6 +224,9 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0
 .terr .count { font-weight: 700; fill: #fff; text-anchor: middle; dominant-baseline: central;
   paint-order: stroke; stroke: rgb(0 0 0 / 35%); stroke-width: 2.5px; }
 .terr.eliminated-owner circle.body { opacity: 0.6; }
+/* victory cities (scenario logs) */
+.terr .vp-star { fill: #f5c518; stroke: rgb(0 0 0 / 55%); stroke-width: 1px; paint-order: stroke; dominant-baseline: central; pointer-events: auto; }
+.name.vp-name { font-weight: 700; }
 /* trail marks (see js/trail.js + js/map.js) */
 .mark { cursor: pointer; transition: opacity 0.15s; }
 .tr-glow { fill: var(--hl); opacity: 0.1; }

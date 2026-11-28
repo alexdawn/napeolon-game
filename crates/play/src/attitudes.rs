@@ -9,7 +9,7 @@ use serde::Deserialize;
 /// The attitude part of a new-game request (flattened into `NewGame`).
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct AttitudeOptions {
-    /// `easy`, `normal` or `hard`: how AIs treat human seats. Missing or `off`: no attitudes
+    /// `easy`, `normal`, `hard` (unbiased) or `expert`: how AIs treat human seats. Missing or `off`: no attitudes
     /// (unless an AI spec asks for them itself).
     #[serde(default)]
     pub difficulty: Option<String>,
@@ -23,7 +23,7 @@ impl AttitudeOptions {
     pub fn difficulty(&self) -> Result<Option<Difficulty>, String> {
         match self.difficulty.as_deref().map(str::trim) {
             None | Some("") | Some("off") => Ok(None),
-            Some(s) => Difficulty::parse(s).map(Some).ok_or_else(|| format!("unknown difficulty '{s}' (easy, normal, hard or off)")),
+            Some(s) => Difficulty::parse(s).map(Some).ok_or_else(|| format!("unknown difficulty '{s}' (easy, normal, hard, expert or off)")),
         }
     }
 
@@ -81,6 +81,9 @@ mod tests {
         let off = AttitudeOptions::default();
         assert_eq!(off.ai_spec("greedy", 1, 3).unwrap(), "greedy");
         assert!(AttitudeOptions { difficulty: Some("brutal".into()), ..Default::default() }.difficulty().is_err());
+        for d in ["easy", "normal", "hard", "expert"] {
+            assert!(AttitudeOptions { difficulty: Some(d.into()), ..Default::default() }.difficulty().unwrap().is_some());
+        }
         let bad = AttitudeOptions { difficulty: Some("hard".into()), personalities: vec![Some("x".into())] };
         assert!(bad.ai_spec("greedy", 0, 1).is_err());
     }

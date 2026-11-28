@@ -2,6 +2,17 @@
 
 What has been built, measured and concluded, in date order. Goals, techniques and the roadmap stay in `plan.md`; its "Status and next steps" section is the current to-do list.
 
+## Standard analysis setup (since 2026-11-27, branch `difficulty`)
+
+Use this for routine experiments unless a question needs something else; the dated sections below used other setups and say so.
+
+- **Maps:** twin-seas, gen-1-42, gen-2-42, japan-provinces; 4 players.
+- **Rules:** the standard rules, `RulesConfig::standard()`: the defaults with **fixed card bonuses**. The arena and the play server use them when no rules are given, and any `--rules` JSON without `card_bonus` means fixed cards. Escalating cards stay available (`{"card_bonus":"escalating"}`), but are no longer a main mode until a mercenaries mechanic replaces them. `RulesConfig::default()` in the engine is still escalating, so stored rules, golden logs and tests keep their meaning.
+- **Field:** greedy (the simple reference: heuristics against planning), wolf (the plan-based literature baseline and the strongest heuristic), and P = `mcts:selection=puct,rollout_policy=greedy,eval=learned` (search, 500 iterations). With 4 seats the fourth is the agent under test (or a second greedy for a baseline). hahn, aggressive, passive and random stay in the code for tests and as occasional references, but are not in the default fields; aggressive's style may come back as a personality.
+- **Game counts** (duplicate format, every seat rotation): heuristic-only fields 50 deals per map (800 games with 4 distinct agents; seconds); fields with MCTS 12 deals per map (192 games, about 3–10 minutes on 15 threads) for screening, 24–48 for conclusions. Standard errors: ±0.017 on a 0.5 rate at 800 games, ±0.035 at 192.
+- **Output:** `--logs --no-trace`, logs gzipped (`pigz`), `results.csv` kept; summaries to files.
+- **Difficulty calibration** uses the same maps and rules with a greedy stand-in marked as human (`greedy:human=LEVEL`) against field H (greedy neutral, wolf neutral, greedy vengeful) and field M (P, greedy, wolf, all neutral); see docs/attitudes.md.
+
 ## Phase 1: engine, agents, arena (2026-11-21)
 
 ### Built
@@ -789,3 +800,210 @@ Full design, parameters and tables: docs/attitudes.md. Each AI keeps βᵢⱼ to
 ## Merge and cleanup (2026-11-27)
 
 Merged `human-naval`, `naval-heuristics`, `napoleonic` and `attitudes` into master; all worktrees removed and the merged branches deleted. Each worktree's `runs/` folder (git-ignored results) moved to `runs/worktrees/<name>/`, so paths quoted in the sections above as `runs/x` from those branches are now `runs/worktrees/<branch>/x` (e.g. attitudes' `runs/att/` is `runs/worktrees/attitudes/att/`). All logs there are gzipped.
+
+## Difficulty levels, fixed cards as standard, greedy's big stacks (2026-11-27, branch `difficulty`)
+
+### Greedy's big-stack bug
+
+`BattleOdds::expected_survivors` clamped both sides to the 80-army table, so a blitz with more than about 100 armies was charged nearly all its armies as losses and greedy never made it. Measured first on the clamped build (`runs/diff/bug-old-*`, fixed cards, the four usual maps; `runs/diff/stacks.py` rebuilds the board from the logs):
+
+| field (fixed cards) | games | games with a stack > 81 | median / p90 / max largest stack | greedy attack decisions with a clamped candidate |
+|---|---|---|---|---|
+| greedy vs wolf (2 + 2) | 800 | 4.5% | 39 / 71 / 11,716 | 0.82% |
+| greedy only | 800 | 7.0% | 39 / 72 / 11,458 | 0.99% |
+| greedy ×2, wolf, P | 192 | 2.6% | 39 / 68 / 9,166 | 0.57% |
+
+Big stacks are rare, as expected, but where they occur they stall the game: the 11,000-army stacks are turn-limit games, which are exactly the games where the clamp kept greedy from attacking.
+
+**Fix:** beyond the table, when the other side fits in half the table, the battle is the table's `max` battle with the extra armies added to the big side (exact while the big side keeps rolling its full dice); otherwise both sides are scaled down as `p_win` already did, and the survivors scaled back up. A test checks a 40-army table against a 240-army one within 10% of the losses. `p_win` is unchanged.
+
+Effect, paired seeds, clamped → fixed:
+
+| field | cards | games | outcome changed | turn-limit games |
+|---|---|---|---|---|
+| greedy vs wolf | fixed | 800 | 0.6% | 5 → 0 |
+| greedy only | fixed | 800 | 3.3% | 26 → 0 |
+| greedy ×2, wolf, P | fixed | 192 | 1.0% | 1 → 0 |
+| greedy vs wolf | escalating | 800 | 22.5% | 57 → 18 |
+| greedy only | escalating | 800 | 59.5% | 462 → 162 (58% → 20%) |
+
+Scores barely move (greedy vs wolf .428 → .429; P .936 → .936). Under fixed cards the fix removes every turn-limit game in these fields. No golden log changed (no battle in the golden games goes beyond the table). Wolf, the naval invasion planner and retreat odds also call `expected_survivors`, so they get the same correction.
+
+### Difficulty: four levels, MCTS mercy, fixed-card calibration
+
+Details and tables: docs/attitudes.md ("Difficulty" and "Calibration with fixed cards").
+
+- **Levels:** Easy, Normal (the default), Hard, Expert. **Hard is unbiased**: each AI treats a human exactly as another AI, with its own personality. **Expert** is the old Hard (rest −0.15, [−0.4, −0.05], leader × 1.5). Easy is now rest 0.3, [0.15, 0.6], leader × 0.5; Normal rest 0, [−0.3, 0.3], leader × 0.6 (both slower to trust, quicker to blame).
+- **MCTS mercy:** the utility term can't make MCTS spare a human (in the final duel `pᵢ + w·pⱼ` ranks moves as pᵢ does for any w < 1; scaling β ×10 for MCTS moved Easy from .10 to .13). Biased levels add a root term instead: root actions attacking the human are credited `mercy · max(0, 1 − p_h/0.9) · (1 − pᵢ) · max(0, 1 + β − leader·L_h)` less (Easy 0.5, Normal 0.9, Hard and Expert 0). The (1 − pᵢ) factor lets a dominant AI finish: a constant penalty sent 64% of games to the turn limit.
+- **Calibration** (greedy stand-in as human, fixed cards; H = greedy, wolf, greedy heuristic AIs, 800 games; M = P, greedy, wolf, 384 games): Easy .627 / .641, Normal .246 / .247, Hard .145 / .031, Expert .062 / .005 (no attitudes: .179 / .005). Open: a wolf-heavy field (H2) gives much weaker levels (Easy .26, Normal .11, Hard .14).
+
+### Fixed cards as the standard rules
+
+`RulesConfig::standard()` (the defaults with fixed cards) is what the arena (`play`, `tournament`) and the play server use when no rules are given, and `RulesConfig::from_json_standard` fills any partial rules JSON from it, so a JSON without `card_bonus` means fixed cards. The play form defaults to Fixed. `RulesConfig::default()` stays escalating: changing it would silently reinterpret every stored `--rules '{}'`, rules block and map ruleset written so far (serde fills missing fields from `Default`), and would need the golden logs and many engine tests pinned to escalating; keeping the engine default and switching the setup layer touches three call sites and no golden. `arena bench` and the arena's position sampler keep the engine default, so throughput numbers stay comparable.
+
+### Standard field
+
+greedy, wolf and P (see "Standard analysis setup" at the top). hahn, aggressive, passive and random stay for tests and occasional reference. No tracked script defined a default field (the tournament scripts live in the untracked `runs/`); the README example now uses the standard setup.
+## Greedy on Europe, and the Europe design (2026-11-27, branch `europe`)
+
+The design for the thematic Europe game (seven nations, 1805 starts, neutrals, sea-zone trade income, the `napoleonic-europe` preset, victory cities, a phased plan) is in `docs/europe.md`, updated with the user's decisions of 2026-11-28 (recorded in `plan.md` on master). The scenario phases haven't started.
+
+**Greedy's weakness, with fixed cards.** Setup: 2 greedy against 2 of the opponent, 4 players, random deal, fixed cards, 60 deals = 120 games per cell (±0.025), seed 5. "Plain" = Risk rules; "nap" = forage, marshals, battles and units on. Script: `runs/eu/matrix.sh`; all rows are in `runs/eu/summary.txt`.
+
+- **It isn't specific to Europe under fixed cards.** The earlier Europe numbers (0.419 and 0.38 against hahn) used escalating cards. With fixed cards, default greedy *beats* hahn on both Europe maps in plain rules (0.514, 0.538). It loses to wolf everywhere except twin-seas, and worst on gen-1-42 (0.375).
+- **Diagnosis from traces** (`tools/agent_profile.py` and two scratch scripts, 40 logged plain Europe games against wolf):
+  - Greedy leads in income at round 3 in 21 of 40 games, but converts only 6 of them. By round 9 wolf leads 28 to 10 (income 10.1 against 6.0).
+  - Greedy is the first player out in 28 of 40 games.
+  - **The cause is shape, not valuation or placement:** 89% of greedy's territories are borders, against 70% for wolf. Its armies are scattered in stacks of 2–3, with the largest stack 12% of its armies (wolf's is 17%).
+  - Every conquest with P(win) ≥ 0.6 scores at least 1 − loss, so greedy chains into any weak neighbour and ends up spread thin and indefensible. It never completes regions, while wolf's cluster and enemy-neighbour features keep its territory compact.
+- **Parameter sweeps don't fix it** (all within ±0.04 of default against wolf): `attack_threshold` 0.5 or 0.75; `card_value` 0.5 or 3; `defence_weight` 1.5; `loss_cost` 0.4. Moving every army forward when occupying (instead of greedy's split by threat): +0.04 on Europe, no change elsewhere.
+- **New option `compact_weight`** (`greedy.rs`, `border_change`): a conquest scores `compact_weight` less if the conquered territory becomes a border, and `compact_weight` more for each of our borders it turns interior. Default 0, so logs and golden hashes are unchanged.
+  - Weights 0.75–1.25 are all good; 2 is too much (greedy stops expanding: Europe 0.29).
+  - With it, `attack_threshold` 0.7 helps too (alone it doesn't).
+  - The mechanism checks out (plain Europe against wolf, 40 games): borders 89% → 76% of greedy's territories, income at round 9 6.0 → 9.3, first out 28 → 16 of 40.
+
+| rules | map | vs wolf: default | c1 | **c1t7** | vs hahn: default | c1 | **c1t7** |
+|---|---|---|---|---|---|---|---|
+| plain | europe-napoleonic | .406 | .490 | **.515** | .514 | .601 | **.635** |
+| plain | europe-naval | .432 | .493 | **.535** | .538 | .640 | **.610** |
+| plain | twin-seas | .526 | .546 | **.522** | .600 | .635 | **.656** |
+| plain | gen-1-42 | .375 | .487 | **.506** | .426 | .611 | **.640** |
+| nap | europe-napoleonic | .396 | .439 | **.493** | .551 | .597 | **.633** |
+| nap | europe-naval | .347 | .421 | **.426** | .572 | .632 | **.654** |
+| nap | twin-seas | .376 | .407 | **.499** | .528 | .592 | **.647** |
+| nap | gen-1-42 | .356 | .458 | **.478** | .549 | .629 | **.625** |
+
+c1 = `greedy:compact_weight=1`; c1t7 = `greedy:compact_weight=1,attack_threshold=0.7`.
+
+**Head to head, c1t7 against default greedy** (2 against 2, 120 games each; `runs/eu/h2h.txt`):
+- Fixed cards, plain rules: europe-napoleonic .615, europe-naval .613, twin-seas .578, gen-1-42 .628.
+- Fixed cards, nap rules: .599, .606, .601 and .621 on the same maps.
+- Escalating cards: europe-napoleonic .526, twin-seas .546, gen-1-42 .537.
+
+**Recommendation:** make `compact_weight=1, attack_threshold=0.7` greedy's default. It is better on every map and rule set measured. Not done here, because it changes the golden logs, MCTS's greedy rollouts and priors, the learned-evaluation training data and the `difficulty` branch's calibration (the same reason the stack-clamp fix in "Attitudes" was left out).
+
+**What remains:**
+- On europe-naval with nap rules, 103 of 120 games against wolf hit the turn limit, and greedy scores .43. The Napoleonic rules don't work with the naval rules yet (untyped cargo, no embarking marshals; `docs/europe.md`, section 2).
+- Against wolf, c1t7 is about even (.48–.53) rather than ahead.
+
+**Engine bug fixed: landings under unit types.** An amphibious landing subtracted plain losses from the territory total and left the defender's cavalry and artillery counts (and its armies' sizes) untouched. The infantry count (`armies − cavalry − artillery`) then underflowed, and garrison blitzes from that territory looped forever with 0 dice. One europe-naval nap game logged 6.4 million blitzes, and the first matrix run hung on it.
+- Now, with units on, a landing is fought with typed combat (cargo as infantry), and losses go through `take_home_losses`.
+- With marshals but no units, the armies on the coast are cut to the new total (`fix_units`).
+- Plain naval play is unchanged.
+- New test: `napoleonic_rules_on_a_naval_map_keep_unit_bookkeeping` (engine `tests/naval.rs`).
+
+## Europe 1805: phase 1 (2026-11-28, branch `europe`)
+
+Phase 1 of `docs/europe.md`: the 1805 scenario on `europe-naval`, with the second-round decisions (one scenario, trade zones, reforms, minor powers, transports of 3). Default play is unchanged (golden logs pass).
+
+**What was built:**
+- **Scenarios in the map file** (`MapDef.scenarios`, `crates/engine/src/scenario.rs`): nations per seat with names, colours, territories and armies, named marshals with army sizes, starting ships, reforms, minor powers and their goals, and trade zones. Names, not ids, so map rebuilds keep them. Written by `tools/mapbuild/naval_maps.py` (`EUROPE_1805`, `--only-europe`).
+- **`SetupMode::Scenario`** and the **`napoleonic-europe` preset** (`RulesConfig::preset`, `--rules napoleonic-europe` or `{"preset": ..., overrides}`): fixed cards, forage, marshals, battles, units, naval with transports of 3, 30 rounds.
+- **Minor powers, one seat each** (8: Sweden, Denmark, Hanover, Bavaria, Switzerland, Papal States, Naples, Sardinia), after the 7 majors, so 15 seats. The engine's seat limit is now 16 (was 8; the only limit found, also in the play server). A minor has its own income (home territories held, halved, rounded up), no cards (an eliminated player's cards go to the discard pile if a minor took the last territory), no placement, and a game is won when one major is left.
+- **The `minor` agent** (`crates/ai/src/minor.rs`): reinforces where threatened within forage limits, attacks only to retake home (1.5:1) or for its goal (Sweden: Norway at 2:1, at most one territory beyond home), never fortifies. MCTS plays minors with it, with no tree nodes, and counts its rollout horizon in major turns.
+- **Trade zones** (`GameState::zone_controller`, `trade_income`): a fleet there and no other player's fleet, plus a coast on the zone; checked at the start of the owner's turn, logged as `trade_income` events.
+- **Reforms** (`Action::Reform`, `Event::Reformed`): Russia −2 for 6 points, the Ottomans −1 for 4. Greedy, wolf and hahn reform when the penalty times the rounds left (capped at 10) exceeds the cost (`ai::util::reform_action`); greedy checks it before an invasion plan spends the pool. MCTS has it as a tree move.
+- **Results:** minors are left out of placements, `results.csv` (rows for major seats only), the arena's scores (draw-score survivors count majors only), `tools/rescore.py` (unchanged: it reads `results.csv`), `tools/fun_stats.py`, the learned evaluation's softmax, MCTS's evaluation and `arena features` rows. Tournaments rotate agents over the 7 major seats and add the minors per game (`arena::minor_seats`). Attitudes were not touched (`crates/ai/src/attitudes.rs` belongs to the `difficulty` branch): the minor agent has no attitude role, but the tracker still sees minor seats as players.
+- **Logs:** the header marks minor players (`"minor": true`); the setup line has `scenario`, `nations`, `marshal_names`, `ships` and `trade_zones` (`docs/log-format.md`). The viewer and the play page name and colour seats by nation (minors in greys), and read the starting ships; old logs work as before. Sample: `viewer/samples/europe-1805-s5.jsonl` (8 rounds); test `viewer/test/scenario.test.mjs`.
+- **Tests:** `crates/engine/tests/scenario.rs` (setup matches the scenario, trade control and income cases, reform, minor income, 20 random games with no minor cards and major-only placements, presets) and `scenario_tournament_rotates_majors_and_adds_minors` (arena: rotation, minor seats, log header, resume).
+- **New tool:** `tools/europe_stats.py` (per-nation place score, by agent; game length; minors attacked, taken, retaken; trade income by zone and gainer; reform timing; Britain invaded).
+
+**Measurements** (script `runs/europe1/run.sh`; summaries in `runs/europe1/*/summary.txt`). Place score is (6 − place) / 6 over the 7 majors, so 0.5 is average.
+
+| nation | 7 greedy (200 games) | 7 greedy, 100 rounds (100) | mixed field (210) |
+|---|---|---|---|
+| France | 0.358 | 0.382 | 0.436 |
+| Britain | **0.816** | **0.860** | **0.742** |
+| Austria | **0.164** | **0.167** | **0.243** |
+| Prussia | **0.247** | **0.220** | **0.306** |
+| Russia | 0.590 | 0.567 | 0.495 |
+| Spain | 0.640 | 0.630 | **0.673** |
+| Ottomans | **0.685** | **0.675** | 0.605 |
+
+Mixed field: greedy, wolf and `mcts:eval=learned,iterations=100`, 30 deals in all 7 rotations. Agent scores: wolf 0.617, MCTS 0.527, greedy 0.403 (draw scores 0.590, 0.565, 0.396). Per nation and agent (greedy / MCTS / wolf): France .32/.46/.58, Britain .78/.67/.76, Austria .16/.37/.24, Prussia .12/.48/.41, Russia .38/.46/.70, Spain .56/.65/.87, Ottomans .51/.60/.76.
+
+- **Balance:** outside the 0.35–0.65 target, Britain is far too strong and Austria and Prussia too weak in every field; the Ottomans (greedy) and Spain (mixed) are a little high. Britain is safe behind the sea and greedy's landings take minor and coastal territory, while Austria and Prussia are the buffers everyone attacks. Britain wins 12 of the 14 conquests in 7-greedy games (in 25 rounds at the fastest, ending with 55 income).
+- **Game length:** with the 30-round limit, 93% (7 greedy) and 96% (mixed) of games hit it; mean 30.6–30.8 rounds. With a 100-round limit (7 greedy), 63% still hit it; the decided games end at 26–100 rounds, 25 of the 37 won by Britain. Victory cities (phase 3) are needed to decide games.
+- **Minors** per game (7 greedy / mixed): 23.5 / 34.2 battles fought on minor territories; 10.1 / 12.7 minor territories taken by majors (France takes most: 4.3 / 5.2); minors retake 1.3 / 2.1 territories; 0.5 / 0.4 goal captures (Sweden into Norway); 5.6 / 6.6 of the 8 minors are eliminated by round 30 (7.3 by round 100). The minors slow the first rounds but don't last.
+- **Trade income** (turns paid per game, 30 rounds): Britain keeps the Channel 24 / 23 turns and the North Sea 20 / 15, but the North Atlantic only 10 / 9, because its fleet leaves the zone (greedy's fleet jobs ignore trade). Spain holds the Iberian Atlantic only 1.8 turns with 7 greedy (8.0 in the mixed field); Britain's fleets take it 1.6 turns. Captures by others are rare (Spain 1.0 turns of the Channel in the mixed field; Russia and the Ottomans each about 2 turns in 100-round games).
+- **Reforms:** greedy and wolf reform Russia in round 1 every game (6 points: its whole first turn). The Ottomans reform in round 4–5 on average (up to 11): they usually lose a territory of the Ottoman Empire before their first turn, and with the region bonus gone the pool is below 4. MCTS reforms much less (Russia 23 of 60 games, mean round 8; Ottomans 26 of 60, round 14).
+- **Britain invaded** (a British Isles territory taken): 90 of 200 (7 greedy), 70 of 210 (mixed). The target was "possible but rare"; this is with transports of 3 and untyped cargo.
+- **MCTS cost:** about 20 s per game for each MCTS seat at 100 iterations on a loaded machine; no illegal actions or crashes after the fixes below.
+
+**Rule interactions found:**
+- A minor holding none of its home has 0 income, and the engine offered `place 0`: such a turn now starts in the attack phase (only possible for minors).
+- A minor that took a major's last territory inherited its cards, which led to the same `place 0` with cards in hand (it crashed an MCTS run): minors now never take cards.
+- `arena features` can't replay naval games with unit types (unit types diverge at the first typed landing), with or without the scenario. Pre-existing (untyped cargo, phase 4); no workaround needed for play.
+- Marshals can't embark and cargo is untyped (phase 4). Play is legal anyway; Britain lands garrison units only.
+
+**What's not done:** marshal names in the viewer's badges and action text; trade zones and reforms on the map; the play page's human controls for reform (human seats can't play marshals on any map yet, so the scenario isn't humanly playable); victory cities (phase 3); naval × Napoleonic (phase 4).
+
+## Europe 1805: phase 3 (2026-11-28, branch `europe`)
+
+Phase 3 of `docs/europe.md` (victory cities) together with the user's answers to the phase 1 findings (`docs/europe.md`, "Phase 3 decisions"). Default play is unchanged (golden logs pass); the `napoleonic-europe` preset now has victory cities on (`scenario_rules.victory_vp: 9`).
+
+**What was built:**
+- **Victory cities:** scenario field `victory_cities` (territory to city, 16 cities, capitals 1 VP like any city), rule `scenario_rules.victory_vp` (0 off; preset 9). Sudden death: a major power with at least 9 VP at the end of a round wins (`EndReason::Victory`, `winner` set; the most VP wins if several qualify). At the round limit, placements go by VP, then territories, then armies. `GameState::vp`, `vp_total`, `vp_cities`. The arena counts a Victory game as decisive (draw and decisive scores, the "hit the turn limit" count); `tools/rescore.py` already treated anything but `turn_limit` as decisive; `results.csv` writes `victory`.
+- **Trade VP (option):** `scenario_rules.trade_vp` VP per trade zone collected.
+- **The Americas:** off-map sea `West Indies` on `europe-naval` (no coasts, lanes to the North Atlantic and the Iberian Atlantic; last sea id, so other ids are unchanged), scenario field `colonies` (`{"West Indies": 2}`), paid to a controller with any port (`GameState::trade_port`). With `scenario_rules.colonies`, Britain's North Atlantic fleet starts in the West Indies (`ShipStart.colonial_sea`).
+- **Marshal options:** `marshals.battle_dice` (extra melee dice hitting on 2, `battle_dice` per level gained, `movement - 1 + supply + pending`, for the attacking lead marshal and the defending marshal; unit types only; `battle_p_win` counts them as extra infantry) and `marshals.dead_stay_dead` (killed marshals never return).
+- **Reform options:** `scenario_rules.reform_success` (a roll on the dice after paying; `reformed` event with `failed: true`; no roll at chance 1, so default games draw the same dice) and `scenario_rules.reform_cost_factor`. The heuristic rule (`ai::util::reform_action`) multiplies the payback by the success chance.
+- **Agents:** greedy's `vp_weight` (3: a city is worth 3 more territories as a target, 10 more when it reaches or blocks sudden death; defence pressure on own cities ×2) and `trade_weight` (2: the fleet job "hold or raid trade": a fleet move scores the trade income it gains, or denies an enemy at half weight, and leaving a zone we collect costs it). Both are new fields, only active with victory cities or trade zones, and left out of logs at default (greedy's existing defaults untouched). Features `vp_share` (built-in weight 3.0, hand-set) and `trade_share` (0, not fitted): learned-eval MCTS values VP through them; the shares evaluation adds the VP share at `w_income` weight when victory cities are on.
+- **Viewer:** a gold star on each victory city's territory, the city in its label, `★N VP` per nation in the player legend, "Victory cities" as the result reason, failed reforms in the action text. New sample `viewer/samples/europe-1805-s5.jsonl` (8 rounds, colonies on).
+- **Tests:** engine (`scenario.rs`: VP counts, sudden death at the end of the round only, VP tie-break at the limit, trade VP, colonies, risky and costlier reform; `marshals.rs`: dead marshals stay dead; `units.rs`: battle dice), viewer (`scenario.test.mjs`).
+- **Tools:** `tools/europe_stats.py` adds how games end, sudden-death winners, final VP, failed reforms, marshals killed and captured, army battles, and sea names.
+
+**Measurements, 7 greedy** (`runs/europe3/run.sh`, 400 games each, seed 41; summaries in `runs/europe3/*/summary.txt`). Place score (6 − place) / 6, target 0.35–0.65. "TL" is the share of games reaching round 30.
+
+| run | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott | Britain invaded |
+|---|---|---|---|---|---|---|---|---|---|---|
+| no VP, no trade job (phase 1 rules) | 96% | 30.9 | .362 | .843 | .170 | .226 | .583 | .627 | .691 | 194 |
+| no VP, trade job | 94% | 30.7 | .343 | .899 | .196 | .274 | .535 | .605 | .648 | 24 |
+| VP 9, no trade job | 40% | 25.2 | .390 | .758 | .161 | .193 | .612 | .702 | .685 | 65 |
+| **VP 9 (preset)** | **37%** | **26.1** | .350 | .819 | .228 | .158 | .562 | .717 | .666 | 12 |
+| VP 8 | 27% | 23.4 | .339 | .796 | .217 | .179 | .584 | .720 | .665 | 10 |
+| VP 9 + trade VP | 19% | 19.8 | .334 | **.919** | .216 | .168 | .556 | .671 | .635 | 8 |
+| VP 9 + colonies | 38% | 26.2 | .332 | .855 | .238 | .164 | .530 | .692 | .689 | 25 |
+| VP 9 + battle dice 1 | 44% | 26.5 | .345 | .810 | .203 | .180 | .561 | .718 | .684 | 15 |
+| VP 9 + battle dice 2 | 52% | 27.5 | .357 | .810 | .208 | .200 | .552 | .698 | .675 | 12 |
+| VP 9 + dead stay dead | 39% | 26.2 | .366 | .819 | .214 | .148 | .561 | .708 | .684 | 11 |
+| VP 9 + dice 1 + dead | 45% | 26.4 | .355 | .812 | .188 | .194 | .544 | .716 | .692 | 15 |
+| VP 9 + reform 50% | 40% | 25.9 | .328 | .802 | .254 | .188 | .527 | .725 | .676 | 10 |
+| VP 9 + reform cost ×2 | 40% | 26.4 | .353 | .822 | .246 | .262 | **.371** | .700 | .746 | 9 |
+
+- **Victory cities decide games:** the turn limit falls from 94% to 37% (27% at 8 VP), mean 26 rounds; sudden death comes at round 23 on average (earliest 7). Winners with the preset: Britain 79, Ottomans 72, Spain 52, Russia 41, Austria 5, France 1, Prussia 1 (of 251). Final VP per game: Britain 4.3, Spain 3.2, Ottomans 3.1, Russia 2.1, Austria 0.6, France 0.4, Prussia 0.2. France loses Paris, Amsterdam and Milan to everyone's pressure: greedy France is not the strong centre it should be (balance, phase 5).
+- **The trade job works:** Britain's North Atlantic is held 23–28 turns a game (was 9.5), Spain's Iberian Atlantic 5.5 (was 1.6). Side effect: British fleets now stay home, which nearly stops invasions of Britain (194 → 24 of 400 without VP, 65 → 12 with VP) and makes Britain stronger without VP. Few raids by others: the other powers have one or two fleets and greedy builds no fleets to raid.
+- **The Americas don't distract Britain with these agents:** Britain holds the West Indies 23 turns a game and gets stronger (.819 → .855; wins 139 of 250 sudden deaths). Spain raids it 0.5 turns a game, France never. Two variants tried and dropped: greedy building fleets to raid (`raid_build_value`: Britain .797 → .882 with colonies, and fewer decided games, because one new raider never reaches the attack threshold against Britain's fleets) and France's Biscay fleet starting in the West Indies too (Villeneuve, 1805; a scratch map: Britain .853, it brings a second fleet and wins the box back). France has no navy to raid with, and greedy won't build one.
+- **Stronger marshals make games less decisive, not more:** battle dice 1 and 2 raise the turn limit from 37% to 44% and 52%. The bonus also goes to defending marshals, who level from defensive wins, and agents' attack odds don't count it, so attacks on experienced defenders fail more. Permanent death changes nothing measurable (killed marshals ~5 a game, mostly late; a nation keeps the others).
+- **Reform:** at a 50% success chance agents still reform Russia at once (round 3.2 mean to succeed, 372 of 400 games; ~1 failure per game), with the Ottomans the same; Russia's score .562 → .527. At double cost (12 and 8) Russia reforms in only 91 of 400 games (round 6.9) and drops to .371, while the Ottomans (8 points) still reform in 398 games at round 6. The payback rule still says yes (2 × 10 > 12), but Russia's pool is 6 with the penalty, so it can reform only in a turn with card trades or more land: a doubled cost turns the reform from a first-turn tax into something Russia mostly never affords.
+- **Trade VP:** decides 81% of games, but Britain starts with 4 VP and wins 205 of 325: it amplifies the strongest nation. Not recommended now.
+
+**Measurements, mixed field** (greedy, wolf, `mcts:eval=learned,iterations=100`; 30 deals in all 7 rotations, 210 games each, seed 42; about 2.5 minutes a run):
+
+| run | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott | Britain invaded | greedy / MCTS / wolf |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| phase 1 (no VP, no trade job) | 96% | 30.8 | .436 | .742 | .243 | .306 | .495 | .673 | .605 | 70 | .403 / .527 / .617 |
+| **VP 9 (preset)** | **17%** | **21.2** | .353 | .623 | .231 | .302 | .557 | .775 | .659 | 17 | .420 / .525 / .595 |
+| VP 9 + battle dice 1 + dead stay dead | 19% | 21.1 | .392 | .627 | .210 | .271 | .565 | .783 | .652 | 10 | .409 / .536 / .600 |
+| VP 9 + colonies | 19% | 20.7 | .390 | .649 | .200 | .257 | .557 | .772 | .674 | 23 | .441 / .505 / .584 |
+| VP 9 + reform 50% | 20% | 21.5 | .371 | .647 | .223 | .275 | .546 | .785 | .652 | 19 | .420 / .521 / .600 |
+
+- With MCTS and wolf in the field, **83% of games end by sudden death**, at round 19 on average. Winners: Spain 67, Ottomans 47, Russia 41, France 11, Britain 5, Prussia 3, Austria 1. Britain's place score falls into the target (.62); Spain (.78) is now the strongest and Austria (.23) and Prussia (.30) stay weakest (balance, phase 5).
+- Colonies in the mixed field: Spain raids the West Indies 2.4 turns a game, the Ottomans 0.5, France 0.3; Britain holds it 13 turns and still gains (.623 → .649, sudden-death wins 5 → 15).
+- Marshal options: no measurable effect on decisiveness in the mixed field either (TL 17% → 19%).
+- Reform timing: MCTS reforms Russia in 22 of 60 games (round 9.5) and the Ottomans in 21 of 60 (round 15) with certain reform; with 50% risk, 12 of 60 (round 10.8, 2 failures) and 8 of 60 (11 failures). Greedy and wolf keep reforming early (Russia round 2.4–2.9 to succeed, about one failure in two games).
+
+**Recommendations:**
+1. **Victory cities at 9 VP: keep** (in the preset). They take the turn limit from 94–96% to 37% (7 greedy) and 17% (mixed). 8 VP decides more (27% with 7 greedy) if shorter games are wanted.
+2. **The Americas as built: keep off.** It's a gift to Britain, not a distraction: nobody has the fleets to raid it, and greedy won't build them. To make it work, one of: (a) a privateering rule (an enemy fleet in the box, even outnumbered, stops Britain's colonial income without needing to win a battle), so a single French or Spanish fleet distracts several British ones; (b) give France and Spain colonial squadrons and teach greedy to build raiders (tried: one raider never reaches the attack threshold, so it needs (a) or group fleets from phase 4); (c) wait for phase 4 (ship groups) and redo.
+3. **Stronger marshals (battle dice): don't adopt.** They make games less decisive (TL 37% → 44% at 1 die, 52% at 2), because defending marshals level too and agents' attack odds ignore the bonus. An attacker-only bonus would be the variant to try if wanted. **Dead stay dead: neutral** (no measurable effect); adopt only for flavour.
+4. **Trade:** keep greedy's hold-or-raid job (it holds the North Atlantic 23 turns a game instead of 9) and `trade_share` at weight 0 until a refit. **Trade VP: don't adopt** (Britain starts at 4 VP and wins half the games). Note the side effect: with British fleets holding the home zones, **invasions of Britain drop** from 194 to 12–24 of 400 (7 greedy) and to 17 of 210 (mixed); the user wanted invasions kept, so `trade_weight` may need lowering, or the Channel's value balancing against the invasion threat.
+5. **Reform: risky reform at 50%** is the gentler change: heuristic agents still reform early but lose about one turn of points in two games, and MCTS mostly declines. Doubling the cost makes Russia's reform nearly unaffordable (91 of 400 games) and sinks Russia (.56 → .37), so if costs rise, rise less (×1.5: Russia 9, Ottomans 6).
+
+## Merge of `difficulty` and `europe`; overflow checks (2026-11-28)
+
+Both branches merged into master. The rules parsers were combined: `RulesConfig::parse_arg` takes a preset name or JSON (optionally with `"preset"`), and JSON fields missing come from `RulesConfig::standard()` (fixed cards); the play server does the same.
+
+**Run tests with overflow checks.** Agents ran `cargo test --release`, which wraps integer overflow silently, so an `armies - 1` underflow on a just-conquered territory (owned, 0 armies, during Occupy) in greedy's naval/invasion code, the sea map and wolf went unnoticed (debug builds panicked; fixed with `saturating_sub`, goldens unchanged). Use:
+
+    CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true CARGO_TARGET_DIR=target-ovf cargo test --release --workspace

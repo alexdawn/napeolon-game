@@ -1,0 +1,242 @@
+# Napoleonic Europe: nations, starts and the `napoleonic-europe` preset (design)
+
+Status: **phases 1 and 3 implemented (2026-11-28), with the user's decisions of three rounds applied** (third round: "Phase 3 decisions" below; measurements in `docs/notes.md`, "Europe 1805: phase 3"). The decisions are recorded in `plan.md`, "Europe ruleset: decisions and playtest questions" (including the second-round update). Most are provisional until playtesting. Done: greedy's phase 0, and phase 1 (the scenario in the map, minor powers, trade zones, reforms, transports of 3, nation names in logs, viewer and play page; section 5). The first measurements are in `docs/notes.md`, "Europe 1805: phase 1". The questions still open are at the end.
+
+The game is played on `europe-naval`: 61 territories, 10 regions and 13 seas, with Britain cut off by sea. It is asymmetric like Axis & Allies: the nations start unequal in land, armies and fleets, and every nation should still have a real chance. Earlier decisions by the user:
+- Region-based starts.
+- Fixed cards (escalating is dropped until mercenaries replace it).
+- An invasion of Great Britain must be possible.
+- Asymmetric maps, but contestable.
+
+**One scenario only** (second round): the Napoleonic Europe game is the 7-nation 1805 scenario on `europe-naval`. There is no 6-nation variant and no land-only variant (`europe-napoleonic` stays as a plain test map, without a scenario).
+
+## 1. Nations and starts (around 1805)
+
+### Seven nations
+
+The five great powers plus **Spain and the Ottoman Empire** (decision 1), so the scenario has **7 major powers**, plus 8 minor-power seats (below). **Every nation is always played** (decision 2): agents fill every seat without a human, so there are no special rules for fewer players.
+
+Starting territories use the existing territories, as whole regions where history allows. Base income is `max(3, territories / 3)` plus region bonuses, plus the trade-zone income, minus a reform penalty (Russia and the Ottomans) until reformed. **There are no flat income bonuses** (decision 4): all extra income is something another player can take.
+
+| nation | territories (count) | complete regions | land income | sea / other | land armies | ships (europe-naval) | marshals (start) |
+|---|---|---|---|---|---|---|---|
+| **France** | the 7 of France; Brabant and Flanders, Holland, Piedmont, Lombardy-Venetia (11) | France (+6) | **9** | | 38 | 1 fleet (Bay of Biscay) | Napoleon (Île-de-France), Davout (Brabant), Masséna (Lombardy) |
+| **Britain** | the British Isles (5) | British Isles (+2) | 5 | **+3** from 3 trade zones | 16 | 4 fleets (Channel 2, North Sea 1, North Atlantic 1), 2 transports (Channel) | Wellington (Southern England), Moore (Northern England); 2 marshals |
+| **Austria** | Austria, Bohemia, Hungary, Illyria, Transylvania (5) | Habsburg Lands (+4) | 7 | | 30 | | Archduke Charles (Austria), Mack (Bohemia), Archduke John (Illyria) |
+| **Prussia** | Brandenburg, East Prussia, Pomerania and Posen, Saxony (ally), Silesia, Warsaw (6) | Prussia and Poland (+5) | 8 | | 24 | | Brunswick (Brandenburg), Blücher (Pomerania), Hohenlohe (Saxony) |
+| **Russia** | the 7 of the Russian Empire (7) | Russian Empire (+5) | 8 | **−2** until reformed (cost 6) | 34 | 1 fleet (Baltic) | Kutuzov (White Russia), Bagration (Lithuania), Bennigsen (Kyiv) |
+| **Spain** | the 6 of Iberia and Morocco, Portugal included (6) | Iberia (+2) | 5 | **+1** from 1 trade zone | 18 | 2 fleets (Iberian Atlantic, Western Mediterranean) | Castaños (Andalusia), Blake (León), Palafox (Aragon) |
+| **Ottomans** | the 8 of the Ottoman Empire (8) | Ottoman Empire (+5) | 8 | **−1** until reformed (cost 4) | 26 | 1 fleet (Aegean) | Mustafa Bayraktar (Rumelia), Kör Yusuf Pasha (Anatolia), Ali Pasha (Albania) |
+| 8 minor powers | see below (13) | | 1 each | | 35 | | |
+
+Totals at the start: France 9, Britain 8, Austria 7, Prussia 8, Russia 6, Spain 6, Ottomans 7. The starting armies per territory (in `maps/europe-naval.json`, written by `tools/mapbuild/naval_maps.py`) keep every stack within its forage limit plus its marshal's train, so nobody pays attrition on turn 1.
+
+How the asymmetry comes out:
+- **France is strong and central.** It has the best land income, the most armies, three good marshals and the richest forage (the Paris basin and Flanders at 7). It borders every nation except Russia and the Ottomans. Its natural growth is into the minor German and Italian states, which complete the Rhine (+5) and Italy (+5).
+- **Britain is rich at sea but small on land.** It has a modest army, the largest fleet and only two marshals. Three of its 8 income come from sea zones that a French or Spanish fleet can take away. It can't be reached without ships, and it can't reach anyone without them. Its levers are landings in Portugal, Holland, Denmark or Italy, and keeping enemy fleets out of its trade zones.
+- **Russia is large but poor.** A penalty of −2 (below) offsets its safe position at the edge of the map, until it pays for reform. Its land feeds little too: forage is 3–4 everywhere, so a big army can't concentrate far from home without attrition.
+- **Austria and Prussia are the buffers.** They have solid incomes but lie between France and Russia, with long borders: Austria has Hungary (degree 8), Prussia has Saxony and Warsaw (6).
+- **Spain is the weakest** (6). It can grow cheaply into minor Italy and Sardinia by sea, or fight on France's other flank. Its silver is at sea and can be taken.
+- **The Ottomans are large and peripheral.** They face Russia and Austria in the Balkans, and their Aegean fleet threatens Russia's warm-water ambitions. A smaller reform penalty (−1) stands for an army still waiting for Selim III's Nizam-i Cedid.
+
+All numbers are a first guess, to be tuned in phase 5 by per-nation results (target: mean placement 0.35–0.65 for every nation).
+
+### Sea-zone income (Britain's trade, Spanish silver)
+
+Some sea zones are **trade zones**, each paying a fixed amount at the start of its controller's turn. This replaces the flat bonuses of the first draft, as decision 4 asked.
+
+- **Control:** a player controls a sea zone if it has **at least one fleet there and no other player has a fleet there**. Transports don't count. A zone with fleets of two players, or with none, is controlled by nobody.
+- **Who gains it:** the controller, whoever that is, provided it owns at least one territory on that zone's coast (a port to land the goods). A captor gains the income, so taking a trade zone moves income from Britain to France rather than merely removing it. A fleet that only contests the zone (both sides present) removes the income from both.
+- **Amounts (first guess):**
+
+  | zone | pays | starts with | why |
+  |---|---|---|---|
+  | English Channel | 1 | Britain | London's trade, Dover to Brest |
+  | North Sea | 1 | Britain | the Baltic and Dutch trade |
+  | North Atlantic | 1 | Britain | the Atlantic approaches and the colonies |
+  | Iberian Atlantic | 1 | Spain | the silver fleets into Cádiz and Lisbon |
+
+  The Baltic (grain and naval stores) and the Aegean (the Levant trade) are candidates for later, as contested prizes for Russia, Prussia and the Ottomans.
+- **When it's checked:** at the start of the owner's turn, together with income, so a raid has to hold the zone through the victim's next turn to cost it anything. Each zone paid is logged as a `trade_income` event.
+- **Agents (phase 3):** greedy's fleet job "hold or raid trade" (`trade_weight`) values a fleet move by the trade income it gains, denies an enemy (half weight) or gives up; the learned evaluation has a `trade_share` feature (weight 0 until a refit).
+- **The Americas (phase 3, rule `scenario_rules.colonies`):** the off-map sea West Indies, reached from the North Atlantic and the Iberian Atlantic, is a colonial trade zone paying 2 to a controller with any port. Britain's North Atlantic fleet starts there when colonies are in play.
+
+### Reforms: Russia's and the Ottomans' penalties
+
+Russia and the Ottomans each start with an **income penalty** that they remove by **spending reinforcement points** on a `reform` action (second round; it replaces the territorial and timed lifts of the first draft). The reform is bought once, in the reinforce phase, from the pool; the penalty is gone from the next turn's income.
+
+| nation | income | penalty | cost | payback | why |
+|---|---|---|---|---|---|
+| Russia | 8 | −2 | 6 | 3 turns | the cost is a whole turn's reduced income (6): reforming in round 1 means placing nothing that turn |
+| Ottomans | 8 | −1 | 4 | 4 turns | smaller and cheaper, but slower to pay back, so it competes with a threatened border |
+
+Both are starting points for playtesting (scenario data: `reform: {penalty, cost}` per nation). The heuristic agents (greedy, wolf, hahn, and greedy's rollouts in MCTS) reform when the penalty times the rounds left, capped at 10, exceeds the cost (`ai::util::reform_action`), which in practice means at the first turn the pool covers the cost. MCTS offers `reform` as a tree move and decides by search.
+
+### Minor powers
+
+The 1805 middle of Europe is a set of prizes rather than great-power land, as in history. It is held by **minor powers**, one seat each (second round: per-power seats replace a reserved neutral owner and a single "minors" seat):
+
+| minor | territories (armies) | outside goal |
+|---|---|---|
+| Sweden | Sweden 3, Finland 2 | Norway (when it can attack at 2:1; at most 1 territory beyond home) |
+| Denmark | Denmark 3, Norway 2 | |
+| Hanover | Westphalia and Hanover 3 | |
+| Bavaria | Bavaria 4, Baden and the Palatinate 3 | |
+| Switzerland | Switzerland 3 | |
+| Papal States | Papal States 2, Tuscany 2 | |
+| Naples | Naples 3, Sicily 3 | |
+| Sardinia | Sardinia 2 | |
+
+Garrisons are at or under each territory's forage limit, so the minors start without attrition and can't build big stacks (attrition caps them at their forage).
+
+**Rules for a minor seat** (`NationDef.minor`):
+- **Income:** its home territories still held, halved and rounded up (`minor_income_per: 2`). No region bonuses, no trade, no cards. A minor that holds none of its home has no income; its turn starts in the attack phase.
+- **Seats and turn order:** the minors come after the seven majors, each with its own turn. All minors together are **one non-scoring side** to the majors: they are left out of the placements, the arena's scores, `results.csv` (which has a row per major seat only), `tools/rescore.py` and `tools/fun_stats.py`, the learned evaluation's softmax and MCTS's evaluation. A game is won by conquest when one major power is left, whatever minors survive.
+- **Duplicate tournaments** rotate agents over the 7 major seats; the minor seats are always played by `minor`.
+
+**The `minor` agent** (`crates/ai/src/minor.rs`): a fixed heuristic with no search and no randomness.
+- It reinforces where neighbours threaten, or next to a territory it wants back, staying within forage limits.
+- It attacks only to retake its home (at 1.5 attackers per defender), or to take a goal target when weakly held (the goal's `ratio`) while it holds fewer than `max_extra` territories beyond home. It never expands otherwise and never fortifies.
+- Goals are data in the scenario (`goal: {targets, ratio, max_extra}`); only Sweden has one now. More (Naples for the Papal States, Bavaria for Tyrol if a territory existed) can be added as data.
+
+**MCTS** plays every minor seat with `minor::choose` inside the tree and the rollouts, without nodes or branching, and counts its rollout horizon in major powers' turns. So 8 extra seats cost a few cheap policy calls per round, not deeper trees. Batching all minors into one combined slot in the turn order was not needed: their turns are short (a few placements and at most a retaking attack), and the per-turn cost is in the majors' search.
+
+### How starts are expressed: a scenario in the map file
+
+An optional map field holds named scenarios (`MapDef.scenarios`, `crates/engine/src/scenario.rs`), and `SetupMode::Scenario` uses one. The map compiles and checks its scenarios when it loads (every territory owned once, marshals on their own land leaving a garrison, minors after majors).
+
+```json
+"scenarios": {
+  "1805": {
+    "name": "Europe 1805",
+    "minor_income_per": 2,
+    "trade_zones": {"English Channel": 1, "North Sea": 1, "North Atlantic": 1, "Iberian Atlantic": 1},
+    "nations": [
+      {"name": "France", "colour": "#2c4f9e",
+       "territories": {"Île-de-France and Picardy": 11, "Brabant and Flanders": 9, ...},
+       "marshals": [{"name": "Napoleon", "at": "Île-de-France and Picardy", "army": 9}, ...],
+       "ships": [{"kind": "fleet", "sea": "Bay of Biscay"}]},
+      {"name": "Russia", ..., "reform": {"penalty": 2, "cost": 6}},
+      ...
+      {"name": "Sweden", "colour": "#8c8c8c", "minor": true,
+       "territories": {"Sweden": 3, "Finland": 2},
+       "goal": {"targets": ["Norway"], "ratio": 2.0, "max_extra": 1}},
+      ...
+    ]
+  }
+}
+```
+
+- Rules: `"setup": "scenario"`, `"scenario": "1805"` (or the preset, section 2). Seat *i* plays `nations[i]`, so the arena's seat rotation over the major seats also rotates agents across nations. That makes agent comparisons fair on an unfair map, with no extra machinery. The number of players must equal the scenario's seats (15); `arena play`, `arena tournament` and the play page add the minor seats themselves when given the 7 majors.
+- Territories and seas are named, not numbered, so the scenario survives a map rebuild. The builder (`tools/mapbuild/naval_maps.py`, `EUROPE_1805`; `--only-europe` rebuilds just this map) writes it into the map.
+- Starting armies are all infantry. Marshal positions, army sizes and per-nation marshal counts (Britain 2, minors none) come from the scenario, and so do the starting ships.
+
+## 2. The `napoleonic-europe` rules preset
+
+A named preset, so the arena, the play page and logs can say `--rules napoleonic-europe` instead of a long JSON object. It expands to an ordinary `RulesConfig`, which the log header records, so old tools keep working.
+
+| rule | value |
+|---|---|
+| map | `europe-naval` |
+| setup | `scenario` 1805: 7 major powers and 8 minor powers |
+| cards | **fixed** |
+| forage | on (map values, `start_of_turn` attrition) |
+| marshals | on (scenario positions; 3 a nation, 2 for Britain); marshals embark with their armies |
+| battles | on (joining by choice, retreat) |
+| units | on (cavalry 2, artillery 3, pursuit 2 dice at 3) |
+| naval | on (transport cost 1, **capacity 3**); trade zones; ships move in groups (phase 4) |
+| win | victory cities (section 3): sudden death at 9 VP, else conquest or the round limit (VP, territories, armies) |
+| max rounds | 30 |
+
+Implemented as `RulesConfig::preset("napoleonic-europe")`: `--rules napoleonic-europe` in the arena, or `{"preset": "napoleonic-europe", ...}` with overrides (arena and play page). Victory cities are in it (`scenario_rules.victory_vp: 9`); the other phase 3 options (`scenario_rules.colonies`, `trade_vp`, `reform_success`, `reform_cost_factor`, `marshals.battle_dice`, `marshals.dead_stay_dead`) are off by default. Group movement is not in yet.
+
+### Rule interactions that don't work yet
+
+Found by reading the engine (`game.rs`, `naval.rs`, `units.rs`). Each item gives the minimal fix.
+
+1. *Done (phase 1):* minor powers as ordinary seats marked `minor` (instead of a neutral owner), so no per-player array needs a guard. Up to 16 seats now (was 8).
+2. *Done (phase 1):* `SetupMode::Scenario`; `reinforcement` adds trade-zone income and subtracts the reform penalty.
+3. **Naval cargo is untyped.** Loading drops unit types (cheapest first) and landings are all infantry. *Fix:* give `Ship` a `Kinds` cargo, use `Load { units }` like `fortify_units`, and land typed units.
+4. **Marshals embark** (decided). `Load` takes from the territory total and then calls `fix_units`, so an army's units can leave with the ship while the marshal stays ashore. *Fix:* `Load { marshal }` boards a marshal and his army onto the transports of a group in his territory's sea, up to their capacity. The marshal is aboard, sails with the group and lands with the cargo. He can't join battles from the sea (as "Naval hooks" in `rules-napoleonic.md` says), and he keeps his train once landed. An army of 18 needs 6 transports at capacity 3 (decided).
+5. **Ships move one at a time** (decided: groups). Combat starts as each fleet enters a sea, so a group arriving ship by ship fights piecemeal. *Fix, to settle in phase 4:* an engine action `MoveShips { ships, to }` that moves a group with shared movement (the group's smallest moves left) and fights as one side, all its fleets together. Joining and splitting are free orders between moves. The UI moves groups by default and keeps per-ship moves. The single-ship `MoveShip` stays for agents and old logs.
+6. **Landings ignore the Napoleonic combat model.** A landing is fought as a fight to the end: no salvo and no defending-army joining or retreat. (Unit types are now respected: see section 5, phase 0.) *Fix:* fight a landing as a typed army battle in which the attacker can't retreat. The defender keeps joining and retreat as standing rules. The landing penalty (`landing_first_round`: the defender fires a free first round, from the Napoleonic draft) fits here as a flag.
+7. **The garrison cap after unloading.** An unload onto an own territory adds every unit to it, so it can raise a garrison above 6. A landing's survivors all move in. *Fix:* units beyond the cap stay aboard (own coast), or join a landed marshal's army (assault).
+8. **Agents.**
+   - Greedy's invasion plans (`greedy_invasion.rs`) count armies, not types or marshals, and they don't check the garrison cap. With the fixes above they stay legal, because the engine clamps.
+   - Making the plans use marshals, ship groups and trade zones is a later agent step.
+   - hahn and wolf use naval actions only through greedy-like defaults, so they stay legal.
+9. **More seats.** Seven majors make a round 7 major player-turns (15 with the minors, which MCTS doesn't search). Greedy and wolf don't mind; MCTS looks less far ahead for the same iterations. The learned evaluation was trained on up to 6 seats; at 7 it is used as is.
+
+## 3. Win conditions
+
+Total conquest of 61 territories with seven unequal nations is long, and the current turn-limit order (territories, then armies) rewards sprawl, not the thematic goals.
+
+**Victory cities with a round limit and sudden death** (capitals count 1 VP like any other city: decision 3):
+- A scenario field `victory_cities` (territory to city name; implemented in the scenario rather than the map, as it's scenario data) marks 16 cities: Paris (Île-de-France), London (Southern England), Vienna (Austria), Berlin (Brandenburg), St Petersburg (Ingria), Moscow (Muscovy), Madrid (New Castile), Lisbon (Portugal), Amsterdam (Holland), Milan (Lombardy-Venetia), Rome (Papal States), Naples, Warsaw, Munich (Bavaria), Copenhagen (Denmark) and Constantinople (Rumelia).
+- **Sudden death:** a player holding 9 VP at the end of a round wins outright.
+- **Round limit** (30): placements by VP held, then territories, then armies, which is the current tie-break with VP put first.
+- **Capitals** (phase 6, from "Cities, capital and treasury" in the Napoleonic draft): losing your capital halves income and stops mustering until it's retaken. Revisit capital VP only if testing shows capitals are ignored.
+
+**Fit with the result scoring:**
+- `GameResult` already holds ordered `placements`. Add `EndReason::Victory` with a `winner`, and order turn-limit placements by VP.
+- In `arena::summarise`, a Victory game counts as decisive, like Conquest. `draw_score` then scores only true turn-limit games as draws, and `decisive_score` includes sudden-death wins.
+- Mean placement stays the headline number. Seat rotation makes it fair across nations.
+
+Per-nation objectives (A&A style) remain a possible later variant on top of VP.
+
+## 4. Theme you could add cheaply
+
+- **Nation names and colours** from the scenario. *Done (phase 1):*
+  - The log `setup` line has `nations: [{name, colour, minor?}]`, `marshal_names`, the starting `ships` and the `trade_zones`.
+  - The viewer and play page name seats by nation (legend, seat labels, action text) and colour them by nation (`setSeatColours` in `viewer/js/colors.js`); minor powers in greys. Logs without a scenario keep the seat slots.
+  - Colours: France blue `#2c4f9e`, Britain red `#c0392b`, Austria ochre `#d8b04a`, Prussia slate `#3b4650`, Russia green `#2e7d4f`, Spain gold `#e2a13b`, Ottomans teal `#1f8a8a`, the minor powers in greys.
+- **Marshal names** from the scenario.
+  - The engine keeps ids; the setup line's `marshal_names` (by id) is in, the viewer doesn't show them yet. The badge would read "Davout ⚔12: 8i 2c 2a", and the action text would name him too.
+  - A killed marshal is replaced from a short per-nation list (France: Ney, Soult, Lannes, Murat, Bernadotte).
+- **Trade zones and the Russian penalty** shown on the map (a coin on each trade zone, tinted by its controller) and in the income breakdown.
+- **Territory names** are already historical. VP territories get a star and a city label.
+- **Event text** ("the Grande Armée takes Vienna", "Britain lands in Portugal", "the French fleet seizes the Channel trade"): templates in the viewer's action log, keyed on event plus nation.
+- **Year and season:** round *r* is shown as spring/autumn 1805 + r/2.
+
+## 5. Phased implementation plan
+
+Each phase is small, with its own measure. The golden logs stay unchanged unless a phase says otherwise.
+
+| phase | work | measured by |
+|---|---|---|
+| 0 (done; default flip pending) | Greedy's play on Europe: `compact_weight` (with `attack_threshold` 0.7) fixes its scattered territory; engine fix for landings under unit types (`docs/notes.md`, "Greedy on Europe") | greedy vs wolf/hahn on both Europe maps, controls on twin-seas and gen-1-42 |
+| 1 (done) | Minor-power seats and the `minor` agent; `SetupMode::Scenario`; the scenario field in the map and builder; starting ships and marshal positions; trade-zone income; reforms; transports of 3; the `napoleonic-europe` preset; nation names, colours and marshal names in logs, viewer and play page | engine tests (`crates/engine/tests/scenario.rs`); golden logs unchanged; 7 greedy and a mixed field on 1805 (`docs/notes.md`, "Europe 1805: phase 1") |
+| 2 | Marshal names in the viewer's army badges and action text; trade zones and reforms shown on the map and in the income breakdown; the play page's human controls for marshals (not there yet for any map) and reforms | viewer tests; the play page shows nations |
+| 3 (done) | Victory cities: `victory_cities` scenario field, sudden death, VP tie-break, `EndReason::Victory`, arena scoring; the Americas, marshal, reform and trade options of the third round | turn-limit rate and game length (target: most games decided by round 30): 37% reach the limit with 7 greedy (`docs/notes.md`, "Europe 1805: phase 3") |
+| 4 | Naval with the Napoleonic rules: typed cargo, marshals embark, ship groups (`MoveShips`, combined fleet battles, join and split), typed landings as battles, the garrison cap on unload, the landing flag | engine tests; on `europe-naval`, invasions of Britain attempted and succeeded per 100 games (target: possible but rare, about 5–20%); trade income moved by raids |
+| 5 | Balance pass: tune armies, garrisons, trade amounts, the reform penalties and costs, minor garrisons and goals | per-nation mean placement with 7 greedy and with a mixed field (target: every nation within 0.35–0.65) |
+| 6 | Capitals (income halved, no muster), then treasury and mercenaries (which replace escalating cards) | games with a capital lost; comebacks (`tools/fun_stats.py`) |
+
+## Phase 3 decisions (user, 2026-11-28, third round: answers to the phase 1 findings)
+
+1. **A strong Britain is historical.** Instead of weakening it, give France (and Spain) a way to distract it: **the Americas**, an off-map colonial theatre that Britain must spend fleets to protect and France and Spain can raid. Implemented as the off-map sea **West Indies** (no coasts; lanes to the North Atlantic and the Iberian Atlantic), a colonial trade zone paying 2 to a controller with any port anywhere (scenario field `colonies`). With colonies in play, Britain's North Atlantic fleet starts there (`ShipStart.colonial_sea`). Rule `scenario_rules.colonies` (off by default; see the phase 3 measurements for the recommendation).
+2. **Games don't end because play is too grand-strategic.** Make battles more decisive, as rule options measured with victory cities: **stronger marshals** (`marshals.battle_dice`: extra melee dice hitting on 2, per level the marshal has gained, for the attacking lead marshal and the defending marshal) and **dead marshals stay dead** (`marshals.dead_stay_dead`: a marshal killed in battle never returns; a captured one still does).
+3. **Britain being invaded is ahistorical, but the user likes it:** it stops Britain crushing every game. Kept; no change.
+4. **Fragile minors are fine for now.** Diplomacy and penalties for outright annexation will change this later. No change (the sturdier-minors suggestions are dropped).
+5. **Trade must count:** agents value trade zones. Greedy's fleet job "hold or raid trade" (`trade_weight`), a learned-evaluation feature `trade_share` (weight 0 until a refit), and optionally trade in the victory scoring (`scenario_rules.trade_vp`: VP per trade zone collected).
+6. **Reform:** make it a decision, either by **higher costs** (`scenario_rules.reform_cost_factor`) or by **risk**: pay the cost, then a roll decides success (`scenario_rules.reform_success`; on a failure the points are lost and the reform can be tried again).
+7. **Victory cities (phase 3), as in section 3:** 16 cities, sudden death at 9 VP held at the end of a round, a 30-round limit with VP first in the tie-break, `EndReason::Victory` counted as decisive. **Capitals count 1 VP** like any city.
+
+## Decisions (user, 2026-11-28, two rounds) and what's still open
+
+Decided, provisionally until playtesting (full text in `plan.md`):
+1. Seven nations, with Spain and the Ottomans both in; one scenario only (no 6-nation or land-only variants).
+2. Agents fill every nation that has no human, so there are no rules for fewer players.
+3. Capitals count 1 VP.
+4. No flat income bonuses: trade comes from sea zones (Channel, North Sea, North Atlantic for Britain; Iberian Atlantic for Spain; 1 each).
+5. Russia and the Ottomans have income penalties removed by paying for reform.
+6. Marshals embark, ships move in groups, and groups fight as one side (combined fleet battles, phase 4). Transport capacity 3.
+7. Minor powers instead of neutrals: one seat per minor power, run by the cheap `minor` agent, one non-scoring side to the majors, with small outside goals.
+
+Still open (proposals above; to settle in playtesting or when the phase starts):
+- **Trade-zone control:** is "at least one fleet, no other player's fleet" right, and the captor gaining it with a port on the zone? Should the Baltic and the Mediterranean become trade zones?
+- **Reform sizes:** Russia −2 for 6, Ottomans −1 for 4 (proposed). Agents reform at once, so as tuned the reform is a first-turn tax; a larger cost (a two-turn saving) would make it a real decision.
+- **Minor-power income** (home held, halved, rounded up) and goals (Sweden only so far).
+- **Sudden death** at 9 of 16 VP, and the 30-round limit: measured in phase 3 (37% of 7-greedy games reach the limit; 27% at 8 VP).
+- **Phase 3 options** awaiting the user's choice: see `docs/notes.md`, "Europe 1805: phase 3", recommendations.
+- **Greedy's defaults:** flip to `compact_weight=1, attack_threshold=0.7` after the `difficulty` branch merges (decided; plan.md).

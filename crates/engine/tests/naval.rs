@@ -374,3 +374,42 @@ fn naval_rules_stay_out_of_default_configs() {
     let back: RulesConfig = serde_json::from_value(v).unwrap();
     assert_eq!(back, custom);
 }
+
+/// Napoleonic rules (forage, marshals, battles, unit types) on a naval map: random games keep
+/// the unit-type and army bookkeeping consistent through loading and landings. Landings used
+/// to subtract plain losses from the territory total, leaving stale unit types (and armies
+/// larger than their territory), which could underflow the infantry count and loop a blitz.
+#[test]
+fn napoleonic_rules_on_a_naval_map_keep_unit_bookkeeping() {
+    let map = naval_map();
+    let rules: RulesConfig = serde_json::from_str(
+        r#"{"max_rounds":40,"card_bonus":"fixed","forage":{"enabled":true},"marshals":{"enabled":true},
+            "battles":{"enabled":true},"units":{"enabled":true}}"#,
+    )
+    .unwrap();
+    let rules = Arc::new(rules);
+    let mut landed = 0;
+    for seed in 0..30u64 {
+        let mut s = GameState::new(map.clone(), rules.clone(), 2 + (seed % 3) as u8, seed);
+        let mut dice = RngDice::for_game(seed);
+        let mut rng = Rng::new(seed);
+        let mut legal = Vec::new();
+        let mut ev = Vec::new();
+        let mut steps = 0;
+        while !s.is_over() {
+            steps += 1;
+            assert!(steps < 200_000, "game {seed} doesn't end");
+            s.legal_actions_into(&mut legal);
+            let a = legal[rng.below(legal.len() as u32) as usize];
+            ev.clear();
+            s.apply(a, &mut dice, &mut ev).unwrap();
+            landed += ev.iter().filter(|e| matches!(e, Event::Landed { .. })).count();
+            for t in 0..s.map.num_territories() {
+                assert!(s.cavalry[t] + s.artillery[t] <= s.armies[t], "game {seed}: unit types exceed armies on {t}");
+                let army: u32 = s.marshals.iter().filter(|m| m.territory == Some(t as u16)).map(|m| m.units).sum();
+                assert!(army <= s.armies[t], "game {seed}: armies exceed the territory total on {t}");
+            }
+        }
+    }
+    assert!(landed > 5, "random play should land: {landed}");
+}

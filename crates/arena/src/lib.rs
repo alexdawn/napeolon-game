@@ -78,7 +78,13 @@ pub fn play_match(
         let players: Vec<_> = agents
             .iter()
             .enumerate()
-            .map(|(i, a)| json!({"seat": i, "name": format!("{}#{i}", labels[i]), "agent": a.kind(), "config": a.config()}))
+            .map(|(i, a)| {
+                let mut p = json!({"seat": i, "name": format!("{}#{i}", labels[i]), "agent": a.kind(), "config": a.config()});
+                if state.is_minor(i as PlayerId) {
+                    p["minor"] = json!(true);
+                }
+                p
+            })
             .collect();
         // Land maps keep log format v1; maps with seas use v2 (naval events, see docs/log-format.md).
         let (version, ruleset) = if spec.map.has_seas() { (2, "naval") } else { (1, "risk") };
@@ -92,6 +98,9 @@ pub fn play_match(
         if state.units_on() {
             setup["cavalry"] = json!(state.cavalry);
             setup["artillery"] = json!(state.artillery);
+        }
+        if let Some(sc) = &state.scenario {
+            scenario_setup(&mut setup, &state, sc);
         }
         write_line(w, &setup)?;
     }
@@ -180,6 +189,46 @@ pub fn play_match(
     }
     let st = state.stats();
     Ok(MatchOutcome { result, decisions, agent_time_us, final_territories: st.territories, final_armies: st.armies })
+}
+
+/// Scenario fields of the log's `setup` line (docs/log-format.md): the scenario, nation names
+/// and colours per seat (with `minor` marked), marshal names by id, and the starting ships.
+pub fn scenario_setup(setup: &mut Value, state: &GameState, sc: &engine::scenario::Scenario) {
+    setup["scenario"] = json!({"key": sc.key, "name": sc.def.name});
+    setup["nations"] = json!(sc
+        .def
+        .nations
+        .iter()
+        .map(|n| {
+            let mut v = json!({"name": n.name, "colour": n.colour});
+            if n.minor {
+                v["minor"] = json!(true);
+            }
+            v
+        })
+        .collect::<Vec<_>>());
+    if !state.marshals.is_empty() {
+        setup["marshal_names"] = json!(sc.marshal_names);
+    }
+    if !state.ships.is_empty() {
+        setup["ships"] = json!(state
+            .ships
+            .iter()
+            .map(|s| json!({"id": s.id, "owner": s.owner, "kind": s.kind, "zone": s.zone}))
+            .collect::<Vec<_>>());
+    }
+    if !sc.trade.is_empty() {
+        setup["trade_zones"] = json!(state.trade_zones().iter().map(|&(z, v)| json!({"zone": z, "amount": v})).collect::<Vec<_>>());
+    }
+    if !state.vp_cities().is_empty() {
+        setup["victory_cities"] = json!(sc
+            .vp_cities
+            .iter()
+            .zip(&sc.vp_names)
+            .map(|(&t, n)| json!({"territory": t, "city": n}))
+            .collect::<Vec<_>>());
+        setup["victory_vp"] = json!(state.rules.scenario_rules.victory_vp);
+    }
 }
 
 /// Play a game with no logging and no agents' event notifications beyond the interface: the
@@ -288,6 +337,23 @@ pub fn is_log_file(p: &Path) -> bool {
     n.ends_with(".jsonl") || n.ends_with(".jsonl.gz")
 }
 
+/// Minor-power seats a scenario adds after the `players` major seats of a job (0 without a
+/// scenario). They are always played by the `minor` agent, take no part in the seat rotation
+/// and get no results.
+pub fn minor_seats(spec: &TournamentSpec, map_index: usize) -> usize {
+    if spec.rules.setup != engine::rules::SetupMode::Scenario {
+        return 0;
+    }
+    spec.maps[map_index].map.scenario(spec.rules.scenario.as_deref()).map_or(0, |sc| sc.seats() - sc.majors())
+}
+
+/// Seat labels of a job (as in its log, without the `#seat` suffix), minor seats included.
+fn job_labels(spec: &TournamentSpec, job: &Job) -> Vec<String> {
+    let mut v: Vec<String> = job.seats.iter().map(|&a| spec.agents[a].label.clone()).collect();
+    v.extend(std::iter::repeat_n("minor".to_string(), minor_seats(spec, job.map_index)));
+    v
+}
+
 /// Log file of a tournament game, and its `.done` record (the exact `MatchOutcome`, written
 /// once the log is complete).
 pub fn job_paths(spec: &TournamentSpec, dir: &Path, job: &Job) -> (PathBuf, PathBuf) {
@@ -307,7 +373,7 @@ pub fn recover_job(spec: &TournamentSpec, job: &Job) -> Option<MatchOutcome> {
     // The log must be for this job (same seed, map and lineup) and complete. Only the header
     // and the last lines are parsed in full; logs with traces run to gigabytes.
     let header: Value = serde_json::from_str(text.lines().next()?).ok()?;
-    let labels: Vec<String> = job.seats.iter().enumerate().map(|(i, &a)| format!("{}#{i}", spec.agents[a].label)).collect();
+    let labels: Vec<String> = job_labels(spec, job).iter().enumerate().map(|(i, l)| format!("{l}#{i}")).collect();
     let names: Vec<&str> = header["players"].as_array()?.iter().filter_map(|p| p["name"].as_str()).collect();
     if header["seed"].as_u64()? != job.seed
         || header["map_id"].as_str()? != spec.maps[job.map_index].map.def.id
@@ -342,7 +408,7 @@ pub fn recover_job(spec: &TournamentSpec, job: &Job) -> Option<MatchOutcome> {
     struct Stats {
         time_us: Option<u64>,
     }
-    let mut agent_time_us = vec![0u64; job.seats.len()];
+    let mut agent_time_us = vec![0u64; labels.len()];
     let mut decisions = 0;
     for l in text.lines() {
         let l: Line = serde_json::from_str(l).ok()?;
@@ -404,7 +470,10 @@ fn play_job(spec: &TournamentSpec, job: &Job) -> Result<MatchOutcome, String> {
     let ms = MatchSpec { map: m.map.clone(), map_file: Some(m.file.clone()), rules: spec.rules.clone(), seed: job.seed };
     let mut agents: Vec<Box<dyn Agent>> =
         job.seats.iter().map(|&a| ai::build_agent(&spec.agents[a])).collect::<Result<_, _>>()?;
-    let labels: Vec<String> = job.seats.iter().map(|&a| spec.agents[a].label.clone()).collect();
+    for _ in 0..minor_seats(spec, job.map_index) {
+        agents.push(Box::new(ai::minor::MinorAgent));
+    }
+    let labels = job_labels(spec, job);
     let fail = |e: MatchError| format!("job {}: {e}", job.id);
     let Some(dir) = &spec.log_dir else {
         return play_match(&ms, &mut agents, &labels, None, false).map_err(fail);
@@ -443,6 +512,7 @@ pub fn write_results_csv(path: &Path, spec: &TournamentSpec, rows: &[SeatResult]
         let reason = match o.result.reason {
             engine::EndReason::Conquest => "conquest",
             engine::EndReason::TurnLimit => "turn_limit",
+            engine::EndReason::Victory => "victory",
         };
         writeln!(
             w,
@@ -468,10 +538,10 @@ pub fn write_results_csv(path: &Path, spec: &TournamentSpec, rows: &[SeatResult]
     w.flush()
 }
 
-/// Per-agent summary: games, wins (by conquest), mean score (1 for first place down to 0 for
+/// Per-agent summary: games, wins (by conquest or sudden death), mean score (1 for first place down to 0 for
 /// last) with a standard error, and two variants that don't trust turn-limit adjudication:
 /// `draw_score` scores a turn-limit game as a draw among its survivors (each gets the mean of
-/// the places they span), and `decisive_score` uses conquest games only.
+/// the places they span), and `decisive_score` uses decided games only (conquest or victory).
 pub struct AgentSummary {
     pub label: String,
     pub games: usize,
@@ -493,10 +563,11 @@ fn place_score(placement: usize, n: f64) -> f64 {
 /// Score with turn-limit games as a draw among the survivors.
 fn draw_score(r: &SeatResult, n: f64) -> f64 {
     let o = &r.outcome;
-    if o.result.reason == engine::EndReason::Conquest {
+    if o.result.reason != engine::EndReason::TurnLimit {
         return place_score(r.placement, n);
     }
-    let survivors = o.final_territories.iter().filter(|&&t| t > 0).count();
+    // Major seats only (a scenario's minor seats come after them and aren't placed).
+    let survivors = o.final_territories.iter().take(n as usize).filter(|&&t| t > 0).count();
     if r.placement < survivors {
         (0..survivors).map(|p| place_score(p, n)).sum::<f64>() / survivors as f64
     } else {
@@ -526,7 +597,7 @@ pub fn summarise(spec: &TournamentSpec, rows: &[SeatResult]) -> Vec<AgentSummary
             let (draw_mean, draw_se) = mean_se(&draws);
             let decisive: Vec<f64> = mine
                 .iter()
-                .filter(|r| r.outcome.result.reason == engine::EndReason::Conquest)
+                .filter(|r| r.outcome.result.reason != engine::EndReason::TurnLimit)
                 .map(|r| place_score(r.placement, n))
                 .collect();
             AgentSummary {

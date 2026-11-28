@@ -46,7 +46,7 @@ then harm and help are reset. λ is the decay (forgiveness). κ_harm > κ_help b
 
 Attitudes reach agents through `ActContext::attitudes` (an `AttitudeView`), and only seats that play by attitudes get it. With no attitude seat in a game there is no tracker, and play is exactly as before. The golden-log tests (`greedy_log_matches_golden`, `attitudes_off_logs_match_golden`, covering greedy, wolf, hahn, random, passive, aggressive and MCTS with both evaluations) pin that.
 
-- **MCTS:** backs up uᵢ instead of pᵢ at every node, for the player who moved into it. Each player's utility uses that player's own attitudes, since they are public: "Wolf hates Hahn, so Wolf won't attack me" is in the tree. The greedy priors and the greedy rollouts also weigh targets by each mover's attitudes.
+- **MCTS:** backs up uᵢ instead of pᵢ at every node, for the player who moved into it. Each player's utility uses that player's own attitudes, since they are public: "Wolf hates Hahn, so Wolf won't attack me" is in the tree. The greedy priors and the greedy rollouts also weigh targets by each mover's attitudes. Toward a human seat, a difficulty can add a **root mercy term** (`mcts_mercy`, below).
 - **greedy:** a conquest's target value is multiplied by `attack_mult = clamp(1 − sensitivity · β', 0.1, 3)`. With the default sensitivity of 2.5, β' = 0.3 gives ×0.25 and β' = −0.3 gives ×1.75.
 - **wolf:** a blitz gains `(attack_mult − 1) · P(win) · 0.1`, about the evaluation value of one conquest.
 - **hahn:** keeps its random choice among High Chance attacks, but drops targets with `attack_mult < 0.4` and weights the rest by `attack_mult²`.
@@ -60,8 +60,8 @@ On any agent spec (the arena, the play server):
 | `personality=NAME` | play by attitudes with a preset (below) |
 | `attitudes=true` | the same as `personality=neutral`; `attitudes=false` turns attitudes off even with other keys |
 | `att_rest`, `att_decay`, `att_kharm`, `att_khelp`, `att_min`, `att_max`, `att_fade`, `att_leader`, `att_fear`, `att_prey`, `att_sens` | override one parameter (implies `neutral` if no personality is named) |
-| `human=easy\|normal\|hard` | the seat counts as a human for attitude purposes (calibration stand-in): AIs use the difficulty's range toward it, and it has no attitudes of its own |
-| `h_rest`, `h_min`, `h_max`, `h_fade`, `h_leader`, `h_help`, `h_harm` | override the human range (with `human=`) |
+| `human=easy\|normal\|hard\|expert` | the seat counts as a human for attitude purposes (calibration stand-in): AIs use the difficulty's range toward it, and it has no attitudes of its own |
+| `h_rest`, `h_min`, `h_max`, `h_fade`, `h_leader`, `h_help`, `h_harm`, `h_mcts` | override the human range (with `human=`; `h_mcts` is the MCTS mercy). Any override makes Hard use the given range instead of each AI's personality |
 
 Example: `arena tournament ... --agent greedy:personality=vengeful --agent mcts:selection=puct,rollout_policy=greedy,eval=learned,personality=neutral,att_leader=1`.
 
@@ -81,18 +81,27 @@ All presets start from `neutral` and change what's listed.
 
 ## Difficulty (human seats)
 
-The same mechanism, but β toward a human seat uses the difficulty's resting value and range. Trust toward humans grows at half speed (κ_help × 0.5) and grudges at 1.5x (κ_harm × 1.5), so "be nice, then stab" can't farm the AIs; a fearful personality still can, deliberately. Difficulty changes how the AIs treat humans, not how well they play, so AIs playing each other look the same at every level.
+Four levels. Difficulty changes how the AIs treat humans, not how well they play, so AIs playing each other look the same at every level.
 
-| level | rest | range | p_fade | leader pressure toward the human |
-|---|---|---|---|---|
-| Easy | 0.5 | [0.3, 0.8] | 0.9 | off |
-| Normal | 0.1 | [−0.15, 0.35] | 0.6 | × 0.6 |
-| Hard | −0.15 | [−0.4, −0.05] | 0.6 | × 1.5 |
-| AI ↔ AI | personality | personality ([−0.3, 0.3] for neutral) | personality | × 1 |
+- **Hard is unbiased:** each AI treats a human exactly as it treats another AI, with its own personality's rest, range, p_fade, leader pressure and κ (for neutral: rest 0, [−0.3, 0.3]). Hard AIs can be as friendly to a human as they are to each other.
+- **Easy, Normal and Expert are biased:** β toward a human seat uses the level's resting value and range. Trust toward humans grows at half speed (κ_help × 0.5) and grudges at 1.5x (κ_harm × 1.5), so "be nice, then stab" can't farm the AIs; a fearful personality still can, deliberately.
 
-The starting table was Easy 0.5 [0.3, 0.8], Normal 0.15 [−0.1, 0.4], Hard 0 [−0.3, 0.1]. Calibration changed it (see Results).
+| level | rest | range | p_fade | leader pressure toward the human | MCTS mercy |
+|---|---|---|---|---|---|
+| Easy | 0.3 | [0.15, 0.6] | 0.9 | × 0.5 | 0.5 |
+| Normal | 0 | [−0.3, 0.3] | 0.6 | × 0.6 | 0.9 |
+| Hard (unbiased) | personality | personality ([−0.3, 0.3] for neutral) | personality | × 1 | 0 |
+| Expert | −0.15 | [−0.4, −0.05] | 0.6 | × 1.5 | 0 |
 
-In the play server, the new-game screen has a Difficulty select (Easy, Normal by default, Hard, Off) and a personality select per AI seat (random by default; the pick is fixed by the game seed). Only `greedy`, `wolf`, `hahn` and `mcts` play by attitudes; other kinds are left as they are. The play page shows each AI's attitude toward the human as a label with its latest reason: "greedy (vengeful): wary: you broke its Westmarch bonus". It adds "sees you as the leader" when the human's P(win) is well above a fair share. Labels: friendly ≥ 0.4, warm ≥ 0.15, neutral > −0.1, wary > −0.25, otherwise hostile. The replay viewer shows the same panel for every pair.
+Expert is the old Hard. Easy and Normal were recalibrated for fixed cards (see Results); the earlier table, calibrated over both card rules, was Easy 0.5 [0.3, 0.8] with no leader pressure and Normal 0.1 [−0.15, 0.35].
+
+**MCTS mercy.** The utility term alone can't make MCTS spare a human. Most Easy games against MCTS end in a duel between the human and MCTS, and with two players left `pᵢ + w·pⱼ = pᵢ(1 − w) + w` ranks moves exactly as pᵢ does for any w < 1 (and "friendship ends with two players left" sets w = 0 anyway). Scaling β toward humans for MCTS seats (×4, ×10) moved the stand-in from .10 to .13 at Easy. So a biased level adds a root term instead: an MCTS seat's root actions that attack the human (attack, blitz, landing, march) are credited
+
+  mercy · max(0, 1 − p_h/0.9) · (1 − pᵢ) · max(0, 1 + β − leader·L_h)
+
+less, from the turn-start P(win). It is the MCTS counterpart of the heuristics' attack multiplier: a reluctance to attack the human that grows with β, shrinks with grudges and with the human's lead, and holds in the final duel. It fades as either side nears winning, so a dominant AI still finishes the game: without the (1 − pᵢ) factor, mercy 0.1 sent 64% of Easy games to the turn limit. The search is otherwise unchanged (tree, priors, rollouts), so MCTS plays the other AIs exactly as before. Hard has no mercy (it would bias), and Expert none (MCTS already crushes the stand-in there). Biasing the priors was not tried: PUCT priors only steer where the search looks, and the greedy priors already carry the attitude multiplier.
+
+In the play server, the new-game screen has a Difficulty select (Easy, Normal by default, Hard, Expert, Off) and a personality select per AI seat (random by default; the pick is fixed by the game seed). Only `greedy`, `wolf`, `hahn` and `mcts` play by attitudes; other kinds are left as they are. The play page shows each AI's attitude toward the human as a label with its latest reason: "greedy (vengeful): wary: you broke its Westmarch bonus". It adds "sees you as the leader" when the human's P(win) is well above a fair share. Labels: friendly ≥ 0.4, warm ≥ 0.15, neutral > −0.1, wary > −0.25, otherwise hostile. The replay viewer shows the same panel for every pair.
 
 ## Logs
 
@@ -166,7 +175,9 @@ Attitudes don't cost the heuristic agents strength; greedy gains slightly from l
 
 Score ± 0.02. No personality dominates: they spread over ±0.06 with no consistent order across card rules, so the choice can be made for flavour. (Greedy-only fields with escalating cards hit the turn limit in 56% of games; see the big-stack issue below.)
 
-### Calibration (greedy stand-in marked as human, `greedy:human=LEVEL`)
+### First calibration (both card rules; its Hard is today's Expert; greedy stand-in marked as human, `greedy:human=LEVEL`)
+
+Superseded by the fixed-card calibration below.
 
 Win rate (conquest wins / games) of the stand-in, 800 games per cell (192 in field C). Field A: AIs greedy, wolf, hahn, all neutral. Field B: greedy vengeful, wolf trusting, hahn opportunist. Field C: P, greedy and wolf, all neutral.
 
@@ -187,6 +198,31 @@ Turn-limit rate in field A, esc / fixed: off .084 / .006, Easy .256 / .029, Norm
 - **Easy against MCTS is weak:** P still wins most games (the stand-in gets 8% with escalating cards and 34% with fixed, against 3% and 1% with no attitudes). The stand-in's placement score rises a lot (0.43 → 0.68), so MCTS lets it live but still wins. P weighs a friend's P(win) at β ≤ 0.8 of its own and fades it near the end, while a heuristic's ×0.1 multiplier simply stops its attacks.
 - **Easy with escalating cards stalls a quarter of games.** The friendly AIs leave a weak human alone, and big stacks then trigger greedy's big-battle bug (below). Before the "friendship ends with two players left" rule it was 40%.
 
+### Calibration with fixed cards (branch `difficulty`)
+
+Fixed cards only, the four usual maps, 4 players, the big-stack fix in. Stand-in `greedy:human=LEVEL` (no attitudes of its own). Win rate = conquest wins / games. Runs in `runs/diff/` (`cal.sh`, `final.sh`, `h2.sh`; logs gzipped).
+
+- **H** (heuristic AIs, the standard field without MCTS): greedy neutral, wolf neutral, greedy vengeful; 800 games per cell.
+- **M** (with MCTS): P, greedy and wolf, all neutral; P = `mcts:selection=puct,rollout_policy=greedy,eval=learned`. 384 games for Easy and Normal (final values), 192 otherwise.
+- **H2** (stress test, wolf-heavy): greedy trusting, wolf opportunist, wolf balancer; 800 games.
+
+| level | H | M | M placement score | H2 |
+|---|---|---|---|---|
+| off (no attitudes) | .179 | .005 | .368 | .140 |
+| Easy | **.627** | **.641** | .870 | .260 |
+| Normal | **.246** | **.247** | .646 | .109 |
+| Hard (unbiased) | .145 | .031 | .491 | .141 |
+| Expert | .062 | .005 | .247 | .048 |
+
+Standard errors: ±.017 (H, H2), ±.025 (M at 384 games), ±.013 near 0.03 at 192. Turn limits stay rare: at most 3 of 800 in H; 10 (Easy) and 7 (Normal) of 384 in M.
+
+- **Targets met in H and M:** Easy about 60%, Normal about a fair share, Expert well below Hard (in M the win rates are both near zero, but the placement score halves, .49 → .25).
+- **Hard (unbiased)** gives the stand-in .145 against heuristics, a bit below no attitudes (.179): the leader term gangs up on it as on any AI. Against MCTS it wins 3%.
+- **What moved:** Easy's old values gave .81 in H with fixed cards (the first calibration averaged both card rules, and fixed cards were the generous half), Normal's .43. The leader term is the strongest lever: Easy now has leader pressure × 0.5 (× 0 gave .73–.81 for every range tried), and Normal rest 0 with the full [−0.3, 0.3] range and leader × 0.6 (× 1, i.e. Hard, gives .145; × 0.5 gives .241).
+- **MCTS needed the mercy term.** Without it the levels barely moved the stand-in against MCTS (Easy .10–.13 even with β scaled ×10 for MCTS; Normal .005). 70% of Easy games ended in a duel the stand-in lost to MCTS. With mercy m the response is steep: Easy m = 0.3 / 0.45 / 0.6 / 1 gave .23 / .53 / .77 / .85; Normal m = 0.3 / 0.6 / 1 / 1.5 gave .04 / .06 / .29 / .59 (192 games each). Normal needs a larger m because its β sits near 0 or below (κ_harm × 1.5) and the heuristic AIs don't spare the human.
+- **Field dependence (open):** in the wolf-heavy H2 the levels are much weaker (Easy .26, Normal .11, below Hard's .14). Wolf's attitude term is small by design (a blitz gains (attack_mult − 1) · P(win) · 0.1), a balancer has leader pressure 1.5, and at Hard a trusting AI stays warmer to the human than Normal's fixed range allows. Easy with no leader pressure reaches .44 in H2. Making the biased levels offsets from each AI's personality (instead of fixed ranges), or giving wolf a stronger attitude response, would reduce this; neither is done.
+
 ### Issues found
 
+- **Fixed on branch `difficulty`** (see docs/notes.md): survivors beyond the table are now extrapolated. The original note:
 - **Greedy never attacks with stacks above about 100 armies** (pre-existing, also with attitudes off). `BattleOdds::expected_survivors` clamps both sides to the 80-army table, so a 1,000-army blitz is charged about 920 expected losses and always scores negative. `p_win` scales the ratio, but the survivors don't. Under escalating cards this is the main cause of turn-limit games between heuristic agents (56% in greedy-only fields). Fixing it changes greedy's baseline and the golden logs, so it is left for master.

@@ -314,6 +314,24 @@ Requirements: fast forward model and search (millions of state copies/playouts),
 
 ---
 
+# Future variant: WEGO (simultaneous orders) (2026-11-28)
+
+The user's idea, from an old computer Risk with a "same time" mode: every side plans its orders at the same time, then all are executed together. The aim is to remove the waiting between turns. Not planned yet; these are notes so current work stays compatible.
+
+- **Engine:** a new turn structure. There's an orders phase (each seat submits placements, attacks and moves), then a resolver.
+  - The resolver needs rules for: armies crossing the same border in opposite directions (a border clash); several attackers on one territory; moving into a territory that falls in the same phase; and the order in which battles resolve.
+  - Mid-turn choices become standing orders written in advance: how many to move in after a conquest, Napoleonic retreat thresholds, which armies join.
+  - The Napoleonic retreat policies are already this shape, and "orders to marshals" suits the theme.
+- **Agents:** the hard part.
+  - Greedy and Wolf adapt fairly easily: plan against a predicted opponent response.
+  - MCTS assumes sequential turns, and simultaneous moves are a different kind of game. Options: decoupled UCT, sampling opponents' orders from greedy, or regret matching. This is research-level, but tractable for a prototype.
+- **UI (Godot):** plan orders as arrows on the map, then watch an animated resolution. It suits Godot better than the web page did.
+- **Network play:** WEGO fits it well, since nobody waits on anyone else. Hot seat still has humans planning one after another behind the cover, but no waiting on the AIs.
+- **Keep compatible now:**
+  - sessions prompt a given seat, not only "the current player" (already needed for defender joining and mercenary bids);
+  - in-battle choices can be expressed as standing orders;
+  - the UI doesn't assume that only one player acts at a time.
+
 # Queued: Napoleonic rules for human players (2026-11-28)
 
 Human play (crates/play + viewer/play.html) still rejects forage, marshals, battles and unit types. The UI that's missing:
@@ -362,12 +380,15 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
 - **Trade zones:** the Channel, North Sea, North Atlantic (Britain) and Iberian Atlantic (Spain), 1 each, to start. Add others later if needed: the Baltic, the Mediterranean.
 - **Reform instead of a timed or territorial lift:** Russia starts with a small income penalty and can *spend* points to "reform" and remove it. The Ottomans get the same mechanic (historically Selim III's Nizam-i Cedid reforms), with their own penalty and cost. Both are tuned in playtesting.
 - **Transport capacity 3** on Europe. Groups of ships fight as one side (combined fleet battles).
-- **Minor powers instead of true neutrals** (replaces decision 7). The neutral territories (German states, Italian states, Scandinavia) are held by a minor-powers seat, run by a cheap agent, not MCTS.
-  - The agent's weights are very different from the majors: hold and maintain its garrisons, and retake lost home territories. It never expands.
-  - Because minors act little and predictably, MCTS can model them with that fixed policy, without branching on them.
+- **Minor powers instead of true neutrals** (replaces decision 7). The neutral territories (German states, Italian states, Scandinavia) are held by minor powers, **one seat per minor power** (e.g. Sweden, Denmark, Bavaria, Naples), each run by its own instance of a cheap agent, not MCTS.
+  - The agent's weights are very different from the majors: hold and maintain its garrisons, and retake lost home territories.
+  - **Small outside goals:** a minor may also have a modest goal, as scenario data (target territories, an aggression limit, a cap on expansion), e.g. Sweden taking Norway when weakly held. Goals are pursued only against weak garrisons, so minors don't snowball.
+  - **To the majors, all minors count as one** non-scoring side: MCTS, the learned evaluation, attitudes, results scoring and seat rotation treat them together. MCTS models every minor with the fixed policy, without branching on them.
   - Results and statistics must mark minor seats, so they're excluded from scoring and per-seat comparisons.
   - Later: alliances and diplomacy with the minors.
 - **Greedy:** after all branches are merged, make the compactness fix the default (`compact_weight=1`, `attack_threshold=0.7`) together with the big-stack fix. Then regenerate the golden logs, redo the difficulty calibration, and refit the learned evaluation.
+
+**Update (2026-11-28, third round, answers to the phase 1 measurements):** a strong Britain is historical, so add a distraction (the Americas) rather than weaken it; make battles more decisive (stronger marshals, dead marshals stay dead) and measure with victory cities; keep invasions of Britain; minors stay fragile until diplomacy; agents must value trade (greedy job, eval feature, maybe trade VP); reform costlier or risky. Capitals count 1 VP. Implemented as rule options in phase 3 (`docs/europe.md`, "Phase 3 decisions"; measurements and recommendations in `docs/notes.md`, "Europe 1805: phase 3").
 
 **To playtest:**
 - per-nation balance (target 0.35–0.65 mean placement);
