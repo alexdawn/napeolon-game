@@ -4,6 +4,9 @@
 ## --focus NAME (centre on a territory and show its tooltip), --zoom FACTOR (times the fit).
 extends Node2D
 
+const RecentLogsScript := preload("res://scripts/recent_logs.gd")
+const ReplayScript := preload("res://scripts/replay.gd")
+
 var maps_dir := ""
 var map_paths: PackedStringArray
 var data: MapData
@@ -20,6 +23,8 @@ func _ready() -> void:
 	var args := _args()
 	if args.has("log"):
 		# Replay mode: the replay scene reads the same command line.
+		# No camera exists in this mode: input that arrives before the switch is ignored.
+		set_process_unhandled_input(false)
 		get_tree().change_scene_to_file.call_deferred("res://scenes/replay.tscn")
 		return
 	maps_dir = args.get("maps", ProjectSettings.globalize_path("res://").path_join("../maps").simplify_path())
@@ -85,12 +90,22 @@ func _screen_to_map(p: Vector2) -> Vector2:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	# Input can arrive before _ready built the camera (replay mode switches scenes first) or
+	# while the scene is being freed (closing the window, changing scenes).
+	if not is_instance_valid(camera) or not camera.is_inside_tree() or is_queued_for_deletion():
+		return
 	if camera.handle(event):
 		return
 	if event is InputEventKey and event.pressed and event.keycode == KEY_F:
 		fit()
 	elif event is InputEventKey and event.pressed and event.keycode == KEY_R:
 		get_tree().change_scene_to_file("res://scenes/replay.tscn")
+
+
+## Switch to the replay viewer on a log file.
+func open_replay(log_file: String) -> void:
+	ReplayScript.pending_log = log_file
+	get_tree().change_scene_to_file("res://scenes/replay.tscn")
 
 
 ## What is under a screen position: {"kind": "territory"|"sea"|"", "id": int}.
@@ -181,6 +196,17 @@ func _build_ui() -> void:
 	replay_btn.text = "Replays (R)"
 	replay_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/replay.tscn"))
 	row.add_child(replay_btn)
+	var recent := MenuButton.new()
+	recent.name = "Recent"
+	recent.text = "Recent logs"
+	recent.flat = false
+	recent.tooltip_text = "Recently opened game logs"
+	recent.about_to_popup.connect(func(): RecentLogsScript.fill_menu(recent.get_popup()))
+	recent.get_popup().index_pressed.connect(func(i: int):
+		var p = recent.get_popup().get_item_metadata(i)
+		if p is String:
+			open_replay(p))
+	row.add_child(recent)
 	status = Label.new()
 	row.add_child(status)
 

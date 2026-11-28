@@ -1,6 +1,15 @@
 ## Army count badges, one per territory, drawn with _draw() at a constant screen size: a disc
 ## in the owner's colour with the count, ringed in black when the last action changed it.
+## With unit types, a small bar under the badge splits the count into infantry, cavalry and
+## artillery (only where there is cavalry or artillery). A marshal marker (a gold-ringed disc
+## with the marshal's initial, or the count when several stand there) sits at the badge's
+## upper right.
 extends Node2D
+
+const BAR_H_PX := 4.0
+const UNIT_COLOURS := [Color("#f1ede2"), Color("#e0a526"), Color("#8a2f2f")]  # inf, cav, art
+const MARSHAL_R_PX := 7.0
+const MARSHAL_RING := Color("#e8c14a")
 
 const RADIUS_PX := 10.0
 const FONT_PX := 12
@@ -11,6 +20,9 @@ var data: MapView
 var counts := PackedInt32Array()
 var colours := PackedColorArray()
 var changed := {}  # territory -> true
+var cavalry := PackedInt32Array()  # empty without unit types
+var artillery := PackedInt32Array()
+var marshals := {}  # territory -> {"names": PackedStringArray, "colour": Color}
 var offset_px := Vector2.ZERO  # from the label point, in screen pixels
 var zoom := 1.0
 
@@ -26,7 +38,38 @@ func set_badges(c: PackedInt32Array, col: PackedColorArray, ch: PackedInt32Array
 
 func clear() -> void:
 	counts = PackedInt32Array()
+	cavalry = PackedInt32Array()
+	artillery = PackedInt32Array()
+	marshals = {}
 	queue_redraw()
+
+
+## Cavalry and artillery per territory (infantry is the rest of the count); empty arrays hide
+## the unit bars.
+func set_units(cav: PackedInt32Array, art: PackedInt32Array) -> void:
+	cavalry = cav
+	artillery = art
+	queue_redraw()
+
+
+## Marshal markers: territory -> {"names": PackedStringArray, "colour": Color}.
+func set_marshals(m: Dictionary) -> void:
+	marshals = m
+	queue_redraw()
+
+
+## [infantry, cavalry, artillery] on t as drawn (all infantry without unit types).
+func unit_mix(t: int) -> PackedInt32Array:
+	if t < 0 or t >= counts.size():
+		return PackedInt32Array()
+	var c := cavalry[t] if t < cavalry.size() else 0
+	var a := artillery[t] if t < artillery.size() else 0
+	return PackedInt32Array([counts[t] - c - a, c, a])
+
+
+## Names of the marshals with a marker on t.
+func marshal_names(t: int) -> PackedStringArray:
+	return marshals[t].names if marshals.has(t) else PackedStringArray()
 
 
 func set_zoom(z: float) -> void:
@@ -58,4 +101,39 @@ func _draw() -> void:
 		var fg := Color.WHITE if col.get_luminance() < 0.62 else Color("#1d1d1b")
 		draw_string(font, Vector2(-size.x * 0.5, (font.get_ascent(FONT_PX) - font.get_descent(FONT_PX)) * 0.5), text,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, FONT_PX, fg)
+		if t < cavalry.size() and counts[t] > 0 and cavalry[t] + artillery[t] > 0:
+			_unit_bar(r, unit_mix(t))
+		if marshals.has(t):
+			_marshal_marker(r, marshals[t], font)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+## Segmented bar under a badge of radius r: widths proportional to [inf, cav, art].
+func _unit_bar(r: float, mix: PackedInt32Array) -> void:
+	var total := maxi(1, mix[0] + mix[1] + mix[2])
+	var w := maxf(2.0 * r, 18.0)
+	var x := -w * 0.5
+	var y := r + 2.0
+	draw_rect(Rect2(x - 1, y - 1, w + 2, BAR_H_PX + 2), Color("#1d1d1b"))
+	for k in 3:
+		var seg := w * mix[k] / total
+		if seg > 0.0:
+			draw_rect(Rect2(x, y, seg, BAR_H_PX), UNIT_COLOURS[k])
+			x += seg
+
+
+func _marshal_marker(r: float, m: Dictionary, font: Font) -> void:
+	var c := Vector2(r + MARSHAL_R_PX - 3.0, -r + 2.0)
+	var names: PackedStringArray = m.names
+	draw_circle(c, MARSHAL_R_PX, (m.colour as Color).darkened(0.35))
+	draw_arc(c, MARSHAL_R_PX, 0, TAU, 24, MARSHAL_RING, 2.0, true)
+	var text := "?"
+	if names.size() > 1:
+		text = str(names.size())
+	elif not names.is_empty():
+		# Unnamed armies ("Army 3", as the log text calls them) show their number.
+		text = names[0].trim_prefix("Army ") if names[0].begins_with("Army ") else names[0].left(1)
+	var px := 10
+	var size := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, px)
+	draw_string(font, c + Vector2(-size.x * 0.5, (font.get_ascent(px) - font.get_descent(px)) * 0.5), text,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, px, Color.WHITE)

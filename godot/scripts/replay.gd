@@ -6,7 +6,21 @@
 ## Keys: Left/Right step, Shift+Left/Right previous/next turn, Space play/pause, Home/End, F fit.
 extends Node2D
 
+## Emitted by request_retry() (the "Retry as … from here" button, disabled until live play
+## exists, M4): play on from this log position as `seat`. See docs/godot-plan.md, "Retry from
+## a replay position", for what the engine needs to support it.
+signal retry_requested(log_path: String, action_index: int, seat: int)
+
+const RecentLogsScript := preload("res://scripts/recent_logs.gd")
+## Base seconds per action at each speed; PACE scales it by the kind of action.
 const SPEEDS := [["Slow", 1.0], ["Normal", 0.4], ["Fast", 0.12], ["Very fast", 0.03]]
+## Playback hold per action class (ReplayLog.line_paces()), times the speed's base delay:
+## marshal battles and conquests hold longer, failed battles and plain moves are quicker.
+const PACE := {"marshal_battle": 2.5, "conquest": 1.8, "battle": 0.7, "move": 0.5, "other": 1.0}
+const RETRY_TIP := "Coming soon: take over the selected player from this position and play on."
+
+## A log to open on the next _ready (set by the map browser's recent list).
+static var pending_log := ""
 const PANEL_W := 420.0
 const TOP_H := 40.0
 const BOTTOM_H := 92.0
@@ -26,6 +40,10 @@ var state := {}
 var _acc := 0.0
 var _turn_starts := PackedInt32Array()
 var _names := PackedStringArray()
+var _paces := PackedStringArray()
+var _marshal_names := PackedStringArray()
+var _has_vp := false
+var _cities := {}  # territory -> victory city name
 
 # UI
 var file_label: Label
@@ -42,6 +60,10 @@ var summary_label: Label
 var tooltip: PanelContainer
 var tooltip_text: Label
 var file_dialog: FileDialog
+var players_head: Label
+var recent_btn: MenuButton
+var retry_seat: OptionButton
+var retry_btn: Button
 
 
 func _ready() -> void:
@@ -58,6 +80,9 @@ func _ready() -> void:
 	get_window().files_dropped.connect(func(files: PackedStringArray): open_log(files[0]))
 
 	var path: String = args.get("log", "")
+	if pending_log != "":
+		path = pending_log
+		pending_log = ""
 	if path == "":
 		path = root_dir.path_join("viewer/samples/sample-game.jsonl")
 	elif path.is_relative_path():
@@ -88,14 +113,23 @@ func open_log(path: String) -> String:
 	camera.fit()
 	_setup_colours()
 	_turn_starts = replay.turn_starts()
+	_paces = replay.line_paces()
 	_names = PackedStringArray()
-	for p in replay.header().players:
-		_names.append(p.name)
+	var hd := replay.header()
+	for p in hd.players:
+		_names.append(p.label)
+	_marshal_names = hd.marshal_names
+	_has_vp = not (hd.victory_cities as Array).is_empty()
+	_cities.clear()
+	for vc in hd.victory_cities:
+		_cities[int(vc.territory)] = vc.city
+	RecentLogsScript.add(path)
 
 	file_label.text = path.get_file()
 	slider.max_value = replay.step_count()
 	_fill_log()
 	_build_legend()
+	_fill_retry_seats()
 	var w := replay.get_warnings()
 	var h := replay.header()
 	status.text = "%s · %s · %d players · %d actions · %d/%d turn ends check%s" % [
@@ -142,6 +176,8 @@ func seek(p: int) -> void:
 	for c in cols:
 		badge_cols.append(c.darkened(0.12))
 	view.set_badges(state.armies, badge_cols, replay.changed(p))
+	view.badges.set_units(state.cavalry, state.artillery)
+	view.badges.set_marshals(_marshal_markers())
 	slider.set_value_no_signal(p)
 	pos_label.text = "%d / %d · %s" % [p, replay.step_count(), _turn_text(p)]
 	if p > 0:
@@ -155,6 +191,25 @@ func seek(p: int) -> void:
 		summary_label.text = ""
 		log_list.deselect_all()
 	_update_legend()
+
+
+## territory -> {"names", "colour"} for every marshal on the board at this position.
+func _marshal_markers() -> Dictionary:
+	var out := {}
+	for m in state.marshals:
+		if m.get("territory") == null:
+			continue
+		var t := int(m.territory)
+		if not out.has(t):
+			out[t] = {"names": PackedStringArray(), "colour": seat_colour(int(m.get("owner", -1)))}
+		out[t].names.append(marshal_name(int(m.id)))
+	return out
+
+
+func marshal_name(id: int) -> String:
+	if id >= 0 and id < _marshal_names.size() and _marshal_names[id] != "":
+		return _marshal_names[id]
+	return "Army %d" % id
 
 
 func _turn_text(p: int) -> String:
@@ -212,20 +267,32 @@ func set_speed(i: int) -> void:
 	speed_pick.select(speed)
 
 
+## Seconds playback holds line k (1..step_count): the speed's base delay times PACE of the
+## line's class.
+func step_delay(k: int) -> float:
+	var base: float = SPEEDS[speed][1]
+	var cls := _paces[k - 1] if k >= 1 and k <= _paces.size() else "other"
+	return base * float(PACE.get(cls, 1.0))
+
+
 func _process(delta: float) -> void:
 	if not playing or replay == null:
 		return
 	_acc += delta
-	var wait: float = SPEEDS[speed][1]
-	while _acc >= wait and playing:
-		_acc -= wait
+	while playing:
 		if pos >= replay.step_count():
 			stop()
-		else:
-			step(1)
+			break
+		var wait := step_delay(pos + 1)
+		if _acc < wait:
+			break
+		_acc -= wait
+		step(1)
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if not is_instance_valid(camera) or not camera.is_inside_tree() or is_queued_for_deletion():
+		return
 	if camera.handle(event):
 		return
 	if not (event is InputEventKey and event.pressed):
@@ -277,6 +344,11 @@ func _hover(screen_pos: Vector2) -> void:
 		army += ": %di %dc %da" % [state.armies[t] - c - a, c, a]
 	lines.append(army)
 	lines.append("Owner: %s" % (_names[o] if o < _names.size() else "?"))
+	var mn := view.badges.marshal_names(t)
+	if not mn.is_empty():
+		lines.append(("Marshal: " if mn.size() == 1 else "Marshals: ") + ", ".join(mn))
+	if _cities.has(t):
+		lines.append("Victory city: %s (1 VP)" % _cities[t])
 	tooltip_text.text = "\n".join(lines)
 	tooltip.reset_size()
 	var p := screen_pos + Vector2(14, 14)
@@ -309,24 +381,29 @@ func _build_legend() -> void:
 		legend.remove_child(c)
 		c.queue_free()
 	_legend_rows.clear()
-	for head in ["", "Player", "Terr", "Armies", "Cards"]:
+	var heads := ["", "Player", "Terr", "Armies", "Cards"]
+	if _has_vp:
+		heads.append("VP")
+	legend.columns = heads.size()
+	for head in heads:
 		legend.add_child(_cell(head, head != "Player" and head != "", Color(0.7, 0.7, 0.68)))
 	var h := replay.header()
+	var vp_to_win := int(h.victory_vp)
+	players_head.text = "Players" + (" · %d VP wins" % vp_to_win if _has_vp and vp_to_win > 0 else "")
 	for s in replay.player_count():
 		var sw := ColorRect.new()
 		sw.color = seat_colour(s)
 		sw.custom_minimum_size = Vector2(14, 14)
 		sw.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		legend.add_child(sw)
-		var nm: String = h.players[s].name
-		if s < h.nations.size() and h.nations[s].name != "":
-			nm = "%s (%s)" % [h.nations[s].name, nm]
-		var name_l := _cell(nm, false)
+		var name_l := _cell(h.players[s].label, false)
 		name_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		name_l.clip_text = true
+		name_l.tooltip_text = h.players[s].spec
+		name_l.mouse_filter = Control.MOUSE_FILTER_STOP
 		legend.add_child(name_l)
 		var row: Array[Control] = [sw, name_l]
-		for k in 3:
+		for k in (4 if _has_vp else 3):
 			var l := _cell("", true)
 			legend.add_child(l)
 			row.append(l)
@@ -353,6 +430,8 @@ func _update_legend() -> void:
 		(row[2] as Label).text = str(state.territories[s])
 		(row[3] as Label).text = str(state.army_totals[s])
 		(row[4] as Label).text = str(state.cards[s])
+		if row.size() > 5:
+			(row[5] as Label).text = str(state.vp[s])
 		for c in row:
 			c.modulate = Color(1, 1, 1, 1.0 if alive else 0.4)
 
@@ -380,6 +459,16 @@ func _build_ui() -> void:
 	fit_btn.text = "Fit (F)"
 	fit_btn.pressed.connect(func(): camera.fit())
 	row.add_child(fit_btn)
+	recent_btn = MenuButton.new()
+	recent_btn.text = "Recent"
+	recent_btn.flat = false
+	recent_btn.tooltip_text = "Recently opened game logs"
+	recent_btn.about_to_popup.connect(func(): RecentLogsScript.fill_menu(recent_btn.get_popup()))
+	recent_btn.get_popup().index_pressed.connect(func(i: int):
+		var p = recent_btn.get_popup().get_item_metadata(i)
+		if p is String:
+			open_log(p))
+	row.add_child(recent_btn)
 	file_label = Label.new()
 	row.add_child(file_label)
 	status = Label.new()
@@ -402,12 +491,28 @@ func _build_ui() -> void:
 	panel.add_child(pad)
 	var col := VBoxContainer.new()
 	pad.add_child(col)
-	var ph := Label.new()
-	ph.text = "Players"
-	col.add_child(ph)
+	players_head = Label.new()
+	players_head.text = "Players"
+	col.add_child(players_head)
 	legend = GridContainer.new()
 	legend.columns = 5
 	col.add_child(legend)
+	# Retry from here (M4): visible, disabled until live play exists.
+	var retry_row := HBoxContainer.new()
+	col.add_child(retry_row)
+	retry_seat = OptionButton.new()
+	retry_seat.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	retry_seat.clip_text = true
+	retry_seat.focus_mode = Control.FOCUS_NONE
+	retry_seat.tooltip_text = "The player to take over"
+	retry_row.add_child(retry_seat)
+	retry_btn = Button.new()
+	retry_btn.text = "Retry from here"
+	retry_btn.disabled = true
+	retry_btn.tooltip_text = RETRY_TIP
+	retry_btn.focus_mode = Control.FOCUS_NONE
+	retry_btn.pressed.connect(request_retry)
+	retry_row.add_child(retry_btn)
 	col.add_child(HSeparator.new())
 	log_list = ItemList.new()
 	log_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -477,6 +582,34 @@ func _build_ui() -> void:
 	file_dialog.current_dir = root_dir.path_join("viewer/samples")
 	file_dialog.file_selected.connect(func(p: String): open_log(p))
 	ui.add_child(file_dialog)
+
+
+func _fill_retry_seats() -> void:
+	var keep := retry_seat.selected
+	retry_seat.clear()
+	for s in replay.player_count():
+		retry_seat.add_item(_names[s], s)
+	retry_seat.select(clampi(keep, 0, replay.player_count() - 1) if keep >= 0 else 0)
+
+
+## What "retry as this player from here" will need: the log, the position (the number of
+## actions applied, 0 = setup) and the seat to take over, plus context for the UI.
+func retry_request() -> Dictionary:
+	var seat := retry_seat.get_selected_id() if retry_seat.selected >= 0 else -1
+	return {
+		"log_path": log_path,
+		"action_index": pos,
+		"seat": seat,
+		"turn": replay.turn_at(pos) if replay else 0,
+		"label": _names[seat] if seat >= 0 and seat < _names.size() else "",
+	}
+
+
+## Stub for M4: emits retry_requested with retry_request()'s data. Live play does not exist
+## yet, so nothing listens and the button stays disabled.
+func request_retry() -> void:
+	var r := retry_request()
+	retry_requested.emit(r.log_path, r.action_index, r.seat)
 
 
 func _button(text: String, cb: Callable, tip: String) -> Button:
