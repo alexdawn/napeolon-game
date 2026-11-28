@@ -139,10 +139,21 @@ pub struct ScenarioRules {
     /// territories) they cost double.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub city_recruiting: bool,
+    /// With `city_recruiting`: every home province is a recruiting site too (at the home
+    /// price), so only conquests are limited to their cities (at double cost).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub home_recruiting: bool,
+    /// With `city_recruiting`: the cost multiplier for units placed outside home (2).
+    #[serde(skip_serializing_if = "is_two")]
+    pub away_cost: u32,
     /// Minor powers turtle (`minor` agent): they stack on their capital and threatened home
     /// provinces and fortify within home instead of standing still.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub minor_turtle: bool,
+    /// A minor power's capital is a fortress while the minor holds it: its garrison cap and
+    /// its forage limit are this much higher (0: off). Lets a minor turtle there.
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub minor_fortress: u32,
 }
 
 /// Named game lengths (`ScenarioRules::length`): victory cities with sudden death at a VP
@@ -188,7 +199,10 @@ impl Default for ScenarioRules {
             unrest: false,
             province_income: false,
             city_recruiting: false,
+            home_recruiting: false,
+            away_cost: 2,
             minor_turtle: false,
+            minor_fortress: 0,
         }
     }
 }
@@ -333,6 +347,10 @@ pub struct MarshalRules {
     /// A marshal killed in battle never returns (a captured one still does).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dead_stay_dead: bool,
+}
+
+fn is_two(x: &u32) -> bool {
+    *x == 2
 }
 
 fn is_zero_u32(x: &u32) -> bool {

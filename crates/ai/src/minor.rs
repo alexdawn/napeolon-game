@@ -9,9 +9,10 @@
 //!   it holds fewer than `goal.max_extra` territories beyond its home. It never expands
 //!   otherwise, and it never fortifies.
 //!
-//! Turtle mode (rule `scenario_rules.minor_turtle`): reinforcements stack on the capital and
-//! the threatened home provinces (forage limits bend a little), and in the fortify phase
-//! units move from quiet territories to the most threatened home province.
+//! Turtle mode (rule `scenario_rules.minor_turtle`): reinforcements favour the capital while
+//! it is threatened, and in the fortify phase units move from a quiet territory (keeping 2
+//! there) to the home province in most danger, within its forage (a fortress capital,
+//! `scenario_rules.minor_fortress`, holds and feeds more).
 //!
 //! No search and no randomness: MCTS uses the same `choose` to model minor seats without
 //! branching on them.
@@ -41,14 +42,9 @@ fn targets(s: &GameState, p: PlayerId) -> Vec<(TerritoryId, f64)> {
     out
 }
 
-/// The minor's capital: its first home city (a victory city or recruiting town), else its
-/// first home territory. `None` without a scenario.
+/// The minor's capital (`GameState::capital_of`).
 pub fn capital(s: &GameState, p: PlayerId) -> Option<TerritoryId> {
-    let sc = s.scenario.as_ref()?;
-    let home = &sc.home[p as usize];
-    home.iter().copied().find(|&t| sc.city[t as usize] && sc.vp_cities.contains(&t))
-        .or_else(|| home.iter().copied().find(|&t| sc.city[t as usize]))
-        .or_else(|| home.first().copied())
+    s.capital_of(p)
 }
 
 /// Turtle fortify: the move (all it can) from a quiet own territory to the own home
@@ -69,7 +65,14 @@ fn turtle_fortify(s: &GameState, legal: &[Action]) -> Option<Action> {
             Action::Fortify { from, to, count } => (from, to, count),
             _ => continue,
         };
-        if !home.contains(&to) || s.armies[to as usize] >= s.forage_limit(to) + 2 {
+        // From a quiet territory, keeping 2 there (unless it is outside home), into a home
+        // province within its forage.
+        let keeps = s.armies[from as usize] - count;
+        if !home.contains(&to)
+            || threat(s, from) > 0
+            || (keeps < 2 && home.contains(&from))
+            || s.armies[to as usize] + count > s.forage_limit(to) + 1
+        {
             continue;
         }
         let gain = danger(to) - danger(from);
@@ -97,18 +100,15 @@ pub fn choose(s: &GameState, legal: &[Action]) -> Action {
             let capital = capital(s, p);
             let score = |t: TerritoryId| -> f64 {
                 let a = s.armies[t as usize] as f64;
-                let mut need = threat(s, t) as f64 * if turtle { 0.8 } else { 0.5 } - a;
+                let mut need = threat(s, t) as f64 * 0.5 - a;
                 if goals.iter().any(|&(g, _)| s.map.adjacent(t, g)) {
                     need += 3.0;
                 }
-                // Turtle: the capital is the keep, and a little attrition is worth paying.
-                let slack = if turtle && Some(t) == capital {
+                // Turtle: the capital is the keep while it is threatened.
+                if turtle && Some(t) == capital && threat(s, t) > 0 {
                     need += 2.0;
-                    2
-                } else {
-                    0
-                };
-                if s.armies[t as usize] >= s.forage_limit(t) + slack {
+                }
+                if s.armies[t as usize] >= s.forage_limit(t) {
                     need -= 100.0; // already at its forage limit: attrition
                 }
                 need

@@ -798,3 +798,38 @@ fn army_sizes_and_loaded_types_replay_from_events() {
         assert!(loads > 0 && s.is_over());
     }
 }
+
+#[test]
+fn home_recruiting_and_away_cost_options() {
+    let mut s = economy(|r| {
+        r.scenario_rules.city_recruiting = true;
+        r.scenario_rules.home_recruiting = true;
+        r.scenario_rules.away_cost = 3;
+    });
+    let france = seat(&s, "France");
+    let aquitaine = tid(&s, "Aquitaine");
+    assert_eq!(s.recruit_factor(france, aquitaine), Some(1), "a home province recruits");
+    give(&mut s, "Baden and the Palatinate", france);
+    give(&mut s, "Bavaria", france);
+    assert_eq!(s.recruit_factor(france, tid(&s, "Baden and the Palatinate")), None, "a conquest without a city doesn't");
+    assert_eq!(s.recruit_factor(france, tid(&s, "Bavaria")), Some(3));
+}
+
+#[test]
+fn a_minor_capital_fortress_holds_and_feeds_more() {
+    let mut s = economy(|r| r.scenario_rules.minor_fortress = 3);
+    let denmark = seat(&s, "Denmark");
+    let copenhagen = tid(&s, "Denmark");
+    let norway = tid(&s, "Norway");
+    assert_eq!(s.capital_of(denmark), Some(copenhagen));
+    assert_eq!(s.capital_of(seat(&s, "Sweden")), Some(tid(&s, "Sweden")), "Stockholm: a town, no VP");
+    assert_eq!(s.fortress_bonus(copenhagen), 3);
+    assert_eq!(s.fortress_bonus(norway), 0);
+    let plain = economy(|_| {});
+    assert_eq!(s.forage_limit(copenhagen), plain.forage_limit(copenhagen) + 3);
+    assert_eq!(s.muster_room(copenhagen), plain.muster_room(copenhagen) + 3);
+    // Taken by a major, it is no fortress.
+    let prussia = seat(&s, "Prussia");
+    give(&mut s, "Denmark", prussia);
+    assert_eq!(s.fortress_bonus(copenhagen), 0);
+}

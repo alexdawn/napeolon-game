@@ -367,6 +367,34 @@ impl GameState {
         (value, held.div_ceil(sc.home_income_per))
     }
 
+    /// A seat's capital: its first home city that is a victory city, else its first home
+    /// city, else its first home territory (`None` without a scenario or home).
+    pub fn capital_of(&self, p: PlayerId) -> Option<TerritoryId> {
+        let sc = self.scenario.as_ref()?;
+        let home = &sc.home[p as usize];
+        home.iter()
+            .copied()
+            .find(|&t| sc.city[t as usize] && sc.vp_cities.binary_search(&t).is_ok())
+            .or_else(|| home.iter().copied().find(|&t| sc.city[t as usize]))
+            .or_else(|| home.first().copied())
+    }
+
+    /// Extra garrison room and forage of `t` as a minor's fortress capital
+    /// (`scenario_rules.minor_fortress`; 0 elsewhere or when off).
+    pub fn fortress_bonus(&self, t: TerritoryId) -> u32 {
+        let f = self.rules.scenario_rules.minor_fortress;
+        if f == 0 {
+            return 0;
+        }
+        let Some(sc) = &self.scenario else { return 0 };
+        let o = self.owner[t as usize] as usize;
+        if sc.minor[o] && !sc.rebels[o] && self.capital_of(o as PlayerId) == Some(t) {
+            f
+        } else {
+            0
+        }
+    }
+
     /// Is `t` one of `p`'s home provinces (its starting territories in the scenario)?
     pub fn is_home(&self, p: PlayerId, t: TerritoryId) -> bool {
         self.scenario.as_ref().is_some_and(|sc| sc.home[p as usize].binary_search(&t).is_ok())
@@ -384,8 +412,8 @@ impl GameState {
     }
 
     /// The cost multiplier for `p` placing units on `t`: `None` if it can't (not its
-    /// territory; under city-only recruiting, not a city), 2 for a city outside its home
-    /// under city-only recruiting, else 1.
+    /// territory; under city-only recruiting, not a city, nor with `home_recruiting` a home
+    /// province), `away_cost` (2) for a city outside its home under city-only recruiting, else 1.
     pub fn recruit_factor(&self, p: PlayerId, t: TerritoryId) -> Option<u32> {
         if (t as usize) >= self.owner.len() || self.owner[t as usize] != p {
             return None;
@@ -393,10 +421,11 @@ impl GameState {
         if !self.city_recruiting() {
             return Some(1);
         }
-        if !self.is_city(t) {
+        let home = self.is_home(p, t);
+        if !self.is_city(t) && !(home && self.rules.scenario_rules.home_recruiting) {
             return None;
         }
-        Some(if self.is_home(p, t) { 1 } else { 2 })
+        Some(if home { 1 } else { self.rules.scenario_rules.away_cost.max(1) })
     }
 
     /// The territories where `p` may place units (every owned territory unless city-only
@@ -1900,8 +1929,8 @@ impl GameState {
         } else {
             limit
         };
-        // Marshals' forage trains (marshal ruleset).
-        limit + self.marshals.iter().filter(|m| m.territory == Some(t)).map(|m| self.train(m)).sum::<u32>()
+        // Marshals' forage trains (marshal ruleset), and a minor's fortress capital.
+        limit + self.fortress_bonus(t) + self.marshals.iter().filter(|m| m.territory == Some(t)).map(|m| self.train(m)).sum::<u32>()
     }
 
     /// Armies `count` armies on `t` would lose to attrition at the end of a turn.
@@ -2026,7 +2055,7 @@ impl GameState {
 
     /// Garrison room on `t`, and room for new units on `t` (garrison room plus army room).
     fn garrison_room(&self, t: TerritoryId) -> u32 {
-        self.rules.marshals.garrison_cap.saturating_sub(self.garrison(t))
+        (self.rules.marshals.garrison_cap + self.fortress_bonus(t)).saturating_sub(self.garrison(t))
     }
 
     pub fn muster_room(&self, t: TerritoryId) -> u32 {

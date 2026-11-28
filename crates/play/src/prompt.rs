@@ -358,12 +358,15 @@ pub struct TradeSet {
 pub struct PlaceInfo {
     /// Where units may be placed (under city-only recruiting, the cities held).
     pub territories: Vec<TerritoryId>,
-    /// Any count from 1 to `max` may be placed at once (half that, rounded down, on a
-    /// `double_cost` territory).
+    /// Any count from 1 to `max` may be placed at once (`max / away_factor`, rounded down,
+    /// on an `away` territory).
     pub max: u32,
-    /// City-only recruiting: the territories (outside home) where each unit costs 2 points.
+    /// City-only recruiting: the cities outside home, where each unit costs `away_factor`
+    /// points.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub double_cost: Vec<TerritoryId>,
+    pub away: Vec<TerritoryId>,
+    #[serde(skip_serializing_if = "is_one")]
+    pub away_factor: u32,
 }
 
 fn is_one(x: &u32) -> bool {
@@ -450,7 +453,7 @@ impl Prompt {
             // Battle: the marshal rulesets aren't offered in human play yet (parse_rules rejects them).
             Phase::GameOver | Phase::Battle | Phase::Join => {}
             Phase::SetupPlace => {
-                out.place = Some(PlaceInfo { territories: owned, max: s.setup_pool[p as usize], double_cost: Vec::new() });
+                out.place = Some(PlaceInfo { territories: owned, max: s.setup_pool[p as usize], away: Vec::new(), away_factor: 1 });
             }
             Phase::Reinforce | Phase::ForcedTrade | Phase::PlaceAfterTrade => {
                 let forced = match s.phase {
@@ -471,9 +474,10 @@ impl Prompt {
                 }
                 if !forced && s.pool > 0 {
                     let sites: Vec<TerritoryId> = owned.iter().copied().filter(|&t| s.place_cap(t) > 0).collect();
-                    let double_cost = sites.iter().copied().filter(|&t| s.recruit_factor(p, t) == Some(2)).collect();
+                    let away: Vec<TerritoryId> = sites.iter().copied().filter(|&t| s.recruit_factor(p, t) > Some(1)).collect();
+                    let away_factor = away.first().and_then(|&t| s.recruit_factor(p, t)).unwrap_or(1);
                     if !sites.is_empty() {
-                        out.place = Some(PlaceInfo { territories: sites, max: s.pool, double_cost });
+                        out.place = Some(PlaceInfo { territories: sites, max: s.pool, away, away_factor });
                     }
                     out.build = build_info(s, p);
                 }
@@ -527,7 +531,7 @@ impl Prompt {
         }
         if let Some(pl) = &self.place {
             for &t in &pl.territories {
-                let max = if pl.double_cost.contains(&t) { pl.max / 2 } else { pl.max };
+                let max = if pl.away.contains(&t) { pl.max / pl.away_factor } else { pl.max };
                 v.extend((1..=max).map(|count| Action::Place { territory: t, count }));
             }
         }
