@@ -75,3 +75,10 @@ Known gaps: no dice animation; retreat destination and defender joins are the en
 - Windows export: `rustup target add x86_64-pc-windows-gnu`, mingw-w64, a `windows.*` line in
   `strategy.gdextension`, a Windows preset.
 - Animation tweens; dice animation in the battle panel; defender prompts (engine gap).
+
+## Check status (final, 2026-11-28)
+
+- `tools/godot_check.sh`: 238 + 187 + 60 checks pass.
+- `cargo test -p strategy-godot`: 17 pass. `cargo test --release -p play`: all pass.
+- `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true cargo test --release --workspace`: passes.
+- `tools/godot_export.sh`: exported build passes its `--smoke` self-test.
