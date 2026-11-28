@@ -430,10 +430,16 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
   - the play server and Godot UI showing where recruiting is allowed and at what cost;
   - minors already don't place, so they are unaffected;
   - measure balance, game length and border shape (`tools/europe_stats.py`).
+- **Home-province income for every nation (user, 2026-11-28).**
+  - Each home province pays its original owner a small extra income, on top of the province's base value. A conqueror collects only the base value.
+  - Losing home hurts the defender more than it helps the attacker. This damps snowballing, makes reconquest worth it, and makes deep conquests less lucrative.
+  - It is the same "home" as the double-cost recruiting rule, so the two reinforce each other.
+  - Applies to majors and minors alike. For minors it is the income floor below.
+  - Size it so that a nation that has lost no provinces earns about what it does today, once the region bonuses are gone.
 - **Minor powers need a real chance to turtle and recover (user, 2026-11-28).**
   - Today a minor's income is home territories held ÷ 2, rounded up. Every minor has 1–2 home territories, so each gets 1 army a turn, and about 90% are knocked out by the end of a game.
   - Options, all rule options, measured by minor survival and by whether the majors' balance shifts:
-    - **More income:** a base of 2–3 per turn plus the home territories, or a capital worth more.
+    - **More income:** through the home-province bonus above; if that is still too little, a base of 2–3 per turn, or a capital worth more.
     - **A defensive bonus in the capital:** fortress dice or a defensive advantage, which fits the city and fortress idea above.
     - **Militia:** when a minor's capital is attacked, it raises a levy.
   - The minor agent gets a **turtle mode:** it stacks on its capital and fortifies within home; it currently never fortifies.
