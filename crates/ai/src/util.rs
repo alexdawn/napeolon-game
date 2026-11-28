@@ -108,7 +108,7 @@ pub fn hand_armies(s: &GameState, p: PlayerId) -> f64 {
 }
 
 /// The heuristic agents' unrest rule (scenarios, `scenario_rules.unrest`): pay exactly what
-/// keeps the end-of-turn rise below the revolt threshold, when the pool covers it and a revolt
+/// brings unrest below the revolt threshold before the turn ends, when the pool covers it and a revolt
 /// could happen (a home territory without a marshal). A revolt costs a territory and its
 /// garrison, far more than the point or two a turn this costs; if the pool can't cover it,
 /// the revolt comes anyway (it resets unrest to 0), so nothing is paid.

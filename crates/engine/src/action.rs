@@ -213,7 +213,8 @@ pub enum Event {
     /// Scenario: at the start of `player`'s turn, it controls trade zone `zone` and gains
     /// `amount` (already part of the turn's `reinforcements`).
     TradeIncome { player: PlayerId, zone: SeaId, amount: u32 },
-    /// Domestic unrest: at the end of `player`'s turn its unrest rose by `rise` to `level`
+    /// Domestic unrest: at the start of `player`'s turn (after `turn_started`) its unrest rose
+    /// by `rise` to `level`
     /// (`leader`: the extra rise for having the highest income).
     Unrest {
         player: PlayerId,

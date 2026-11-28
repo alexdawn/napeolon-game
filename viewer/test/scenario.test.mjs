@@ -78,7 +78,7 @@ test('domestic unrest: thresholds, levels, a revolt to the rebel seat, text', ()
   // The sample's greedy Britain pays to keep unrest below the threshold.
   const levels = log.actions.flatMap((a) => a.events).filter((e) => e.kind === 'unrest' || e.kind === 'appeased');
   assert.ok(levels.some((e) => e.kind === 'unrest') && levels.some((e) => e.kind === 'appeased'));
-  assert.ok(levels.every((e) => e.level < 6));
+  assert.ok(!log.actions.some((a) => a.events.some((e) => e.kind === 'revolt')));
   // A revolt (synthetic): Ireland goes to the rebels with 3 armies.
   const ireland = [...map.territories].find((t) => t.name === 'Ireland').id;
   const s = cloneState(s0);

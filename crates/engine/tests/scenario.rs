@@ -376,12 +376,7 @@ fn pass_to(s: &mut GameState, dice: &mut RngDice, p: PlayerId, ev: &mut Vec<Even
             .iter()
             .copied()
             .find(|a| matches!(a, Action::Place { count, .. } if *count == s.pool))
-            .or_else(|| {
-                legal
-                    .iter()
-                    .copied()
-                    .find(|a| matches!(a, Action::EndAttack | Action::EndTurn))
-            })
+            .or_else(|| legal.iter().copied().find(|a| matches!(a, Action::EndAttack | Action::EndTurn)))
             .unwrap_or(legal[0]);
         assert!(!matches!(a, Action::Appease { .. }));
         s.apply(a, dice, ev).unwrap();
@@ -389,6 +384,15 @@ fn pass_to(s: &mut GameState, dice: &mut RngDice, p: PlayerId, ev: &mut Vec<Even
             return;
         }
     }
+}
+
+fn revolts(ev: &[Event]) -> Vec<(TerritoryId, u32)> {
+    ev.iter()
+        .filter_map(|e| match e {
+            Event::Revolt { territory, lost, .. } => Some((*territory, *lost)),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -407,18 +411,11 @@ fn unrest_is_off_by_default_and_rebels_sleep() {
     let mut ev = Vec::new();
     pass_to(&mut s, &mut dice, britain, &mut ev);
     pass_to(&mut s, &mut dice, britain, &mut ev);
-    assert!(!ev
-        .iter()
-        .any(|e| matches!(e, Event::Unrest { .. } | Event::Revolt { .. })));
+    assert!(!ev.iter().any(|e| matches!(e, Event::Unrest { .. } | Event::Revolt { .. })));
     assert_eq!(s.unrest[britain as usize], 0);
-    assert!(!s
-        .legal_actions()
-        .iter()
-        .any(|a| matches!(a, Action::Appease { .. })));
+    assert!(!s.legal_actions().iter().any(|a| matches!(a, Action::Appease { .. })));
     // Rebels never get a turn.
-    assert!(!ev
-        .iter()
-        .any(|e| matches!(e, Event::TurnStarted { player, .. } if *player == rebels)));
+    assert!(!ev.iter().any(|e| matches!(e, Event::TurnStarted { player, .. } if *player == rebels)));
 }
 
 #[test]
@@ -428,58 +425,38 @@ fn unrest_rises_each_british_turn_and_appeasing_lowers_it() {
     let mut dice = RngDice::for_game(1);
     let mut ev = Vec::new();
     pass_to(&mut s, &mut dice, britain, &mut ev);
-    assert_eq!(s.unrest[britain as usize], 0);
-    // Britain (8) doesn't lead France (9) at the start: a rise of 1.
-    assert!(!s.income_leader(britain));
+    // Britain (8) doesn't lead France (9) at the start: a rise of 1, at the start of its turn.
+    assert!(ev.contains(&Event::Unrest { player: britain, rise: 1, level: 1, leader: false }), "{ev:?}");
+    assert_eq!(s.unrest[britain as usize], 1);
     assert_eq!(s.unrest_rise(britain), 1);
     assert_eq!(s.appease_needed(britain), 0);
-    assert!(
-        !s.legal_actions()
-            .iter()
-            .any(|a| matches!(a, Action::Appease { .. })),
-        "nothing to appease at 0"
-    );
+    let legal = s.legal_actions();
+    assert!(legal.contains(&Action::Appease { amount: 1 }), "paying ahead is allowed");
+    assert!(!legal.iter().any(|a| matches!(a, Action::Appease { amount } if *amount > 1)));
     ev.clear();
     pass_to(&mut s, &mut dice, britain, &mut ev);
-    assert!(
-        ev.contains(&Event::Unrest {
-            player: britain,
-            rise: 1,
-            level: 1,
-            leader: false
-        }),
-        "{ev:?}"
-    );
-    assert_eq!(s.unrest[britain as usize], 1);
-    // Close to the threshold (6): paying what keeps it below 6 after this turn's rise.
-    s.unrest[britain as usize] = 5;
-    let need = s.appease_needed(britain);
-    assert_eq!(need, s.unrest_rise(britain));
+    assert_eq!(s.unrest[britain as usize], 2);
+    // At the threshold (6) or above, paying brings it back under before the turn ends.
+    s.unrest[britain as usize] = 7;
+    assert_eq!(s.appease_needed(britain), 2);
     let legal = s.legal_actions();
-    assert!(legal.contains(&Action::Appease { amount: 1 }));
-    assert!(legal.contains(&Action::Appease { amount: need }));
-    assert!(legal.contains(&Action::Appease {
-        amount: 5.min(s.pool)
-    }));
+    for amount in [1, 2, 7.min(s.pool)] {
+        assert!(legal.contains(&Action::Appease { amount }), "{amount}");
+    }
     assert!(s.check(&Action::Appease { amount: 0 }).is_err());
-    assert!(s.check(&Action::Appease { amount: 6 }).is_err());
+    assert!(s.check(&Action::Appease { amount: 8 }).is_err());
     let pool = s.pool;
     let mut ev = Vec::new();
-    s.apply(Action::Appease { amount: need }, &mut dice, &mut ev)
-        .unwrap();
-    assert_eq!(s.pool, pool - need);
-    assert_eq!(s.unrest[britain as usize], 5 - need);
-    assert!(ev.contains(&Event::Appeased {
-        player: britain,
-        amount: need,
-        level: 5 - need
-    }));
+    s.apply(Action::Appease { amount: 2 }, &mut dice, &mut ev).unwrap();
+    assert_eq!(s.pool, pool - 2);
+    assert_eq!(s.unrest[britain as usize], 5);
+    assert!(ev.contains(&Event::Appeased { player: britain, amount: 2, level: 5 }));
     assert_eq!(s.appease_needed(britain), 0);
-    // The rise at the end of the turn then stays below the threshold: no revolt.
+    // No revolt at the end of the turn; the next turn starts with a rise.
     let mut ev = Vec::new();
     pass_to(&mut s, &mut dice, britain, &mut ev);
-    assert!(!ev.iter().any(|e| matches!(e, Event::Revolt { .. })));
-    assert!(s.unrest[britain as usize] < 6);
+    assert!(revolts(&ev).is_empty());
+    assert!(s.unrest[britain as usize] > 5);
 }
 
 #[test]
@@ -487,16 +464,7 @@ fn unrest_rises_faster_for_the_income_leader() {
     let mut s = unrest_game();
     let britain = seat(&s, "Britain");
     s.reformed.iter_mut().for_each(|r| *r = true);
-    for t in [
-        "Holland",
-        "Brabant and Flanders",
-        "Andalusia",
-        "Portugal",
-        "Sardinia",
-        "Sicily",
-        "Naples",
-        "Norway",
-    ] {
+    for t in ["Holland", "Brabant and Flanders", "Andalusia", "Portugal", "Sardinia", "Sicily", "Naples", "Norway"] {
         give(&mut s, t, britain);
     }
     assert!(s.income_leader(britain));
@@ -504,67 +472,50 @@ fn unrest_rises_faster_for_the_income_leader() {
     let mut dice = RngDice::for_game(1);
     let mut ev = Vec::new();
     pass_to(&mut s, &mut dice, britain, &mut ev);
-    ev.clear();
-    pass_to(&mut s, &mut dice, britain, &mut ev);
-    assert!(ev.iter().any(|e| matches!(e, Event::Unrest { player, rise: 2, leader: true, .. } if *player == britain)), "{ev:?}");
+    assert!(ev.contains(&Event::Unrest { player: britain, rise: 2, level: 2, leader: true }), "{ev:?}");
 }
 
 #[test]
 fn revolt_hands_a_home_territory_without_a_marshal_to_the_rebels() {
     let mut picked = std::collections::BTreeSet::new();
     for seed in 0..12 {
-        let mut s = unrest_game();
+        let run = |seed: u64| {
+            let mut s = unrest_game();
+            let britain = seat(&s, "Britain");
+            let mut dice = RngDice::for_game(seed);
+            let mut ev = Vec::new();
+            pass_to(&mut s, &mut dice, britain, &mut ev);
+            let cands = s.revolt_candidates(britain);
+            // Not appeased at the threshold: a revolt at the end of the turn.
+            s.unrest[britain as usize] = 6;
+            ev.clear();
+            pass_to(&mut s, &mut dice, britain, &mut ev);
+            (s, cands, ev)
+        };
+        let (s, cands, ev) = run(seed);
         let britain = seat(&s, "Britain");
         let rebels = seat(&s, "Radicals");
-        let mut dice = RngDice::for_game(seed);
-        let mut ev = Vec::new();
-        pass_to(&mut s, &mut dice, britain, &mut ev);
-        let cands = s.revolt_candidates(britain);
         let names: Vec<&str> = cands.iter().map(|&t| s.map.territory_name(t)).collect();
         // Wellington and Moore keep order in Southern and Northern England.
         assert_eq!(names.len(), 3, "{names:?}");
         assert!(!names.contains(&"Southern England") && !names.contains(&"Northern England"));
-        s.unrest[britain as usize] = 5;
-        ev.clear();
-        pass_to(&mut s, &mut dice, britain, &mut ev);
-        let (t, lost) = ev
-            .iter()
-            .find_map(|e| match e {
-                Event::Revolt {
-                    player,
-                    rebels: r,
-                    territory,
-                    armies: 3,
-                    lost,
-                } if *player == britain && *r == rebels => Some((*territory, *lost)),
-                _ => None,
-            })
-            .expect("a revolt");
-        assert!(cands.contains(&t));
-        assert!(lost >= 1);
-        assert_eq!(
-            s.unrest[britain as usize], 0,
-            "unrest drops to 0 after a revolt"
-        );
+        let rv = revolts(&ev);
+        assert_eq!(rv.len(), 1, "{ev:?}");
+        let (t, lost) = rv[0];
+        assert!(cands.contains(&t) && lost >= 1);
+        assert!(ev.contains(&Event::Revolt { player: britain, rebels, territory: t, armies: 3, lost }));
         assert!(s.alive[rebels as usize]);
+        // Unrest dropped to 0, then rose again at the start of Britain's next turn.
+        assert_eq!(s.unrest[britain as usize], s.unrest_rise(britain).min(s.unrest[britain as usize]));
+        assert!(s.unrest[britain as usize] <= 2);
         // The rebels woke up and played a minor turn (income 1: one home territory, halved up).
         assert!(ev.iter().any(|e| matches!(e, Event::TurnStarted { player, reinforcements: 1, .. } if *player == rebels)), "{ev:?}");
         assert!(s.owned_by(rebels).count() >= 1);
         picked.insert(t);
         // Same seed, same revolt.
-        let mut s2 = unrest_game();
-        let mut d2 = RngDice::for_game(seed);
-        let mut e2 = Vec::new();
-        pass_to(&mut s2, &mut d2, britain, &mut e2);
-        s2.unrest[britain as usize] = 5;
-        e2.clear();
-        pass_to(&mut s2, &mut d2, britain, &mut e2);
-        assert_eq!(e2, ev);
+        assert_eq!(run(seed).2, ev);
     }
-    assert!(
-        picked.len() >= 2,
-        "revolts pick territories on the dice: {picked:?}"
-    );
+    assert!(picked.len() >= 2, "revolts pick territories on the dice: {picked:?}");
 }
 
 #[test]
@@ -582,8 +533,8 @@ fn no_revolt_while_marshals_hold_every_home_territory() {
     s.unrest[britain as usize] = 7;
     ev.clear();
     pass_to(&mut s, &mut dice, britain, &mut ev);
-    assert!(!ev.iter().any(|e| matches!(e, Event::Revolt { .. })));
-    assert_eq!(s.unrest[britain as usize], 8);
+    assert!(revolts(&ev).is_empty());
+    assert!(s.unrest[britain as usize] > 7, "unrest stays high");
 }
 
 #[test]
@@ -595,33 +546,19 @@ fn a_revolt_of_the_last_territory_eliminates_britain() {
     let mut dice = RngDice::for_game(1);
     let mut ev = Vec::new();
     pass_to(&mut s, &mut dice, britain, &mut ev);
-    // Britain keeps only Wales (no marshal: Wellington and Moore are caught elsewhere).
-    for t in [
-        "Scotland",
-        "Ireland",
-        "Southern England",
-        "Northern England",
-    ] {
+    // Britain keeps only Wales (no marshal: Wellington and Moore are away).
+    for t in ["Scotland", "Ireland", "Southern England", "Northern England"] {
         give(&mut s, t, france);
     }
-    s.marshals
-        .iter_mut()
-        .filter(|m| m.owner == britain)
-        .for_each(|m| m.territory = None);
-    s.unrest[britain as usize] = 5;
+    s.marshals.iter_mut().filter(|m| m.owner == britain).for_each(|m| m.territory = None);
+    s.unrest[britain as usize] = 6;
     s.pool = 0;
     s.phase = Phase::Attack;
     ev.clear();
     pass_to(&mut s, &mut dice, france, &mut ev);
     let wales = tid(&s, "Wales");
-    assert!(ev
-        .iter()
-        .any(|e| matches!(e, Event::Revolt { territory, .. } if *territory == wales)));
-    assert!(ev.contains(&Event::Eliminated {
-        player: britain,
-        by: rebels,
-        cards_taken: 0
-    }));
+    assert_eq!(revolts(&ev).first().map(|r| r.0), Some(wales));
+    assert!(ev.contains(&Event::Eliminated { player: britain, by: rebels, cards_taken: 0 }));
     assert!(!s.alive[britain as usize]);
     assert!(s.hands[britain as usize].is_empty());
     assert!(s.ships.iter().all(|x| x.owner != britain));
@@ -640,10 +577,7 @@ fn random_games_with_unrest_finish_and_place_majors_only() {
             let a = legal[rng.below(legal.len() as u32) as usize];
             let mut ev = Vec::new();
             s.apply(a, &mut dice, &mut ev).unwrap();
-            revolts += ev
-                .iter()
-                .filter(|e| matches!(e, Event::Revolt { .. }))
-                .count();
+            revolts += ev.iter().filter(|e| matches!(e, Event::Revolt { .. })).count();
             steps += 1;
         }
         assert!(s.is_over());
@@ -651,8 +585,5 @@ fn random_games_with_unrest_finish_and_place_majors_only() {
         assert_eq!(r.placements.len(), 7);
         assert!(r.placements.iter().all(|&p| !s.is_minor(p)));
     }
-    assert!(
-        revolts > 0,
-        "random play never appeases enough to avoid every revolt"
-    );
+    assert!(revolts > 0, "random play doesn't appease enough to avoid every revolt");
 }

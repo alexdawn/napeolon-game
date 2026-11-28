@@ -65,10 +65,11 @@ pub struct NationDef {
     pub unrest: Option<UnrestDef>,
 }
 
-/// Domestic unrest (`docs/europe.md`, "Domestic unrest"). At the end of each of the nation's
+/// Domestic unrest (`docs/europe.md`, "Domestic unrest"). At the start of each of the nation's
 /// turns unrest rises by `rise`, plus `leader_rise` when the nation has the highest income
-/// of the major powers. If it then is at least `threshold`, a home territory revolts: the
-/// rebels take it with `armies` armies, the garrison is lost, and unrest drops to 0.
+/// of the major powers. If it is still at least `threshold` at the end of the turn (after any
+/// `appease`), a home territory revolts: the rebels take it with `armies` armies, the
+/// garrison is lost, and unrest drops to 0.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UnrestDef {

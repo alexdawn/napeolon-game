@@ -1523,7 +1523,7 @@ impl GameState {
             .all(|q| self.reinforcement(q) <= mine)
     }
 
-    /// How much `p`'s unrest will rise at the end of its turn (0 without the rule).
+    /// How much `p`'s unrest would rise at the start of a turn now (0 without the rule).
     pub fn unrest_rise(&self, p: PlayerId) -> u32 {
         match self.unrest_rule(p) {
             Some((u, _)) => u.rise + if self.income_leader(p) { u.leader_rise } else { 0 },
@@ -1531,13 +1531,10 @@ impl GameState {
         }
     }
 
-    /// Points `p` must pay this turn so the end-of-turn rise stays below the threshold.
+    /// Points `p` must pay this turn so its unrest is below the threshold at the end of it.
     pub fn appease_needed(&self, p: PlayerId) -> u32 {
         match self.unrest_rule(p) {
-            Some((u, _)) => {
-                let level = self.unrest[p as usize];
-                (level + self.unrest_rise(p) + 1).saturating_sub(u.threshold).min(level)
-            }
+            Some((u, _)) => (self.unrest[p as usize] + 1).saturating_sub(u.threshold),
             None => 0,
         }
     }
@@ -1560,17 +1557,23 @@ impl GameState {
             .collect()
     }
 
-    /// End of `p`'s turn: unrest rises, and at the threshold a home territory without a
-    /// marshal of `p` revolts (picked on the dice). Returns true if the game is decided
-    /// (a revolt took `p`'s last territory and one major power is left).
-    fn unrest_step<D: Dice + ?Sized, S: EventSink>(&mut self, p: PlayerId, dice: &mut D, sink: &mut S) -> bool {
-        let Some((u, rebels)) = self.unrest_rule(p).cloned() else { return false };
+    /// Start of `p`'s turn: unrest rises (by more for the income leader), so the turn knows
+    /// exactly what it must pay before the end-of-turn check.
+    fn unrest_rise_now<S: EventSink>(&mut self, p: PlayerId, sink: &mut S) {
+        let Some((u, _)) = self.unrest_rule(p) else { return };
         let leader = self.income_leader(p);
         let rise = u.rise + if leader { u.leader_rise } else { 0 };
         self.unrest[p as usize] += rise;
         let level = self.unrest[p as usize];
         sink.emit(|| Event::Unrest { player: p, rise, level, leader });
-        if level < u.threshold {
+    }
+
+    /// End of `p`'s turn: at the threshold a home territory without a marshal of `p` revolts
+    /// (picked on the dice). Returns true if the game is decided (a revolt took `p`'s last
+    /// territory and one major power is left).
+    fn unrest_step<D: Dice + ?Sized, S: EventSink>(&mut self, p: PlayerId, dice: &mut D, sink: &mut S) -> bool {
+        let Some((u, rebels)) = self.unrest_rule(p).cloned() else { return false };
+        if self.unrest[p as usize] < u.threshold {
             return false;
         }
         let cands = self.revolt_candidates(p);
@@ -1667,6 +1670,7 @@ impl GameState {
         }
         let (turn, round, pool) = (self.turn, self.round, self.pool);
         sink.emit(|| Event::TurnStarted { player: p, turn, round, reinforcements: pool });
+        self.unrest_rise_now(p, sink);
         if self.scenario.is_some() {
             for (zone, amount) in self.trade_zones_of(p) {
                 sink.emit(|| Event::TradeIncome { player: p, zone, amount });
