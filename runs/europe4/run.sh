@@ -1,5 +1,5 @@
 #!/bin/bash
-# Europe 1805, phase 4 measurements (docs/notes.md, "Europe 1805: phase 4"): game lengths
+# Europe 1805, round 4 measurements (docs/notes.md, "Europe 1805: round 4 (game lengths, unrest)"): game lengths
 # (sudden-death VP) and domestic unrest, on the `napoleonic-europe` preset (risky reform 90%,
 # dead marshals stay dead). Greedy runs with its built-in defaults of this branch, spelled out
 # below so a later change of greedy's defaults doesn't change these runs.
