@@ -38,7 +38,7 @@ Environment: `CARGO_TARGET_DIR=target-feat`, cargo at `~/.cargo/bin`, Godot 4.6.
 - Checks: `tools/godot_check.sh` (238 + 187 + 32), `cargo test -p strategy-godot`,
   `cargo test --release -p play`.
 
-Known gaps: "Retry from here" still disabled; no animation tweens.
+Known gaps: no animation tweens.
 
 ## M5 (done)
 
@@ -65,9 +65,13 @@ Known gaps: no dice animation; retreat destination and defender joins are the en
   tarball `build/strategy-game-linux-x86_64.tar.gz`.
 - `Paths.repo_root()`: exe dir in exported builds (or `STRATEGY_ROOT`).
 
+## Retry from here (done, extra)
+
+- `play::session::fork_request` + `Prefix` agents replay a log's first k actions with its
+  seed; `GameSession.start_fork`; the viewer's button opens the play scene on the fork.
+
 ## Next steps
 
 - Windows export: `rustup target add x86_64-pc-windows-gnu`, mingw-w64, a `windows.*` line in
   `strategy.gdextension`, a Windows preset.
-- "Retry from here" (plan: `GameSession::from_log` re-simulating to action k).
 - Animation tweens; dice animation in the battle panel; defender prompts (engine gap).

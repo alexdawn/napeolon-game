@@ -57,8 +57,10 @@ Players are named by nation in scenario logs ("France (vengeful)"), otherwise "P
 column. On the map, a gold-ringed disc marks a marshal's army (its initial, or the count when
 several share a territory), and a small bar under the badge splits armies into infantry (white),
 cavalry (gold) and artillery (dark red) where there is any cavalry or artillery. Hover a
-territory for its owner, armies and unit mix, marshals and victory city. The "Retry from here"
-button and its seat picker are a disabled placeholder for M4 (`retry_requested` signal).
+territory for its owner, armies and unit mix, marshals and victory city. "Retry from here"
+takes over the seat picked beside it from the position shown: a new game that replays the log
+up to there with the same dice, then lets you play on (enabled for logs with a seed that replay
+cleanly).
 
 M3 viewer extras: the turn trail (arrows for attacks, marches, moves and naval actions, `+N` for
 placements; older actions fade; `T` toggles), ship pills on sea zones (`⚓` fleets, `⛵`

@@ -109,7 +109,14 @@ Not done in M6: per-round dice animation (the panel shows the round's result lin
 - **`-- --smoke`** (in `main.gd`): loads every map, replays `sample-game.jsonl`, plays an AI-only game (greedy against MCTS) through `GameSession` to the end, exits 0 on success. The exported build passes it (13 maps, 713-action replay, a finished game); the exported map browser renders (screenshot checked).
 - **Windows: not done.** Neither the `x86_64-pc-windows-gnu` Rust target nor a MinGW linker is installed here (the Windows export templates are). The path: `rustup target add x86_64-pc-windows-gnu`, install `mingw-w64`, add `windows.release.x86_64 = "res://bin/strategy_godot.dll"` to `strategy.gdextension` and a Windows preset; `Paths` and the scripts are already platform-neutral.
 
-### Retry from a replay position (future, M4 or later)
+### Retry from a replay position (built 2026-11-28, after M7)
+
+Built as proposed below, by re-simulating from the seed inside the Rust session:
+- `play::session::fork_request(root, log, k, seat, name)` builds a `NewGame` from the log's header (map, rules, seed, seats: agent specs from the seat names, personalities and difficulty from the configs; the retried seat becomes a human, other human seats `greedy`) with `fork: {log, actions: k}`. `Session::start` then wraps every agent in a `Prefix` agent that plays the log's first k actions from a shared queue before the inner agent decides; events still reach every agent, so attitude trackers resume as if they had played. Same seed, same actions: the same dice and the same events (test `fork_replays_the_prefix` compares them action by action). The new log's header gets `forked_from: {log, action_index}`.
+- `GameSession.start_fork(log_path, k, seat, name, root, runs)` and `fork_prefix()`; `ReplayLog.can_retry()` (the header had a seed and the replay was clean; the seed itself never reaches GDScript). The viewer's "Retry from here" button is enabled for such logs and opens the play scene, which shows the replayed lines at once and hands over at position k. Logs the current engine can't re-simulate fail in the game thread with an illegal-action error, shown in the play scene.
+- Checks: `play_check.gd` forks the solo game at a position where seat 1 moves (prefix shown at once and equal to the original, the human prompted as seat 1, `forked_from` in the log) and opens the fork from the viewer's button.
+
+The original analysis:
 
 The UI hook exists (above). The engine side will need a full `GameState` at action index `k` with seat `s` handed to a human, which the event replay does not give: `Board` has owners, armies, unit types, ships, marshal positions and card *counts* only. Missing for a real game:
 - **Cards:** each hand's cards (`hands`), the `deck` order and `discard`, `trades` (the trade-in count, for escalating sets), `conquered_this_turn` (card earned). `card_drawn` events name the card, but the deck order comes from the seeded shuffle.
