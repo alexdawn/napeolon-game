@@ -883,3 +883,43 @@ Mixed field: greedy, wolf and `mcts:eval=learned,iterations=100`, 30 deals in al
 - Marshals can't embark and cargo is untyped (phase 4). Play is legal anyway; Britain lands garrison units only.
 
 **What's not done:** marshal names in the viewer's badges and action text; trade zones and reforms on the map; the play page's human controls for reform (human seats can't play marshals on any map yet, so the scenario isn't humanly playable); victory cities (phase 3); naval × Napoleonic (phase 4).
+
+## Europe 1805: phase 3 (2026-11-28, branch `europe`)
+
+Phase 3 of `docs/europe.md` (victory cities) together with the user's answers to the phase 1 findings (`docs/europe.md`, "Phase 3 decisions"). Default play is unchanged (golden logs pass); the `napoleonic-europe` preset now has victory cities on (`scenario_rules.victory_vp: 9`).
+
+**What was built:**
+- **Victory cities:** scenario field `victory_cities` (territory to city, 16 cities, capitals 1 VP like any city), rule `scenario_rules.victory_vp` (0 off; preset 9). Sudden death: a major power with at least 9 VP at the end of a round wins (`EndReason::Victory`, `winner` set; the most VP wins if several qualify). At the round limit, placements go by VP, then territories, then armies. `GameState::vp`, `vp_total`, `vp_cities`. The arena counts a Victory game as decisive (draw and decisive scores, the "hit the turn limit" count); `tools/rescore.py` already treated anything but `turn_limit` as decisive; `results.csv` writes `victory`.
+- **Trade VP (option):** `scenario_rules.trade_vp` VP per trade zone collected.
+- **The Americas:** off-map sea `West Indies` on `europe-naval` (no coasts, lanes to the North Atlantic and the Iberian Atlantic; last sea id, so other ids are unchanged), scenario field `colonies` (`{"West Indies": 2}`), paid to a controller with any port (`GameState::trade_port`). With `scenario_rules.colonies`, Britain's North Atlantic fleet starts in the West Indies (`ShipStart.colonial_sea`).
+- **Marshal options:** `marshals.battle_dice` (extra melee dice hitting on 2, `battle_dice` per level gained, `movement - 1 + supply + pending`, for the attacking lead marshal and the defending marshal; unit types only; `battle_p_win` counts them as extra infantry) and `marshals.dead_stay_dead` (killed marshals never return).
+- **Reform options:** `scenario_rules.reform_success` (a roll on the dice after paying; `reformed` event with `failed: true`; no roll at chance 1, so default games draw the same dice) and `scenario_rules.reform_cost_factor`. The heuristic rule (`ai::util::reform_action`) multiplies the payback by the success chance.
+- **Agents:** greedy's `vp_weight` (3: a city is worth 3 more territories as a target, 10 more when it reaches or blocks sudden death; defence pressure on own cities ×2) and `trade_weight` (2: the fleet job "hold or raid trade": a fleet move scores the trade income it gains, or denies an enemy at half weight, and leaving a zone we collect costs it). Both are new fields, only active with victory cities or trade zones, and left out of logs at default (greedy's existing defaults untouched). Features `vp_share` (built-in weight 3.0, hand-set) and `trade_share` (0, not fitted): learned-eval MCTS values VP through them; the shares evaluation adds the VP share at `w_income` weight when victory cities are on.
+- **Viewer:** a gold star on each victory city's territory, the city in its label, `★N VP` per nation in the player legend, "Victory cities" as the result reason, failed reforms in the action text. New sample `viewer/samples/europe-1805-s5.jsonl` (8 rounds, colonies on).
+- **Tests:** engine (`scenario.rs`: VP counts, sudden death at the end of the round only, VP tie-break at the limit, trade VP, colonies, risky and costlier reform; `marshals.rs`: dead marshals stay dead; `units.rs`: battle dice), viewer (`scenario.test.mjs`).
+- **Tools:** `tools/europe_stats.py` adds how games end, sudden-death winners, final VP, failed reforms, marshals killed and captured, army battles, and sea names.
+
+**Measurements, 7 greedy** (`runs/europe3/run.sh`, 400 games each, seed 41; summaries in `runs/europe3/*/summary.txt`). Place score (6 − place) / 6, target 0.35–0.65. "TL" is the share of games reaching round 30.
+
+| run | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott | Britain invaded |
+|---|---|---|---|---|---|---|---|---|---|---|
+| no VP, no trade job (phase 1 rules) | 96% | 30.9 | .362 | .843 | .170 | .226 | .583 | .627 | .691 | 194 |
+| no VP, trade job | 94% | 30.7 | .343 | .899 | .196 | .274 | .535 | .605 | .648 | 24 |
+| VP 9, no trade job | 40% | 25.2 | .390 | .758 | .161 | .193 | .612 | .702 | .685 | 65 |
+| **VP 9 (preset)** | **37%** | **26.1** | .350 | .819 | .228 | .158 | .562 | .717 | .666 | 12 |
+| VP 8 | 27% | 23.4 | .339 | .796 | .217 | .179 | .584 | .720 | .665 | 10 |
+| VP 9 + trade VP | 19% | 19.8 | .334 | **.919** | .216 | .168 | .556 | .671 | .635 | 8 |
+| VP 9 + colonies | 38% | 26.2 | .332 | .855 | .238 | .164 | .530 | .692 | .689 | 25 |
+| VP 9 + battle dice 1 | 44% | 26.5 | .345 | .810 | .203 | .180 | .561 | .718 | .684 | 15 |
+| VP 9 + battle dice 2 | 52% | 27.5 | .357 | .810 | .208 | .200 | .552 | .698 | .675 | 12 |
+| VP 9 + dead stay dead | 39% | 26.2 | .366 | .819 | .214 | .148 | .561 | .708 | .684 | 11 |
+| VP 9 + dice 1 + dead | 45% | 26.4 | .355 | .812 | .188 | .194 | .544 | .716 | .692 | 15 |
+| VP 9 + reform 50% | 40% | 25.9 | .328 | .802 | .254 | .188 | .527 | .725 | .676 | 10 |
+| VP 9 + reform cost ×2 | 40% | 26.4 | .353 | .822 | .246 | .262 | **.371** | .700 | .746 | 9 |
+
+- **Victory cities decide games:** the turn limit falls from 94% to 37% (27% at 8 VP), mean 26 rounds; sudden death comes at round 23 on average (earliest 7). Winners with the preset: Britain 79, Ottomans 72, Spain 52, Russia 41, Austria 5, France 1, Prussia 1 (of 251). Final VP per game: Britain 4.3, Spain 3.2, Ottomans 3.1, Russia 2.1, Austria 0.6, France 0.4, Prussia 0.2. France loses Paris, Amsterdam and Milan to everyone's pressure: greedy France is not the strong centre it should be (balance, phase 5).
+- **The trade job works:** Britain's North Atlantic is held 23–28 turns a game (was 9.5), Spain's Iberian Atlantic 5.5 (was 1.6). Side effect: British fleets now stay home, which nearly stops invasions of Britain (194 → 24 of 400 without VP, 65 → 12 with VP) and makes Britain stronger without VP. Few raids by others: the other powers have one or two fleets and greedy builds no fleets to raid.
+- **The Americas don't distract Britain with these agents:** Britain holds the West Indies 23 turns a game and gets stronger (.819 → .855; wins 139 of 250 sudden deaths). Spain raids it 0.5 turns a game, France never. Two variants tried and dropped: greedy building fleets to raid (`raid_build_value`: Britain .797 → .882 with colonies, and fewer decided games, because one new raider never reaches the attack threshold against Britain's fleets) and France's Biscay fleet starting in the West Indies too (Villeneuve, 1805; a scratch map: Britain .853, it brings a second fleet and wins the box back). France has no navy to raid with, and greedy won't build one.
+- **Stronger marshals make games less decisive, not more:** battle dice 1 and 2 raise the turn limit from 37% to 44% and 52%. The bonus also goes to defending marshals, who level from defensive wins, and agents' attack odds don't count it, so attacks on experienced defenders fail more. Permanent death changes nothing measurable (killed marshals ~5 a game, mostly late; a nation keeps the others).
+- **Reform:** at a 50% success chance agents still reform Russia at once (round 3.2 mean to succeed, 372 of 400 games; ~1 failure per game), with the Ottomans the same; Russia's score .562 → .527. At double cost (12 and 8) Russia reforms in only 91 of 400 games (round 6.9) and drops to .371, while the Ottomans (8 points) still reform in 398 games at round 6. The heuristic rule decides by payback over at most 10 rounds, so a doubled cost makes Russia skip reform (12 > 2 × 10 × ... at round 1 it's 20 > 12, but it rarely has 12 points before its pool is spent on threatened borders).
+- **Trade VP:** decides 81% of games, but Britain starts with 4 VP and wins 205 of 325: it amplifies the strongest nation. Not recommended now.
