@@ -418,6 +418,20 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
 - measure Europe without cards (game length, balance);
 - design events as a separate small system.
 
+**Economy and recruitment (user, 2026-11-28; queued for phase 5):**
+- **Drop the region bonuses in the Europe game.** `europe-naval` still has Risk-style bonuses (France 6, Rhine 5, Prussia and Poland 5, Italy 5, ...) on top of territories ÷ 3. Make them a rule option: off in the preset, bonuses kept on the map file for the classic rules.
+  - Consider income per territory, as Axis & Allies' IPC values do: cities and rich provinces worth more, set in the scenario data. Victory cities and trade already carry part of this.
+- **Recruit only in cities.** New units can only be placed in cities (victory cities and other named towns, set in the scenario data).
+- **Units bought outside the starting home territory cost double.** "Home" is the nation's starting territories in the scenario.
+  - Aims: reward logistics (march armies from home), slow the snowballing from conquests, and reduce the border gore (no instant garrisons on every new border).
+- **Knock-on work:**
+  - placement legality in the engine;
+  - the agents' placement (greedy, wolf, hahn, minor and MCTS move generation: placements limited to cities, with cost);
+  - the play server and Godot UI showing where recruiting is allowed and at what cost;
+  - minors already don't place, so they are unaffected;
+  - measure balance, game length and border shape (`tools/europe_stats.py`).
+- Engine follow-ups for the replay (from Godot M2): log the unit types when armies board a ship, and marshal army sizes when they change, so replays stay exact.
+
 Difficulty calibration and the learned evaluation assume cards, so redo both for Europe once this lands. The standard Risk-style maps keep fixed cards until mercenaries or events replace them.
 
 **To playtest:**
