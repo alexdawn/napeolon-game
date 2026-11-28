@@ -11,7 +11,7 @@ Environment: `CARGO_TARGET_DIR=target-feat`, cargo at `~/.cargo/bin`, Godot 4.6.
 | M1 map rendering | done |
 | M2 replay | done (plus follow-up) |
 | M3 full viewer set | done |
-| M4 classic play | not started |
+| M4 classic play | done |
 | M5 naval play | not started |
 | M6 Napoleonic play | not started |
 | M7 Linux export | not started |
@@ -27,6 +27,19 @@ Environment: `CARGO_TARGET_DIR=target-feat`, cargo at `~/.cargo/bin`, Godot 4.6.
   Attitudes in the replay viewer, result banner at the end.
 - Checks: `cargo test -p strategy-godot` (viewer tests), `tools/godot_check.sh` (238 + 187).
 
+## M4 (done)
+
+- `play::Session::abandon()` (and on drop): the game thread stops at its next line or prompt.
+- `GameSession` (Rust, `crates/godot/src/game_session.rs`): start / poll / submit / abandon,
+  redacted lines (seed stripped) through the incremental `Replay`, odds, new-game options.
+- New-game screen (`--new-game`, or "New game (N)" in the map browser) and play scene
+  (`--play maps/twin-seas.json --ai greedy,mcts:time_ms=500`). Hot seat cover with held AI moves.
+- Logs: `runs/human/<timestamp>.jsonl`; "Open in the replay viewer" at the end.
+- Checks: `tools/godot_check.sh` (238 + 187 + 32), `cargo test -p strategy-godot`,
+  `cargo test --release -p play`.
+
+Known gaps: "Retry from here" still disabled; no animation tweens.
+
 ## Next step
 
-M4: `GameSession` in crates/godot over `play::session::Session`.
+M5: naval play (build, ships as groups per zone with per-ship actions underneath).

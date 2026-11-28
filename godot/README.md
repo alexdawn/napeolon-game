@@ -13,6 +13,8 @@ $GODOT --path godot --import         # once per fresh checkout (registers the ex
 $GODOT --path godot                  # run the map browser
 $GODOT --path godot -e               # or open the editor
 $GODOT --path godot -- --log viewer/samples/sample-game.jsonl   # the replay viewer (M2)
+$GODOT --path godot -- --new-game                                # new-game screen (M4)
+$GODOT --path godot -- --play maps/twin-seas.json --ai greedy,mcts:time_ms=500   # quick game
 tools/godot_check.sh                 # headless checks: every map (M1), replays vs the engine (M2)
 ```
 
@@ -63,6 +65,22 @@ beside the log: Decision (the agent's candidates, plan and stats for the current
 (per-seat territories, armies, cards or income per turn; click to jump) and Attitudes (only for
 logs with attitudes). The final position shows the result.
 
+## Playing (M4)
+
+"New game (N)" in the map browser (or `-- --new-game`) opens the setup: map, rules, difficulty,
+seed and seats (human with a name, or an AI preset or free arena spec, checked as you type).
+Quick start: `-- --play MAP [--ai SPEC,SPEC] [--humans N] [--seed S] [--rules JSON]`.
+
+In a game: AI moves play back at the chosen speed (`S` skips to your turn). The right panel
+says what to do; rings mark where you can click (gold: sources, red: targets, green: your
+destinations). Placement: click a ringed territory (the spinner sets how many; shift-click
+places 1). Attack: source, target, then 1–3 dice or Blitz (the odds are shown). Occupy and
+fortify use a slider. `E` ends the phase, `Esc` cancels, `Enter` confirms. Card sets show as
+trade buttons under your hand. With two or more humans (hot seat), a cover asks the next player
+to start their turn; the AI moves since their last turn play after Start. Logs go to
+`runs/human/` and open in the replay viewer (button at the end, or the Recent menu). Leaving the
+game or closing the window stops it.
+
 ## Layout
 
 - `scripts/main.gd`: map picker, input, tooltip, screenshots.
@@ -73,11 +91,14 @@ logs with attitudes). The final position shows the result.
   (`_draw()`, constant screen size).
 - `scripts/trail_layer.gd`, `scripts/ship_layer.gd`: the turn trail and ship pills (`_draw()`).
 - `scripts/chart_view.gd` (`ChartView`), `scripts/decision_panel.gd` (`DecisionPanel`): side tabs.
+- `scripts/new_game.gd`, `scripts/play.gd`: the new-game screen and the play scene over
+  `GameSession` (Rust: `crates/godot/src/game_session.rs`).
 - `scripts/recent_logs.gd` (`RecentLogs`): the recent-logs list in `user://`.
 - `scripts/map_view.gd` (`MapView`): builds the map nodes from `MapData`: a `Polygon2D` per
   filled piece (holes already cut by Rust), `Line2D` outlines, coasts and region borders, labels.
 - `scripts/link_layer.gd`: `_draw()` for edges, nodes (maps without shapes), sea zones and links.
-- `tests/smoke.gd`, `tests/replay_check.gd`: the headless tests run by `tools/godot_check.sh`.
+- `tests/smoke.gd`, `tests/replay_check.gd`, `tests/play_check.gd`: the headless tests run by
+  `tools/godot_check.sh`.
   The replay check needs `REPLAY_FIXTURES`: the script plays fresh games with the current engine
   (`cargo run -p strategy-godot --bin replay_fixtures -- DIR`), which also writes the engine's
   re-simulated owners, armies, unit types and marshal territories at several positions to
