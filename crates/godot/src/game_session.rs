@@ -78,6 +78,8 @@ pub struct Client {
     header: Option<Value>,
     pub since: usize,
     pub error: Option<String>,
+    /// Actions replayed from the forked log (0 for a new game).
+    pub prefix: usize,
 }
 
 impl Client {
@@ -87,7 +89,8 @@ impl Client {
         let log = new_log_path(runs_dir);
         let id = log.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let session = Session::start(id, root, req, Some(log)).map_err(|e| e.to_string())?;
-        Ok(Client { session, map, map_path, replay: None, header: None, since: 0, error: None })
+        let prefix = req.fork.as_ref().map_or(0, |f| f.actions);
+        Ok(Client { session, map, map_path, replay: None, header: None, since: 0, error: None, prefix })
     }
 
     /// Take the lines the session has published since the last call. Returns how many action
@@ -175,6 +178,34 @@ impl GameSession {
             Err(p) => out.error = format!("panic while starting: {}", panic_text(p)),
         }
         Gd::from_object(out)
+    }
+
+    /// Retry from a replay position: replay `log_path` (filesystem path) up to `action_index`
+    /// actions with its own seed, then hand `seat` to a human called `name`. The other seats
+    /// keep their agents (other human seats become greedy). The new log records
+    /// `forked_from`; the first `fork_prefix()` lines are the replayed ones.
+    #[func]
+    fn start_fork(log_path: GString, action_index: i64, seat: i64, name: GString, repo_root: GString, runs_dir: GString) -> Gd<GameSession> {
+        let root = PathBuf::from(repo_root.to_string());
+        let runs = if runs_dir.is_empty() { root.join("runs/human") } else { PathBuf::from(runs_dir.to_string()) };
+        let (lp, nm) = (PathBuf::from(log_path.to_string()), name.to_string());
+        let res = catch_unwind(AssertUnwindSafe(|| -> Result<Client, String> {
+            let req = play::session::fork_request(&root, &lp, action_index.max(0) as usize, seat.max(0) as usize, if nm.is_empty() { "You" } else { &nm })?;
+            Client::start(&root, &runs, &req)
+        }));
+        let mut out = GameSession { client: None, error: String::new() };
+        match res {
+            Ok(Ok(c)) => out.client = Some(c),
+            Ok(Err(e)) => out.error = e,
+            Err(p) => out.error = format!("panic while starting: {}", panic_text(p)),
+        }
+        Gd::from_object(out)
+    }
+
+    /// For a fork: the number of replayed actions (0 for a new game).
+    #[func]
+    fn fork_prefix(&self) -> i32 {
+        self.client.as_ref().map_or(0, |c| c.prefix as i32)
     }
 
     #[func]

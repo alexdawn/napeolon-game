@@ -40,6 +40,8 @@ const PHASE_TITLES := {"setup_place": "Setup: place armies", "reinforce": "Reinf
 
 ## The new-game request for the next _ready (set by the new-game screen).
 static var pending_request := {}
+## A retry for the next _ready (set by the replay viewer): {log_path, action_index, seat, name}.
+static var pending_fork := {}
 
 var root_dir := ""
 var session: GameSession
@@ -128,6 +130,12 @@ func _ready() -> void:
 		var e := start(req)
 		if e != "":
 			status.text = "Could not start: " + e
+	elif not pending_fork.is_empty():
+		var f := pending_fork
+		pending_fork = {}
+		var e := start_fork(f.log_path, int(f.action_index), int(f.seat), str(f.get("name", "You")))
+		if e != "":
+			status.text = "Could not retry: " + e
 	var args := ReplayScript._args()
 	if args.has("screenshot") and session:
 		set_speed(SPEEDS.size() - 1)
@@ -149,7 +157,17 @@ func _ready() -> void:
 ## Start a game from a new-game request. Returns "" or the error.
 func start(req: Dictionary, runs_dir := "") -> String:
 	abandon()
-	var s := GameSession.start(req, root_dir, runs_dir)
+	return _begin(GameSession.start(req, root_dir, runs_dir))
+
+
+## Retry from a replay position: replay the log up to `action_index` actions (shown at once),
+## then play on as `seat`. Returns "" or the error.
+func start_fork(log_path: String, action_index: int, seat: int, player_name := "You", runs_dir := "") -> String:
+	abandon()
+	return _begin(GameSession.start_fork(log_path, action_index, seat, player_name, root_dir, runs_dir))
+
+
+func _begin(s: GameSession) -> String:
 	if not s.is_ok():
 		return s.get_error()
 	session = s
@@ -281,7 +299,7 @@ func advance(delta: float) -> void:
 		var k := shown + 1
 		var l := session.line(k)
 		var p := int(l.player)
-		var instant := skipping or speed == SPEEDS.size() - 1 or is_human(p)
+		var instant := skipping or speed == SPEEDS.size() - 1 or is_human(p) or k <= session.fork_prefix()
 		if not instant:
 			var wait := step_delay(k)
 			if _acc < wait:

@@ -484,6 +484,48 @@ func _initialize() -> void:
 	check(scene._has_vp and scene.legend.columns == 6 and str(scene.names[0]).begins_with("France"), "Europe: VP column and nation names (%s)" % scene.names[0])
 	scene.abandon()
 
+	# 3e. Retry from a replay position: fork the solo game's log at a position where seat 1 (an
+	# AI then) is to move; the replayed lines show at once, and the human gets seat 1's prompt.
+	var solo := ReplayLog.open(log_path, repo)
+	check(solo.can_retry(), "a fresh log can be retried")
+	var k := -1
+	for i in range(40, solo.step_count()):
+		if int(solo.line(i + 1).player) == 1:
+			k = i
+			break
+	err = scene.start_fork(log_path, k, 1, "Bea", runs_dir)
+	check(err == "", "fork starts: %s" % err)
+	for i in 5000:
+		tick(scene, 0.0)
+		if scene.can_act():
+			break
+		OS.delay_msec(1)
+	check(scene.can_act() and int(scene.prompt.seat) == 1 and scene.shown == k, "fork: replayed %d actions at once, Bea (seat 1) to move (shown %d)" % [k, scene.shown])
+	var same := true
+	for p in [0, k / 2, k]:
+		same = same and scene.session.state(p).owner == solo.state(p).owner and scene.session.state(p).armies == solo.state(p).armies
+	check(same, "fork: the replayed prefix matches the original log")
+	check(FileAccess.get_file_as_string(scene._log_path()).contains("forked_from"), "fork log records forked_from")
+	scene.abandon()
+	# The replay viewer's button opens the play scene on the fork.
+	var rv: Node = load("res://scenes/replay.tscn").instantiate()
+	root.add_child(rv)
+	await process_frame
+	rv.open_log(log_path)
+	rv.seek(k)
+	rv.retry_seat.select(1)
+	check(not rv.retry_btn.disabled, "retry button enabled for a played log")
+	rv.request_retry()
+	await process_frame
+	await process_frame
+	var ps: Node = current_scene
+	check(ps != null and ps.get("session") != null and ps.session.fork_prefix() == k, "the retry button opens the play scene on the fork")
+	if ps:
+		ps.abandon()
+	scene = load("res://scenes/play.tscn").instantiate()
+	root.add_child(scene)
+	await process_frame
+
 	# 4. Abandon: the game thread stops, the session says so, the log stays.
 	err = scene.start({"map": "maps/twin-seas.json", "seed": 13,
 		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}]}, runs_dir)

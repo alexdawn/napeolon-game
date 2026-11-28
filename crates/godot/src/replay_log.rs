@@ -296,6 +296,14 @@ impl ReplayLog {
         d
     }
 
+    /// Whether "retry from here" can fork this log: it has a seed and replayed cleanly. The
+    /// fork itself re-simulates in Rust (`GameSession.start_fork`) and fails with an error if
+    /// the current engine can't replay the log's actions.
+    #[func]
+    fn can_retry(&self) -> bool {
+        self.r().is_some_and(|r| r.has_seed && r.turn_ends_mismatched == 0 && !r.is_empty())
+    }
+
     /// Whether any `turn_end` carries attitudes.
     #[func]
     fn has_attitudes(&self) -> bool {

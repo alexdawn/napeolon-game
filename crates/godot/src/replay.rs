@@ -258,6 +258,8 @@ pub struct Replay {
     /// `turn_end` lines checked against the rebuilt board, and how many disagreed.
     pub turn_ends_checked: usize,
     pub turn_ends_mismatched: usize,
+    /// The header has a seed (the seed itself is not kept): a retry can re-simulate the log.
+    pub has_seed: bool,
     checkpoints: Vec<Board>,
     /// Event kinds this engine doesn't know (reported by `finish`).
     unknown: BTreeSet<String>,
@@ -745,6 +747,7 @@ impl Replay {
             turn_ends_checked: 0,
             turn_ends_mismatched: 0,
             checkpoints: vec![board.clone()],
+            has_seed: header.get("seed").is_some_and(|x| !x.is_null()),
             unknown: BTreeSet::new(),
             cur: board,
             finished: false,

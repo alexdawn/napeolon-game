@@ -21,10 +21,13 @@ const SPEEDS := [["Slow", 1.0], ["Normal", 0.4], ["Fast", 0.12], ["Very fast", 0
 const PACE := {"marshal_battle": 2.5, "conquest": 1.8, "battle": 0.7, "move": 0.5, "other": 1.0}
 const ATTITUDE_COLOURS := {"friendly": Color("#6fcf6f"), "warm": Color("#b5d98a"), "neutral": Color(0.8, 0.8, 0.78),
 	"wary": Color("#e8b04a"), "hostile": Color("#e86a5a")}
-const RETRY_TIP := "Coming soon: take over the selected player from this position and play on."
+const RETRY_TIP := "Take over the selected player from this position and play on: a new game (same dice up to here), logged to runs/human/."
+const RETRY_OFF_TIP := "This log can't be retried (no seed, or it doesn't replay cleanly)."
 
 ## A log to open on the next _ready (set by the map browser's recent list).
 static var pending_log := ""
+## request_retry() opens the play scene on the fork (tests turn this off).
+var retry_opens_play := true
 const PANEL_W := 420.0
 const TAB_LOG := 0
 const TAB_DECISION := 1
@@ -156,6 +159,8 @@ func open_log(path: String) -> String:
 		tabs.current_tab = TAB_LOG
 	_build_legend()
 	_fill_retry_seats()
+	retry_btn.disabled = not replay.can_retry()
+	retry_btn.tooltip_text = RETRY_TIP if replay.can_retry() else RETRY_OFF_TIP
 	var w := replay.get_warnings()
 	var h := replay.header()
 	status.text = "%s · %s · %d players · %d actions · %d/%d turn ends check%s" % [
@@ -631,7 +636,7 @@ func _build_ui() -> void:
 	retry_btn = Button.new()
 	retry_btn.text = "Retry from here"
 	retry_btn.disabled = true
-	retry_btn.tooltip_text = RETRY_TIP
+	retry_btn.tooltip_text = RETRY_OFF_TIP
 	retry_btn.focus_mode = Control.FOCUS_NONE
 	retry_btn.pressed.connect(request_retry)
 	retry_row.add_child(retry_btn)
@@ -762,11 +767,15 @@ func retry_request() -> Dictionary:
 	}
 
 
-## Stub for M4: emits retry_requested with retry_request()'s data. Live play does not exist
-## yet, so nothing listens and the button stays disabled.
+## Retry from here: emits retry_requested, then opens the play scene, which replays the log up
+## to this position (same seed, so the same dice) and hands the selected seat to you.
 func request_retry() -> void:
 	var r := retry_request()
 	retry_requested.emit(r.log_path, r.action_index, r.seat)
+	if retry_opens_play and replay != null and replay.can_retry():
+		# Loaded here, not preloaded: play.gd preloads this script.
+		load("res://scripts/play.gd").pending_fork = {"log_path": r.log_path, "action_index": r.action_index, "seat": r.seat, "name": "You"}
+		get_tree().change_scene_to_file("res://scenes/play.tscn")
 
 
 func _button(text: String, cb: Callable, tip: String) -> Button:

@@ -216,9 +216,10 @@ func _initialize() -> void:
 		var slow: float = scene.step_delay(1)
 		scene.set_speed(scene.SPEEDS.size() - 1)
 		check(slow > scene.step_delay(1), "%s speed scales the pace" % name)
-		# Retry hook: visible, disabled, "coming soon", and the stub carries log, position and seat.
-		check(scene.retry_btn.visible and scene.retry_btn.disabled and scene.retry_btn.tooltip_text.to_lower().contains("coming soon")
-			and scene.retry_seat.item_count == scene.replay.player_count(), "%s retry button stub" % name)
+		# Retry: enabled for fresh logs (they have a seed); the request carries log, position, seat.
+		scene.retry_opens_play = false
+		check(scene.retry_btn.visible and not scene.retry_btn.disabled and scene.replay.can_retry()
+			and scene.retry_seat.item_count == scene.replay.player_count(), "%s retry button enabled" % name)
 		scene.seek(37)
 		scene.retry_seat.select(1)
 		var req: Dictionary = scene.retry_request()
