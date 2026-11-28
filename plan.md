@@ -419,6 +419,11 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
      - (b) A "Bourbon decay" income penalty with a reform, like Russia and the Ottomans.
      - (c) **Guerrilla resistance:** occupied Spanish home provinces pay the occupier little or nothing (mostly given by home-province income), wear down light garrisons each turn or spawn partisans (a rebel seat, like the Radicals), possibly even after Spain is eliminated.
    - Build resistance as a general per-nation scenario setting (later reusable for Russia's 1812 partisans or the Tyrol), on for Spain only at first.
+6. **User decisions (2026-11-28, on items 4–5):**
+   - Lower greedy's `trade_weight` to 1: yes.
+   - Every edge-of-map nation gets a special penalty rule: Britain (unrest), Russia and the Ottomans (reform), Spain (Bourbon decay with reform).
+   - **A generic uprising system replaces the Britain-only unrest.** Each nation can have an unrest/resistance track, and each territory a **resistance score** (scenario data) that sets how readily it revolts against an occupier, or against its own owner when unrest is high. Britain's domestic unrest and Spain's guerrillas are both cases of it; rebels go to a rebel seat (the minor machinery).
+   - **Balance by pairs:** for each nerf to an edge nation (Britain, Spain, Russia, Ottomans), add a buff for the middle (Austria, Prussia): reform after defeat, historical relationships, British subsidies, then fortresses or interior lines if needed. Measure after each pair, and stop when the per-nation scores approach evens (target 0.35–0.65, ideally closer to 0.5). Measure on top of the phase 5 economy (no region bonuses, home-province income, city-only recruiting), because the economy changes shift balance a lot.
 - If the middle still collapses: fortress cities and mountain borders as defence bonuses (Magdeburg, Olmütz, Mainz, the Quadrilateral, Bohemia, the Alps), then interior lines (longer moves inside home territory).
 - Not adopted: better troop quality (unhistorical: Prussia's army in 1806 was outdated) and levée en masse (too static).
 
