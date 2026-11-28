@@ -10,6 +10,7 @@
 
 mod describe;
 pub mod fixtures;
+pub mod game_session;
 pub mod geometry;
 mod map_data;
 pub mod replay;

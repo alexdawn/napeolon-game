@@ -646,6 +646,7 @@ dependencies = [
  "engine",
  "flate2",
  "godot",
+ "play",
  "serde",
  "serde_json",
 ]

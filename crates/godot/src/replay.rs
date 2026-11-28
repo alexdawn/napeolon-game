@@ -765,6 +765,11 @@ impl Replay {
                     let parsed: Vec<Option<Event>> = events
                         .iter()
                         .map(|e| {
+                            // A redacted draw (live play: `card` is null) still counts a card.
+                            if s(e, "kind") == "card_drawn" && e.get("card").is_none_or(Value::is_null) {
+                                let card = engine::cards::Card { territory: None, kind: engine::cards::CardKind::Wild };
+                                return u(e, "player").map(|p| Event::CardDrawn { player: p as u8, card });
+                            }
                             serde_json::from_value::<Event>(e.clone())
                                 .map_err(|_| unknown.insert(s(e, "kind").to_string()))
                                 .ok()
