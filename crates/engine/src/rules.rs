@@ -138,8 +138,8 @@ impl GameLength {
     /// The sudden-death threshold (of 16 cities in 1805), or `None` for total domination.
     pub fn sudden_death_vp(self) -> Option<u32> {
         match self {
-            GameLength::Short => Some(8),
-            GameLength::Middle => Some(10),
+            GameLength::Short => Some(7),
+            GameLength::Middle => Some(9),
             GameLength::Total => None,
         }
     }

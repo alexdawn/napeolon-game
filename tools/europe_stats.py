@@ -9,7 +9,7 @@ retaken, goal territories taken, minors eliminated; trade income: per zone, the 
 starting holder gained it and the turns others did; reforms: share of games and the round;
 Britain invaded (a British Isles territory taken). Phase 3: how games end (victory cities,
 conquest, turn limit) and who wins by sudden death; final VP per nation; reform attempts and
-failures (risky reform); marshals killed and army battles per game. Phase 4: domestic unrest
+failures (risky reform); marshals killed and army battles per game. Round 4: domestic unrest
 (points paid to appease, revolts, rebel territories, Britain retaking them or the rebels
 spreading) and invasions of Britain by major powers (games and territories taken).
 """

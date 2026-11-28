@@ -82,7 +82,7 @@ This is the state right after territories are dealt and before any decision.
 - `nations`: per seat, `{name, colour}` plus `"minor": true` for a minor power, and `"rebels": true` for a rebel seat (domestic unrest: a minor power with no starting territories, not alive until a revolt gives it one). Viewers name and colour seats by it.
 - `marshal_names`: names by marshal id (marshal ruleset).
 - `ships`: the ships at sea at the start, `[{id, owner, kind, zone}]` (`kind` is `fleet` or `transport`; no cargo). Other setups start with none, and every ship appears with `ship_built`.
-- `trade_zones`: `[{zone, amount}]`, the sea zones that pay their controller. (Phase 3 logs with `scenario_rules.colonies` also list the off-map West Indies, sea 13; the option and that sea were removed in phase 4.)
+- `trade_zones`: `[{zone, amount}]`, the sea zones that pay their controller. (Phase 3 logs with `scenario_rules.colonies` also list the off-map West Indies, sea 13; the option and that sea were removed in round 4.)
 - `victory_cities`: `[{territory, city}]`, `victory_vp`, the sudden-death threshold (0: none, total domination), and `game_length` (`short`, `middle` or `total`, when the rules name one). Only when victory cities are in play (`scenario_rules.length`, or `scenario_rules.victory_vp` > 0).
 - `unrest`: `[{player, rebels, rise, leader_rise, threshold, armies}]`, only with `scenario_rules.unrest`: the seats with domestic unrest, their rebel seat and the rule's numbers (`docs/europe.md`, "Domestic unrest").
 

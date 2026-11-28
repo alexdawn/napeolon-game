@@ -1,6 +1,6 @@
 //! Scenario setups (`SetupMode::Scenario`) on the Europe 1805 scenario: the fixed start, minor
 //! powers, trade-zone income and reforms (`docs/europe.md`, phase 1), victory cities and game
-//! lengths (phases 3 and 4), domestic unrest.
+//! lengths (phase 3 and round 4), domestic unrest (round 4).
 
 use engine::rules::RulesConfig;
 use engine::*;
