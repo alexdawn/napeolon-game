@@ -36,5 +36,7 @@ if [ "${1:-all}" != mixed ]; then
 fi
 if [ "${1:-all}" != greedy ]; then
   mixed m-base ''
-  mixed m-package ",$SR,\"colonies\":true},\"marshals\":{\"enabled\":true,\"battle_dice\":1,\"dead_stay_dead\":true}"
+  mixed m-marshals ',"marshals":{"enabled":true,"battle_dice":1,"dead_stay_dead":true}'
+  mixed m-colonies ",$SR,\"colonies\":true}"
+  mixed m-reform50 ",$SR,\"reform_success\":0.5}"
 fi
