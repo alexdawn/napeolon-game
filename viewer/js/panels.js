@@ -242,7 +242,7 @@ export function eventText(e, namer) {
     case 'cards_traded': return `${player(e.player)} traded ${Array.isArray(e.cards) ? e.cards.map((c) => c.kind + (c.territory != null ? ` (${terr(c.territory)})` : '')).join(', ') : 'cards'} for ${e.armies} armies`;
     case 'card_drawn': return `${player(e.player)} drew a card${e.card ? `: ${e.card.kind}${e.card.territory != null ? ` (${terr(e.card.territory)})` : ''}` : ''}`;
     case 'eliminated': return `${player(e.player)} eliminated by ${player(e.by)}${e.cards_taken != null ? `, ${Array.isArray(e.cards_taken) ? e.cards_taken.length : e.cards_taken} cards taken` : ''}`;
-    case 'unrest': return `${player(e.player)}'s unrest rose by ${e.rise} to ${e.level}${e.leader ? ' (highest income)' : ''}`;
+    case 'unrest': return `${player(e.player)}'s unrest rose by ${e.rise} to ${e.level}${[e.leader && 'highest income', e.home && 'home lost', e.invaded && 'invaders ashore'].filter(Boolean).map((x) => ` (${x})`).join('')}`;
     case 'appeased': return `${player(e.player)} paid ${e.amount} to calm unrest (now ${e.level})`;
     case 'uprising': return e.taken
       ? `Uprising in ${terr(e.territory)}: ${player(e.rebels)} take it from ${player(e.player)} with ${e.armies} partisans; a garrison of ${e.losses} is lost`
