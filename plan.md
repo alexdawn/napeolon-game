@@ -430,6 +430,15 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
   - the play server and Godot UI showing where recruiting is allowed and at what cost;
   - minors already don't place, so they are unaffected;
   - measure balance, game length and border shape (`tools/europe_stats.py`).
+- **Minor powers need a real chance to turtle and recover (user, 2026-11-28).**
+  - Today a minor's income is home territories held ÷ 2, rounded up. Every minor has 1–2 home territories, so each gets 1 army a turn, and about 90% are knocked out by the end of a game.
+  - Options, all rule options, measured by minor survival and by whether the majors' balance shifts:
+    - **More income:** a base of 2–3 per turn plus the home territories, or a capital worth more.
+    - **A defensive bonus in the capital:** fortress dice or a defensive advantage, which fits the city and fortress idea above.
+    - **Militia:** when a minor's capital is attacked, it raises a levy.
+  - The minor agent gets a **turtle mode:** it stacks on its capital and fortifies within home; it currently never fortifies.
+  - Minors recruit in their capital at the home price, so city-only recruiting does not hurt them.
+  - Later: annexation penalties and diplomacy with the minors (already planned).
 - Engine follow-ups for the replay (from Godot M2): log the unit types when armies board a ship, and marshal army sizes when they change, so replays stay exact.
 
 Difficulty calibration and the learned evaluation assume cards, so redo both for Europe once this lands. The standard Risk-style maps keep fixed cards until mercenaries or events replace them.
