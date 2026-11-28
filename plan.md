@@ -461,6 +461,8 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
   - Later: annexation penalties and diplomacy with the minors (already planned).
 - Engine follow-ups for the replay (from Godot M2): log the unit types when armies board a ship, and marshal army sizes when they change, so replays stay exact.
 
+**Round 5a (2026-11-28, built):** every item above is a rule option (`docs/europe.md`, "Economy (round 5a)"; measurements in `docs/notes.md`, "Europe 1805: round 5a (economy)"). In the preset now: no region bonuses, province income with the home bonus, no cards, minor turtle with fortress capitals (+3). City-only recruiting (double cost away) stays off pending a decision: it needs the middle length at 7 VP. Greedy `trade_weight` is 1. Replay events `loaded.units` and `army_size` are in.
+
 Difficulty calibration and the learned evaluation assume cards, so redo both for Europe once this lands. The standard Risk-style maps keep fixed cards until mercenaries or events replace them.
 
 **To playtest:**
