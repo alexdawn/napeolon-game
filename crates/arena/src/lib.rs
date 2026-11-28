@@ -245,6 +245,22 @@ pub fn scenario_setup(setup: &mut Value, state: &GameState, sc: &engine::scenari
             setup["game_length"] = json!(l.name());
         }
     }
+    let r = &state.rules.scenario_rules;
+    // City-only recruiting: every city (victory city or town) and the home price rule.
+    if r.city_recruiting {
+        setup["cities"] = json!((0..sc.city.len())
+            .filter(|&t| sc.city[t])
+            .map(|t| json!({"territory": t, "city": sc.city_names[t]}))
+            .collect::<Vec<_>>());
+    }
+    // Province income: base values (non-zero) and the home divisor.
+    if r.province_income {
+        setup["province_values"] = json!((0..sc.value.len())
+            .filter(|&t| sc.value[t] > 0)
+            .map(|t| json!({"territory": t, "value": sc.value[t]}))
+            .collect::<Vec<_>>());
+        setup["home_income_per"] = json!(sc.home_income_per);
+    }
 }
 
 /// Play a game with no logging and no agents' event notifications beyond the interface: the

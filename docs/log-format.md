@@ -86,6 +86,8 @@ This is the state right after territories are dealt and before any decision.
 - `ships`: the ships at sea at the start, `[{id, owner, kind, zone}]` (`kind` is `fleet` or `transport`; no cargo). Other setups start with none, and every ship appears with `ship_built`.
 - `trade_zones`: `[{zone, amount}]`, the sea zones that pay their controller. (Phase 3 logs with `scenario_rules.colonies` also list the off-map West Indies, sea 13; the option and that sea were removed in round 4.)
 - `victory_cities`: `[{territory, city}]`, `victory_vp`, the sudden-death threshold (0: none, total domination), and `game_length` (`short`, `middle` or `total`, when the rules name one). Only when victory cities are in play (`scenario_rules.length`, or `scenario_rules.victory_vp` > 0).
+- `cities`: `[{territory, city}]`, only with `scenario_rules.city_recruiting`: every city where units may be placed (victory cities and towns; with `home_recruiting` also every home province, not listed). Outside the placing player's home a unit costs `rules.scenario_rules.away_cost` (2).
+- `province_values`: `[{territory, value}]` (provinces worth 0 left out) and `home_income_per`, only with `scenario_rules.province_income` (`docs/europe.md`, "Economy (round 5a)").
 - `unrest`: `[{player, rebels, rise, leader_rise, threshold, armies}]`, only with `scenario_rules.unrest`: the seats with domestic unrest, their rebel seat and the rule's numbers (`docs/europe.md`, "Domestic unrest").
 
 The `result` line's `placements` leave minor powers out (major seats only), and a conquest means one major power is left. Logs without these fields are read as before.
