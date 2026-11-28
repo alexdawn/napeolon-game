@@ -12,7 +12,7 @@ Environment: `CARGO_TARGET_DIR=target-feat`, cargo at `~/.cargo/bin`, Godot 4.6.
 | M2 replay | done (plus follow-up) |
 | M3 full viewer set | done |
 | M4 classic play | done |
-| M5 naval play | not started |
+| M5 naval play | done |
 | M6 Napoleonic play | not started |
 | M7 Linux export | not started |
 
@@ -40,6 +40,14 @@ Environment: `CARGO_TARGET_DIR=target-feat`, cargo at `~/.cargo/bin`, Godot 4.6.
 
 Known gaps: "Retry from here" still disabled; no animation tweens.
 
-## Next step
+## M5 (done)
 
-M5: naval play (build, ships as groups per zone with per-ship actions underneath).
+- Build in ringed seas; ship groups (select a sea, untick to split); group sail / load /
+  unload / land queued as per-ship actions; fleet battle and landing odds. `play_check.gd`
+  plays naval games through the scene.
+
+## M6 (in progress)
+
+- Rust prompt fields done (`crates/play/src/napoleonic.rs`, tested against legal actions).
+- Next: the play UI (armies, battle panel, joining, raise, typed occupy/fortify, forage
+  overlay, rules help, reform/appease/subsidy, VP column).

@@ -1,6 +1,6 @@
 # Plan: a Godot front end for the Rust engine and agents
 
-Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4 (2026-11-28) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
+Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5 (2026-11-28) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
 
 Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, then (2) plays every ruleset the engine has (classic, naval, Napoleonic, later the Europe scenario) with humans and AI seats. The Rust crates stay the only implementation of the rules and the agents. The arena keeps running headless from the same crates.
 
@@ -84,6 +84,13 @@ Built and checked:
 - **Checks:** `cargo test -p strategy-godot` plays a scripted human against two AIs through `Client` (client replay equals the log file's at every 5th position, no seed or card identity reaches the client, the file keeps both). `godot/tests/play_check.gd` (run by `tools/godot_check.sh`): the new-game screen (defaults valid, bad spec disables Start, scenario seats), a scripted human against greedy and MCTS through the scene's own click and button handlers to the end (board equals the session's, every line logged, result shown, the log replays in `ReplayLog` with the same final board, no seed anywhere in GDScript), hot seat (a cover before each human turn and none in setup, nothing advances under it), rejection of an illegal action, abandon, and bad requests. 238 + 187 + 32 checks pass.
 
 Not done in M4: "Retry from here" (still the disabled hook); per-seat redaction beyond what `play::session::redact` does (all draws hidden; the hand comes in the prompt); no animation tweens (badges and arrows update per line).
+
+### M5 (branch `godot`, 2026-11-28)
+
+Naval play on maps with seas, from the prompt's `build` and `ships` fields (no Rust changes needed):
+- **Build:** in the reinforce phase the seas where ships can be bought are ringed; clicking one shows "Build fleet (cost)" / "Build transport (cost)" (city-only recruiting's cost factor included, and a note when a fleet there would sink enemy transports).
+- **Ship groups (user decision 8):** the map shows one counter per sea and owner (`⚓2 ⛵1 (+5)`). In the attack phase, clicking a sea with own ships selects them all as a group; the panel lists each ship (kind, moves left, cargo, "loaded this turn") with a checkbox, and unticking splits the group. The rings show what the selected ships can do: seas to sail to (red when a fleet battle or sinking follows, with P(win) listed), coasts to load from (green), coasts to unload on (green) or land on (red, with the landing odds and a confirm step). One click moves, loads or unloads the whole group; underneath it is one engine action per ship (`move_ship`, `load` filling transports in order, `unload`), queued and submitted one prompt at a time, each rechecked against the new prompt (the queue stops if an option disappears, e.g. after a sea battle). The group stays selected in its new sea. When the engine gets combined fleet moves (Europe phase 4) the queue becomes one action and the UI stays.
+- **Checks:** `play_check.gd` plays a naval game with a scripted human that builds, selects groups, sails, loads and lands through the scene's handlers (all four action kinds appear in the log, which replays cleanly), and a game where a two-ship group sails with one click (two `move_ship` lines to the same sea, group still selected).
 
 ### Retry from a replay position (future, M4 or later)
 

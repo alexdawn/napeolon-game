@@ -81,6 +81,11 @@ to start their turn; the AI moves since their last turn play after Start. Logs g
 `runs/human/` and open in the replay viewer (button at the end, or the Recent menu). Leaving the
 game or closing the window stops it.
 
+Naval maps (M5): build ships in the reinforce phase by clicking a ringed sea. In the attack
+phase click a sea with your ships to select them as one group (untick ships in the panel to
+split it), then click a ringed sea to sail, a green coast to load, or a coast to unload or land
+(the odds are shown before you confirm). Each group order is sent as one action per ship.
+
 ## Layout
 
 - `scripts/main.gd`: map picker, input, tooltip, screenshots.
