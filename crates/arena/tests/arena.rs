@@ -742,7 +742,8 @@ fn attitude_games_play_log_and_replay() {
     }
 }
 
-/// Europe 1805 scenario: agents rotate over the 7 major seats, the 8 minor seats are added and
+/// Europe 1805 scenario: agents rotate over the 7 major seats, the 9 minor seats (8 minor
+/// powers and the sleeping rebel seat of Britain's unrest) are added and
 /// played by `minor`, results cover the majors only, logs mark the minors, and a resumed run
 /// recovers the games.
 #[test]
@@ -762,7 +763,7 @@ fn scenario_tournament_rotates_majors_and_adds_minors() {
         trace: false,
         resume: false,
     };
-    assert_eq!(minor_seats(&spec, 0), 8);
+    assert_eq!(minor_seats(&spec, 0), 9);
     let jobs = schedule(&spec);
     assert_eq!(jobs.len(), 7);
     let rows = run_tournament(&spec, &jobs).unwrap();
@@ -775,12 +776,15 @@ fn scenario_tournament_rotates_majors_and_adds_minors() {
     let text = std::fs::read_to_string(&log).unwrap();
     let header: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
     let players = header["players"].as_array().unwrap();
-    assert_eq!(players.len(), 15);
+    assert_eq!(players.len(), 16);
     assert!(players[7..].iter().all(|p| p["minor"] == true && p["agent"] == "minor"));
     assert!(players[..7].iter().all(|p| p.get("minor").is_none()));
     let setup: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
     assert_eq!(setup["nations"][0]["name"], "France");
     assert_eq!(setup["marshal_names"][0], "Napoleon");
+    assert_eq!(setup["nations"][15]["rebels"], true);
+    assert_eq!(setup["game_length"], "middle");
+    assert!(setup.get("unrest").is_none(), "unrest is off in the preset");
     // Resume recovers every game.
     spec.resume = true;
     let key = |rows: &[SeatResult]| rows.iter().map(|r| (r.job.id, r.seat, r.agent, r.placement)).collect::<Vec<_>>();

@@ -55,6 +55,9 @@ pub enum Action {
     /// Spend the scenario's reform cost from the reinforcement pool to remove the seat's
     /// income penalty for good (from its next turn's income).
     Reform,
+    /// Domestic unrest (`scenario_rules.unrest`): spend `amount` points from the reinforcement
+    /// pool to lower the seat's unrest by as much.
+    Appease { amount: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +213,22 @@ pub enum Event {
     /// Scenario: at the start of `player`'s turn, it controls trade zone `zone` and gains
     /// `amount` (already part of the turn's `reinforcements`).
     TradeIncome { player: PlayerId, zone: SeaId, amount: u32 },
+    /// Domestic unrest: at the end of `player`'s turn its unrest rose by `rise` to `level`
+    /// (`leader`: the extra rise for having the highest income).
+    Unrest {
+        player: PlayerId,
+        rise: u32,
+        level: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        leader: bool,
+    },
+    /// Domestic unrest: `player` paid `amount` (`Action::Appease`); unrest is now `level`.
+    Appeased { player: PlayerId, amount: u32, level: u32 },
+    /// Domestic unrest reached the threshold: `territory` of `player` revolted. The `rebels`
+    /// seat takes it with `armies` armies (all infantry), `player`'s garrison of `lost`
+    /// armies there is gone, and unrest drops to 0. (An `eliminated` event follows if it was
+    /// `player`'s last territory.)
+    Revolt { player: PlayerId, rebels: PlayerId, territory: TerritoryId, armies: u32, lost: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

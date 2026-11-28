@@ -395,3 +395,14 @@ fn hot_seat_over_http() {
     assert_eq!(http(port, "GET", "/api/state?session=nope", None).0, 404);
     let _ = std::fs::remove_dir_all(runs);
 }
+
+#[test]
+fn scenario_rules_on_top_of_a_preset() {
+    use engine::rules::GameLength;
+    let r = play::session::parse_rules(Some(&json!({"preset": "napoleonic-europe-short"}))).unwrap();
+    assert_eq!(r.scenario_rules.length, Some(GameLength::Short));
+    let r = play::session::parse_rules(Some(&json!({"preset": "napoleonic-europe", "scenario_rules": {"length": "total", "unrest": true}}))).unwrap();
+    assert_eq!(r.scenario_rules.length, Some(GameLength::Total));
+    assert!(r.scenario_rules.unrest);
+    assert!(play::session::parse_rules(Some(&json!({"preset": "napoleonic-europe", "scenario_rules": {"lenght": "total"}}))).is_err());
+}

@@ -179,6 +179,20 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
         }
         Event::GameOver { .. } | Event::NavalBattle { .. } | Event::TradeIncome { .. } => {}
         Event::Reformed { player, failed, .. } => s.reformed[*player as usize] = !*failed,
+        Event::Unrest { player, level, .. } | Event::Appeased { player, level, .. } => s.unrest[*player as usize] = *level,
+        Event::Revolt { player, rebels, territory, armies, .. } => {
+            let t = *territory as usize;
+            s.owner[t] = *rebels;
+            s.territory_count[*player as usize] -= 1;
+            s.territory_count[*rebels as usize] += 1;
+            s.armies[t] = *armies;
+            s.alive[*rebels as usize] = true;
+            s.unrest[*player as usize] = 0;
+            if !s.cavalry.is_empty() {
+                s.cavalry[t] = 0;
+                s.artillery[t] = 0;
+            }
+        }
         // Naval ruleset: ships are rebuilt too, since cargo counts as armies in turn_end.
         Event::ShipBuilt { player, ship, ship_kind, zone } => s.ships.push(Ship {
             id: *ship,

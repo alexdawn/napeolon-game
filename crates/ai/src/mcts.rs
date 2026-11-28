@@ -367,6 +367,8 @@ impl MctsAgent {
                 Action::Raise { .. } | Action::OccupyUnits { .. } | Action::FortifyUnits { .. } => false,
                 // Scenario reforms: offered, so the search can decide when.
                 Action::Reform => true,
+                // Domestic unrest: paying what keeps this turn safe, or not (a revolt).
+                Action::Appease { amount } => amount == s.appease_needed(s.current),
             };
             if keep {
                 out.push(a);

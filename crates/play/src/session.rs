@@ -87,6 +87,8 @@ pub fn parse_rules(v: Option<&Value>) -> Result<RulesConfig, String> {
     let mut known = serde_json::to_value(RulesConfig::default()).unwrap();
     known["naval"] = json!({});
     known["preset"] = json!(null);
+    // Scenario options on top of a preset: the game length, unrest and the other options.
+    known["scenario_rules"] = json!({});
     known["scenario"] = json!(null);
     for k in obj.keys() {
         if known.get(k).is_none() {

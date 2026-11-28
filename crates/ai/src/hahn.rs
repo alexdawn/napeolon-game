@@ -256,7 +256,7 @@ impl Agent for HahnAgent {
         if let Some(t) = best_trade(s, legal) {
             return Decision::new(t);
         }
-        if let Some(r) = crate::util::reform_action(s, legal) {
+        if let Some(r) = crate::util::appease_action(s, legal).or_else(|| crate::util::reform_action(s, legal)) {
             return Decision::new(r);
         }
         // Marshal ruleset (our extension, not in the paper): armies attack by the agent's own
