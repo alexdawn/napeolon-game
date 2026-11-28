@@ -7,6 +7,6 @@ THREADS=${THREADS:-15}
 # run NAME DEALS agents...   (standard rules = fixed cards; logs gzipped; skips finished runs)
 run() { name=$1; deals=$2; shift 2
   if [ -f runs/retune/$name/results.csv ]; then echo "skip $name"; return; fi
-  ./runs/retune/${BIN:-bin}/arena tournament $MAPS --players 4 --threads $THREADS --deals $deals --logs --no-trace --out runs/retune/$name "$@" > runs/retune/$name.txt 2>&1
+  nice -n 19 ./runs/retune/${BIN:-bin}/arena tournament $MAPS --players 4 --threads $THREADS --deals $deals --logs --no-trace --out runs/retune/$name "$@" > runs/retune/$name.txt 2>&1
   pigz -q runs/retune/$name/logs/*.jsonl 2>/dev/null
 }
