@@ -1101,3 +1101,80 @@ Fields H and M exactly as in "Difficulty levels, fixed cards as standard" (`runs
 - **The stand-in itself got stronger:** it is a new greedy too, and in H it now beats a fair share with no attitudes at all (.271), because wolf is now the weakest seat. Every level moved up in H by about as much as "off" did, less at Easy.
 - **Changed: Easy's MCTS mercy 0.5 → 0.55** (M .487 → .622; 0.6 gives .703). Mercy only acts on MCTS seats, so H is unchanged.
 - **Kept: Normal.** H .312 is above .25, but pushing it down would put Normal below "off" (.271) and next to Hard (.230): `h_leader` 0.8 or 1 gives .273 / .276, `h_rest=-0.1` .302, both .295, `h_max=0.2` .316. The H value is high because the stand-in is stronger, not because Normal got kinder. M .211 is 1.7 se below .25; mercy 1.0 would give .242. If an absolute .25 in H matters more than the order of levels, `h_leader=1` is the knob.
+
+## Europe 1805: round 5a (economy) (2026-11-28, branch `europe`)
+
+The economy items of `plan.md` ("Economy and recruitment", "Home-province income", "Minor powers need a real chance", "Cards", the replay follow-ups) as rule options, on top of the `retune` merge (greedy's defaults `compact_weight=1, attack_threshold=0.7`). Design and data: `docs/europe.md`, "Economy (round 5a)". Golden logs unchanged (every option off by default; greedy's `trade_weight` only acts on trade zones).
+
+**What was built:**
+- **Options:** `region_bonuses: false`; `scenario_rules.province_income` (base values + home bonus ⌈home held ÷ 2⌉; scenario `province_values`, `home_income_per`); `scenario_rules.city_recruiting` (place, raise and build only at own cities, `away_cost` 2 outside home; an unspendable pool is lost), `home_recruiting`, `away_cost`; `scenario_rules.minor_turtle`; `scenario_rules.minor_fortress` (garrison cap and forage of a minor's capital); `card_bonus: "none"`. Engine helpers: `recruit_factor`, `place_cap`, `recruit_sites`, `nearest_recruit_site`, `build_factor`/`build_cost`, `province_income`, `capital_of`, `fortress_bonus`.
+- **Scenario data** (`tools/mapbuild/naval_maps.py`): 22 recruiting towns besides the 16 victory cities; province values sized so undamaged incomes match the classic land incomes (France 10 instead of 9).
+- **Agents:** greedy targets cities and caps counts by `place_cap`; greedy, hahn, wolf and the baseline agents send off-city placements to the nearest city (`util::legalize_placement`; MCTS's aggressive rollouts needed it too); MCTS offers full placements on every city; wolf scores full placements at a doubled price. The `minor` agent's turtle mode: capital first while threatened, fortify from a quiet territory (keeping 2) to the home province in most danger. Its first version (threat ×0.8, capital +2 always, 2 over forage, fortify anything) made minors die faster (2.65 → 1.27 surviving with greedy): it stripped quiet coasts and starved stacks.
+- **greedy `trade_weight` 2 → 1** (user decision). Logs written before this with plain `greedy` played `trade_weight=2` (the field is left out of headers at its default).
+- **Replay events:** `loaded.units` (types that boarded) and `army_size` (an army's size after musters, losses, attrition or boarding). The viewer and the Godot replay read both; replaying 20 new logs from events alone matches every `turn_end` marshal snapshot (61,966 checks, 0 mismatches; 28% of snapshots mismatched on round 4 logs without them).
+- **Log setup:** `cities`, `province_values`, `home_income_per` when the options are on. Play prompt: `place.territories` lists only recruiting sites, `place.away`/`away_factor`, `build.zones[].cost_factor`; the play page offers "no cards".
+- **Tools:** `tools/europe_stats.py` adds minors surviving (per minor), income per turn, reinforcements lost, and border share / land pieces of the majors at every round start. Runs: `runs/europe5a/run.sh` (configs by name), tables `runs/europe5a/table-greedy.md`, `table-mixed.md`.
+- **Tests:** engine (`scenario.rs`: bonuses off, province income, city legality and costs, ships, lost pools, cards none, random games, home recruiting and away cost, fortress, army sizes and loaded types replayed from events, the preset), arena (every agent kind under the options).
+
+**Measurements** (middle length, VP 9 unless named; 7 greedy: 400 games, seed 41; mixed greedy / wolf / `mcts:eval=learned,iterations=100`: 210 games, seed 42). TL = share reaching round 30; minors alive of 8 at the end; invaded = games in which a major took a British home territory; border share = owned territories next to someone else's; pieces = connected land pieces per major. `turtle-v1` is the first turtle; `fort3` = turtle + fortress 3; `all` = no bonuses + province income + city recruiting + turtle + no cards.
+
+7 greedy:
+
+| run | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott | minors alive | Britain invaded | border share | pieces |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| g-base | 41% | 25.5 | .251 | .722 | .192 | .233 | .650 | .806 | .647 | 2.65 | 7% | 0.60 | 1.64 |
+| g-nobonus | 96% | 30.9 | .275 | .750 | .291 | .313 | .460 | .790 | .620 | 3.44 | 10% | 0.63 | 1.69 |
+| g-prov | 22% | 23.0 | .388 | .678 | .113 | .249 | .559 | .730 | .782 | 3.02 | 4% | 0.57 | 1.54 |
+| g-city | 83% | 29.7 | .262 | .735 | .134 | .196 | .740 | .818 | .615 | 2.72 | 12% | 0.60 | 1.66 |
+| g-city1 | 44% | 25.4 | .274 | .726 | .195 | .218 | .692 | .815 | .580 | 1.85 | 16% | 0.59 | 1.68 |
+| g-home | 92% | 30.4 | .302 | .715 | .085 | .245 | .654 | .819 | .679 | 3.00 | 8% | 0.60 | 1.62 |
+| g-turtle-v1 | 34% | 25.0 | .281 | .698 | .226 | .205 | .644 | .814 | .633 | 1.27 | 8% | 0.59 | 1.68 |
+| g-turtle | 41% | 25.3 | .262 | .735 | .221 | .204 | .668 | .784 | .626 | 2.54 | 8% | 0.60 | 1.66 |
+| g-fort3 | 43% | 25.4 | .271 | .711 | .211 | .212 | .652 | .803 | .640 | 3.39 | 8% | 0.60 | 1.64 |
+| g-nocards | 28% | 24.5 | .214 | .777 | .198 | .232 | .712 | .787 | .580 | 3.74 | 6% | 0.61 | 1.65 |
+| g-prov-fort3 | 23% | 23.3 | .350 | .695 | .117 | .245 | .566 | .740 | .787 | 3.42 | 7% | 0.57 | 1.52 |
+| g-prov-nocards-fort3 | 20% | 22.3 | .337 | .708 | .089 | .241 | .560 | .748 | .818 | 4.03 | 6% | 0.58 | 1.53 |
+| g-econ-fort3 | 82% | 30.2 | .296 | .770 | .099 | .246 | .579 | .705 | .804 | 3.32 | 10% | 0.58 | 1.60 |
+| g-all-fort3 | 81% | 30.1 | .276 | .811 | .107 | .265 | .577 | .690 | .774 | 3.69 | 8% | 0.59 | 1.59 |
+| g-all-fort3-vp7 | 45% | 26.2 | .277 | .784 | .105 | .293 | .600 | .695 | .746 | 3.77 | 6% | 0.60 | 1.57 |
+| g-all-fort3-vp6 | 17% | 20.6 | .265 | .751 | .120 | .347 | .608 | .698 | .712 | 3.91 | 6% | 0.61 | 1.55 |
+| g-all-fort6 | 87% | 30.3 | .254 | .812 | .117 | .268 | .603 | .680 | .767 | 3.81 | 6% | 0.59 | 1.59 |
+| g-all-away1 | 26% | 25.3 | .261 | .756 | .103 | .340 | .531 | .720 | .789 | 3.08 | 4% | 0.57 | 1.55 |
+| g-all-home | 86% | 30.2 | .388 | .684 | .051 | .296 | .596 | .713 | .772 | 4.42 | 8% | 0.60 | 1.54 |
+| g-all-home-unrest | 82% | 30.1 | .388 | .626 | .054 | .298 | .599 | .743 | .792 | 4.42 | 8% | 0.59 | 1.52 |
+
+Mixed field:
+
+| run | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott | minors alive | Britain invaded | border share | pieces |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| m-base | 29% | 22.9 | .325 | .619 | .213 | .295 | .589 | .833 | .626 | 2.94 | 8% | 0.57 | 1.39 |
+| m-nobonus | 80% | 29.5 | .346 | .568 | .320 | .407 | .425 | .815 | .619 | 3.70 | 6% | 0.60 | 1.38 |
+| m-prov | 25% | 23.6 | .449 | .599 | .163 | .304 | .531 | .726 | .727 | 2.90 | 9% | 0.55 | 1.35 |
+| m-city | 74% | 29.3 | .447 | .564 | .128 | .317 | .675 | .783 | .585 | 2.63 | 5% | 0.55 | 1.35 |
+| m-fort3 | 26% | 23.0 | .323 | .610 | .232 | .289 | .603 | .840 | .602 | 3.56 | 6% | 0.56 | 1.36 |
+| m-nocards | 17% | 21.9 | .321 | .674 | .195 | .245 | .620 | .823 | .622 | 3.75 | 8% | 0.58 | 1.38 |
+| m-prov-nocards-fort3 | 23% | 22.3 | .481 | .637 | .113 | .290 | .598 | .722 | .660 | 3.91 | 11% | 0.56 | 1.34 |
+| m-all-fort3 | 76% | 29.5 | .530 | .513 | .098 | .484 | .532 | .715 | .629 | 3.66 | 5% | 0.55 | 1.29 |
+| m-all-fort3-vp7 | 37% | 24.0 | .553 | .481 | .091 | .496 | .554 | .702 | .622 | 3.85 | 6% | 0.57 | 1.29 |
+| m-all-away1 | 26% | 23.3 | .456 | .587 | .080 | .329 | .611 | .756 | .681 | 3.59 | 3% | 0.55 | 1.30 |
+| m-all-home | 76% | 28.9 | .607 | .524 | .063 | .430 | .590 | .670 | .617 | 4.06 | 3% | 0.55 | 1.28 |
+
+Agent scores (mixed, greedy / MCTS / wolf): base .470 / .473 / .572; prov+nocards+fort3 .475 / .485 / .553; nocards .485 / .528 / .494; city .451 / .454 / .619; all-fort3 .435 / .484 / .613; all-fort3 at VP 7 .428 / .490 / .618.
+
+- **Region bonuses broke in round 1 for the middle.** In the classic economy Prussia earns 3.1 on its first turn with greedy (8 at the start: Austria takes a Prussian province first) and the Ottomans 2.0 (Russia breaks their region); the edge nations keep theirs. Bonuses alone off leave everyone at about 3 a turn: 96% / 80% of games reach the limit, though Austria and Prussia gain most (.19 → .29, .23 → .31 greedy).
+- **Province income** keeps the start incomes (round 1: Prussia 7, Ottomans 6.9) and shortens games (TL 41% → 22% greedy, 29% → 25% mixed). It shifts strength to France (.25 → .39 greedy, .33 → .45 mixed) and the Ottomans (.65 → .78 greedy), and away from Russia and Spain; **Austria collapses** (.19 → .11, .21 → .16), squeezed by a richer France and Ottoman Empire. Border share falls a little (.60 → .57).
+- **City-only recruiting with double cost makes games static:** TL 41% → 83% (greedy), 29% → 74% (mixed), and Austria drops further (.13). The double cost is the cause: at `away_cost` 1 the TL stays 44% (`city1`, `all-away1` 26%), and recruiting in every home province doesn't help (`home` 92%). Border share and pieces don't change (.60, 1.6): it slows conquest rather than reshaping borders. With everything on, sudden death at **7 VP** brings the length back to a middle game (TL 45% greedy, 37% mixed; VP 6: 17% greedy). In the mixed field that variant is the most even yet apart from Austria (France .55, Britain .48, Prussia .50, Russia .55, Ottomans .62, Spain .70), but greedy plays it poorly (.43; wolf .62) and 7 greedy stay uneven (Britain .78, Ottomans .75).
+- **Minors:** turtle alone changes little (2.65 → 2.54); turtle + fortress 3 lifts survival to 3.4 / 3.6, and with province income (2 a turn) and no cards to 4.0 / 3.9 of 8 (from 2.65 / 2.94). Sardinia (8% → 80%), Sweden and the Papal States gain; **Hanover and Switzerland are still taken in almost every game** (France's neighbours with one territory), Bavaria in most. Fortress 6 adds little (3.81) and lengthens games. Minors now lose 14–19 reinforcements a game for want of room (all home territories full).
+- **No cards** shortens games (TL 41% → 28% greedy, 29% → 17% mixed; 22.3 rounds with province income), keeps more minors alive (2.65 → 3.74: no card-driven conquest sprees), and moves balance little (Russia and Britain up a few points). MCTS gains most (.473 → .528 mixed).
+- **Britain invaded:** 7% (greedy) / 8% (mixed) of games at base with `trade_weight` 1 (round 4 with 2: 2–6%); 6% / 11% with the preset's economy.
+- **The new greedy defaults** (retune) with `trade_weight` 1, against the round 4 base (old greedy, `trade_weight` 2): TL 44% → 41%, Russia .55 → .65, Spain .72 → .81, Britain .82 → .72, France .32 → .25.
+
+**Preset `napoleonic-europe` (switched on):** no region bonuses, province income, no cards, minor turtle with fortress capitals +3 (`prov-nocards-fort3`: TL 20% / 23%, 22 rounds; minors 4.0 / 3.9 alive). City recruiting stays an option (off), and unrest stays off as before.
+
+**Recommendations:**
+1. **Keep the preset's economy** (above). It keeps games decided, lets minors survive about half the time, and puts France where history wants it; its cost is Austria, which phase 5's "pairs" must lift first (candidates: higher Austrian province values or a fortress at Vienna, reform after defeat, British subsidies).
+2. **Drop the cards** (done in the preset): shorter games, fewer swings, more minors alive, balance barely moved. Random events, if wanted, as a small separate system (ideas: a good harvest, +1 to +2 income for a nation that turn; a mutiny, a fleet lost or a garrison unit deserting; a windfall, British gold to a coalition partner; bad weather, a region's forage halved for a round, like winter; plague in a port; a royal death, a reform made cheaper).
+3. **City-only recruiting: user decision.** As built (double cost away from home) it slows conquest so much that the middle length must drop from 9 to 7 VP (short to about 6). With that it gives the most even mixed field so far, but greedy plays it worst of the three agents (.43, wolf .62), so greedy's placement and marching would need work for it. Alternatives: `away_cost` 1 (cities only, no price penalty: little effect), or `home_recruiting` (no help).
+4. Unrest: still recommended for the preset (round 4); not re-measured on the new economy beyond `all-home-unrest` (Britain .68 → .63 greedy).
+
+**Open questions:** city recruiting with 7/6 VP lengths, or not at all? Austria's collapse under the province economy: fix with its values now, or with the phase 5 pairs? Should Hanover and Switzerland (always eaten) get more than a fortress, e.g. annexation penalties or guarantees (diplomacy)? Province values are a first guess (most provinces 0): is "conquest pays only through cities" the intended feel?

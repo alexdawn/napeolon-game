@@ -1,6 +1,6 @@
 # Napoleonic Europe: nations, starts and the `napoleonic-europe` preset (design)
 
-Status: **phases 1 and 3 implemented (2026-11-28), with the user's decisions of four rounds applied** (third round: "Phase 3 decisions" below; fourth round: "Round 4 decisions"; measurements in `docs/notes.md`, "Europe 1805: phase 3" and "Europe 1805: round 4 (game lengths, unrest)"). The decisions are recorded in `plan.md`, "Europe ruleset: decisions and playtest questions" (including the second-round update). Most are provisional until playtesting. Done: greedy's phase 0, and phase 1 (the scenario in the map, minor powers, trade zones, reforms, transports of 3, nation names in logs, viewer and play page; section 5). The first measurements are in `docs/notes.md`, "Europe 1805: phase 1". The questions still open are at the end.
+Status: **phases 1 and 3 implemented (2026-11-28), with the user's decisions of four rounds applied** (third round: "Phase 3 decisions" below; fourth round: "Round 4 decisions"; round 5a economy options: "Economy (round 5a)"; measurements in `docs/notes.md`, "Europe 1805: phase 3" , "Europe 1805: round 4 (game lengths, unrest)" and "Europe 1805: round 5a (economy)"). The decisions are recorded in `plan.md`, "Europe ruleset: decisions and playtest questions" (including the second-round update). Most are provisional until playtesting. Done: greedy's phase 0, and phase 1 (the scenario in the map, minor powers, trade zones, reforms, transports of 3, nation names in logs, viewer and play page; section 5). The first measurements are in `docs/notes.md`, "Europe 1805: phase 1". The questions still open are at the end.
 
 The game is played on `europe-naval`: 61 territories, 10 regions and 13 seas, with Britain cut off by sea. It is asymmetric like Axis & Allies: the nations start unequal in land, armies and fleets, and every nation should still have a real chance. Earlier decisions by the user:
 - Region-based starts.
@@ -153,7 +153,9 @@ A named preset, so the arena, the play page and logs can say `--rules napoleonic
 |---|---|
 | map | `europe-naval` |
 | setup | `scenario` 1805: 7 major powers and 8 minor powers |
-| cards | **fixed** |
+| cards | **none** (round 5a; fixed before) |
+| economy | **province income** (base values + home bonus), **no region bonuses**; city-only recruiting available as an option, off (round 5a) |
+| minors | turtle mode, **fortress capital +3** garrison and forage (round 5a) |
 | forage | on (map values, `start_of_turn` attrition) |
 | marshals | on (scenario positions; 3 a nation, 2 for Britain); marshals embark with their armies |
 | battles | on (joining by choice, retreat) |
@@ -168,7 +170,7 @@ Implemented as `RulesConfig::preset("napoleonic-europe")`: `--rules napoleonic-e
 
 **Game lengths** (round 4): `scenario_rules.length` is `short`, `middle` or `total` (`GameLength`). The presets `napoleonic-europe-short`, `napoleonic-europe-middle` (the same as `napoleonic-europe`) and `napoleonic-europe-total` pick one, and so does an override such as `{"preset": "napoleonic-europe", "scenario_rules": {"length": "short"}}` (arena `--rules`, and the play server's rules, which accept `scenario_rules` on top of a preset). Total domination keeps the victory cities for the round-limit placements and for the agents, but has no sudden death. An explicit `scenario_rules.victory_vp` (a number) still overrides the length's threshold, for experiments and phase 3 logs. The log's setup line records `victory_vp` (0 for total) and `game_length`.
 
-The preset has risky reform at 90% and dead marshals staying dead. Options off by default: `scenario_rules.unrest` (domestic unrest), `trade_vp`, `reform_cost_factor`, `marshals.battle_dice` (kept off: it made games less decisive). Group movement is not in yet.
+The preset has risky reform at 90% and dead marshals staying dead, and since round 5a the province economy, no cards and fortress capitals for the minors ("Economy (round 5a)" below; logs before round 5a recorded the old preset in full, so they replay unchanged). Options off by default: `scenario_rules.unrest` (domestic unrest), `trade_vp`, `reform_cost_factor`, `marshals.battle_dice` (kept off: it made games less decisive). Group movement is not in yet.
 
 ### Rule interactions that don't work yet
 
