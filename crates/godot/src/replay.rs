@@ -160,6 +160,8 @@ pub struct TurnEnd {
     pub cards: Option<Vec<u32>>,
     pub marshals: Option<Vec<Value>>,
     pub income: Option<Vec<u32>>,
+    /// The optional `attitudes` block (`beta`, `p_win`, `incidents`), as logged.
+    pub attitudes: Option<Value>,
 }
 
 /// One action line.
@@ -173,8 +175,11 @@ pub struct Step {
     pub action: Value,
     pub events: Vec<Value>,
     parsed: Vec<Option<Event>>,
-    /// The decision's one-line summary, if the agent gave one (never the full trace).
+    /// The decision's one-line summary, if the agent gave one.
     pub summary: String,
+    /// The full decision trace as logged (`Value::Null` without one). For the viewer's
+    /// decision panel only: a live client gets redacted lines, which carry just the summary.
+    pub decision: Value,
     pub text: String,
     pub turn_end: Option<TurnEnd>,
     /// Territories whose owner or army count this action changed, sorted.
@@ -254,6 +259,11 @@ pub struct Replay {
     pub turn_ends_checked: usize,
     pub turn_ends_mismatched: usize,
     checkpoints: Vec<Board>,
+    /// Event kinds this engine doesn't know (reported by `finish`).
+    unknown: BTreeSet<String>,
+    /// The board after the last line pushed.
+    cur: Board,
+    finished: bool,
 }
 
 fn u(v: &Value, k: &str) -> Option<u64> {
@@ -534,6 +544,11 @@ impl Board {
         }
     }
 
+    /// Apply one action's events and its `turn_end` snapshot.
+    pub fn apply_step_pub(&mut self, st: &Step) {
+        self.apply_step(st)
+    }
+
     fn apply_step(&mut self, st: &Step) {
         for e in st.parsed.iter().flatten() {
             self.apply(e);
@@ -622,7 +637,22 @@ impl Replay {
         let mut lines = text.lines().filter(|l| !l.trim().is_empty());
         let parse = |l: &str| serde_json::from_str::<Value>(l).map_err(|e| format!("bad JSON line: {e}"));
         let header = parse(lines.next().ok_or("empty log")?)?;
-        if s(&header, "type") != "header" {
+        let setup = parse(lines.next().ok_or("no setup line")?)?;
+        let mut r = Replay::begin(&header, &setup, map, map_path)?;
+        for (lineno, l) in lines.enumerate() {
+            match parse(l) {
+                Ok(v) => r.push_line(&v, lineno + 3),
+                Err(e) => r.warn(format!("line {}: {e}", lineno + 3)),
+            }
+        }
+        r.finish();
+        Ok(r)
+    }
+
+    /// Start a replay from a log's header and setup lines (no seed is needed or kept). Feed the
+    /// following lines with [`Replay::push_line`]; live play does this as lines arrive.
+    pub fn begin(header: &Value, setup: &Value, map: Arc<Map>, map_path: &Path) -> Result<Replay, String> {
+        if s(header, "type") != "header" {
             return Err("the first line is not a header".into());
         }
         let mut players: Vec<PlayerInfo> = header
@@ -649,15 +679,14 @@ impl Replay {
         }
         let n = map.num_territories();
         let mut warnings = Vec::new();
-        if s(&header, "map_id") != map.def.id && !s(&header, "map_id").is_empty() {
-            warnings.push(format!("log map_id {:?} but the map is {:?}", s(&header, "map_id"), map.def.id));
+        if s(header, "map_id") != map.def.id && !s(header, "map_id").is_empty() {
+            warnings.push(format!("log map_id {:?} but the map is {:?}", s(header, "map_id"), map.def.id));
         }
 
-        let setup = parse(lines.next().ok_or("no setup line")?)?;
-        if s(&setup, "type") != "setup" {
+        if s(setup, "type") != "setup" {
             return Err("the second line is not a setup".into());
         }
-        let board = Board::from_setup(&setup, n, np, &mut warnings)?;
+        let board = Board::from_setup(setup, n, np, &mut warnings)?;
         let nations: Vec<Nation> = setup
             .get("nations")
             .and_then(Value::as_array)
@@ -695,11 +724,11 @@ impl Replay {
             .map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect())
             .unwrap_or_default();
 
-        let mut r = Replay {
-            version: u(&header, "version").unwrap_or(1) as u32,
-            ruleset: s(&header, "ruleset").to_string(),
-            map_id: s(&header, "map_id").to_string(),
-            map_file: s(&header, "map_file").to_string(),
+        let r = Replay {
+            version: u(header, "version").unwrap_or(1) as u32,
+            ruleset: s(header, "ruleset").to_string(),
+            map_id: s(header, "map_id").to_string(),
+            map_file: s(header, "map_file").to_string(),
             map_path: map_path.to_path_buf(),
             map: map.clone(),
             players,
@@ -708,7 +737,7 @@ impl Replay {
             marshal_names,
             scenario_name,
             victory_cities,
-            victory_vp: u(&setup, "victory_vp").unwrap_or(0) as u32,
+            victory_vp: u(setup, "victory_vp").unwrap_or(0) as u32,
             trade_zones,
             steps: Vec::new(),
             result: None,
@@ -716,21 +745,23 @@ impl Replay {
             turn_ends_checked: 0,
             turn_ends_mismatched: 0,
             checkpoints: vec![board.clone()],
+            unknown: BTreeSet::new(),
+            cur: board,
+            finished: false,
         };
+        Ok(r)
+    }
 
-        let mut unknown: BTreeSet<String> = BTreeSet::new();
-        let mut cur = board;
-        for (lineno, l) in lines.enumerate() {
-            let v = match parse(l) {
-                Ok(v) => v,
-                Err(e) => {
-                    r.warn(format!("line {}: {e}", lineno + 3));
-                    continue;
-                }
-            };
-            match s(&v, "type") {
+    /// Apply one more log line (`action`, `turn_end` or `result`; others are ignored).
+    /// `lineno` is only used in warnings.
+    pub fn push_line(&mut self, v: &Value, lineno: usize) {
+        let r = self;
+        let n = r.map.num_territories();
+        {
+            match s(v, "type") {
                 "action" => {
                     let events: Vec<Value> = v.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
+                    let mut unknown = BTreeSet::new();
                     let parsed: Vec<Option<Event>> = events
                         .iter()
                         .map(|e| {
@@ -739,6 +770,7 @@ impl Replay {
                                 .ok()
                         })
                         .collect();
+                    r.unknown.extend(unknown);
                     let summary = v
                         .get("decision")
                         .and_then(|d| d.get("summary"))
@@ -755,23 +787,24 @@ impl Replay {
                         events,
                         parsed,
                         summary,
+                        decision: v.get("decision").cloned().unwrap_or(Value::Null),
                         text: String::new(),
                         turn_end: None,
                         changed: Vec::new(),
                         pace: Pace::Other,
                     };
-                    st.text = crate::describe::describe(&st, &r);
-                    let before = (cur.owner.clone(), cur.armies.clone());
-                    cur.apply_step(&st);
+                    st.text = crate::describe::describe(&st, r);
+                    let before = (r.cur.owner.clone(), r.cur.armies.clone());
+                    r.cur.apply_step(&st);
                     st.changed = (0..n)
-                        .filter(|&t| before.0[t] != cur.owner[t] || before.1[t] != cur.armies[t])
+                        .filter(|&t| before.0[t] != r.cur.owner[t] || before.1[t] != r.cur.armies[t])
                         .map(|t| t as u16)
                         .collect();
-                    let owner_changed = st.changed.iter().any(|&t| before.0[t as usize] != cur.owner[t as usize]);
+                    let owner_changed = st.changed.iter().any(|&t| before.0[t as usize] != r.cur.owner[t as usize]);
                     st.pace = pace_of(&st.action, &st.events, owner_changed);
                     r.steps.push(st);
                     if r.steps.len() % CHECKPOINT == 0 {
-                        r.checkpoints.push(cur.clone());
+                        r.checkpoints.push(r.cur.clone());
                     }
                 }
                 "turn_end" => {
@@ -782,17 +815,18 @@ impl Replay {
                         cards: vec_u32(&v, "cards"),
                         marshals: v.get("marshals").and_then(Value::as_array).cloned(),
                         income: vec_u32(&v, "income"),
+                        attitudes: v.get("attitudes").cloned(),
                     };
                     let Some(last) = r.steps.len().checked_sub(1) else {
                         r.warn("turn_end before any action".into());
-                        continue;
+                        return;
                     };
                     // The snapshot belongs to the action just applied (position `steps`).
-                    cur.apply_turn_end(&te);
+                    r.cur.apply_turn_end(&te);
                     if r.steps.len() % CHECKPOINT == 0 {
-                        *r.checkpoints.last_mut().unwrap() = cur.clone();
+                        *r.checkpoints.last_mut().unwrap() = r.cur.clone();
                     }
-                    let tot = cur.totals();
+                    let tot = r.cur.totals();
                     r.turn_ends_checked += 1;
                     let bad = |want: &Option<Vec<u32>>, have: &Vec<u32>| want.as_ref().is_some_and(|w| w != have);
                     if bad(&te.territories, &tot.territories) || bad(&te.armies, &tot.armies) || bad(&te.cards, &tot.cards) {
@@ -810,18 +844,25 @@ impl Replay {
                     }
                     r.steps[last].turn_end = Some(te);
                 }
-                "result" => r.result = Some(v),
-                "header" | "setup" => r.warn(format!("line {}: a second {} line", lineno + 3, s(&v, "type"))),
+                "result" => r.result = Some(v.clone()),
+                "header" | "setup" => r.warn(format!("line {}: a second {} line", lineno, s(v, "type"))),
                 _ => {}
             }
         }
-        for k in unknown {
-            r.warnings.insert(0, format!("event kind {k:?} is not known to this engine version; ignored for the board"));
+    }
+
+    /// End of the log: report unknown event kinds and a missing result line.
+    pub fn finish(&mut self) {
+        if self.finished {
+            return;
         }
-        if r.result.is_none() {
-            r.warn("no result line (unfinished game?)".into());
+        self.finished = true;
+        for k in std::mem::take(&mut self.unknown).into_iter().rev() {
+            self.warnings.insert(0, format!("event kind {k:?} is not known to this engine version; ignored for the board"));
         }
-        Ok(r)
+        if self.result.is_none() {
+            self.warn("no result line (unfinished game?)".into());
+        }
     }
 
     fn warn(&mut self, m: String) {

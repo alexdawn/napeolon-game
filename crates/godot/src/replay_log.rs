@@ -325,4 +325,87 @@ impl ReplayLog {
         let p = self.pos(pos);
         r.steps.get(p).or(r.steps.last()).map_or(0, |s| s.turn as i32)
     }
+
+    /// The turn trail at a position (M3): the marks of the turn being shown up to this action,
+    /// `[{kind, player, from, to, from_sea, to_sea, label, outcome, current, emphasis, slot,
+    /// lines}]`. `kind` is place, attack, move, fortify, march, sail, load, unload, landing,
+    /// build or sea_battle; endpoints are sea zones where `from_sea`/`to_sea` say so.
+    #[func]
+    fn marks(&self, pos: i64) -> VarArray {
+        let Some(r) = self.r() else { return VarArray::new() };
+        marks_to_array(&crate::viewer::marks(r, self.pos(pos)))
+    }
+
+    /// Chart series from the `turn_end` lines: `{turns: PackedInt32Array, positions:
+    /// PackedInt32Array, metrics: PackedStringArray, series: {metric: [PackedInt32Array per
+    /// seat]}}`.
+    #[func]
+    fn chart(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        let Some(r) = self.r() else { return d };
+        let c = crate::viewer::chart(r);
+        put(&mut d, "turns", ints(&c.turns).to_variant());
+        put(&mut d, "positions", c.positions.iter().map(|&p| p as i32).collect::<PackedInt32Array>().to_variant());
+        put(&mut d, "metrics", c.metrics.iter().map(|m| GString::from(*m)).collect::<PackedStringArray>().to_variant());
+        let mut series = VarDictionary::new();
+        for (m, s) in c.metrics.iter().zip(&c.series) {
+            let mut seats = VarArray::new();
+            for v in s {
+                seats.push(&ints(v).to_variant());
+            }
+            put(&mut series, m, seats.to_variant());
+        }
+        put(&mut d, "series", series.to_variant());
+        d
+    }
+
+    /// Whether any `turn_end` carries attitudes.
+    #[func]
+    fn has_attitudes(&self) -> bool {
+        self.r().is_some_and(crate::viewer::has_attitudes)
+    }
+
+    /// The attitudes panel at a position: `{turn, rows: [{from, to, beta, label, reason}],
+    /// p_win}` from the latest snapshot at or before it; empty before the first.
+    #[func]
+    fn attitudes(&self, pos: i64) -> VarDictionary {
+        let Some(r) = self.r() else { return VarDictionary::new() };
+        match crate::viewer::attitudes_at(r, self.pos(pos)) {
+            Some(v) => json_to_variant(&v).to::<VarDictionary>(),
+            None => VarDictionary::new(),
+        }
+    }
+
+    /// The decision panel for line k (1..=step_count()): `{headline, meta, events,
+    /// has_decision, agent, summary, candidates: [{rank, text, score, note, chosen}], plan,
+    /// stats, extra}`. A replay viewer feature: live play never passes decision traces.
+    #[func]
+    fn decision(&self, k: i32) -> VarDictionary {
+        let Some(r) = self.r() else { return VarDictionary::new() };
+        match crate::viewer::decision_view(r, k.max(0) as usize) {
+            Some(v) => json_to_variant(&v).to::<VarDictionary>(),
+            None => VarDictionary::new(),
+        }
+    }
+}
+
+pub fn marks_to_array(ms: &[crate::viewer::Mark]) -> VarArray {
+    let mut out = VarArray::new();
+    for m in ms {
+        let mut d = VarDictionary::new();
+        put(&mut d, "kind", gs(m.kind));
+        put(&mut d, "player", (m.player as i64).to_variant());
+        put(&mut d, "from", (m.from as i64).to_variant());
+        put(&mut d, "to", (m.to as i64).to_variant());
+        put(&mut d, "from_sea", m.from_sea.to_variant());
+        put(&mut d, "to_sea", m.to_sea.to_variant());
+        put(&mut d, "label", gs(&m.label));
+        put(&mut d, "outcome", gs(m.outcome));
+        put(&mut d, "current", m.current.to_variant());
+        put(&mut d, "emphasis", (m.emphasis as f64).to_variant());
+        put(&mut d, "slot", (m.slot as i64).to_variant());
+        put(&mut d, "lines", m.lines.iter().map(|&l| l as i32).collect::<PackedInt32Array>().to_variant());
+        out.push(&d.to_variant());
+    }
+    out
 }

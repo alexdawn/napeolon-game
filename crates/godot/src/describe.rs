@@ -67,15 +67,122 @@ impl Namer<'_> {
     }
 }
 
+/// An action object alone (a decision candidate), as the action text without its events:
+/// "Player 2 (greedy) attacks Redbank from Greyford with 3 dice".
+pub fn action_text(a: &Value, player: u8, r: &Replay) -> String {
+    body(a, &[], player, r)
+}
+
+/// One event as a short line for the decision panel: its kind and fields, with territory,
+/// sea and player names filled in ("battle: from Greyford, to Redbank, attacker_losses 1, ...").
+pub fn event_text(e: &Value, r: &Replay) -> String {
+    let nm = Namer(r);
+    let kind = e.get("kind").and_then(Value::as_str).unwrap_or("?");
+    let naval_zone = matches!(kind, "ship_moved");
+    let mut parts = Vec::new();
+    if let Some(o) = e.as_object() {
+        for (k, v) in o {
+            if k == "kind" {
+                continue;
+            }
+            let text = match k.as_str() {
+                "to" if kind == "subsidy" => nm.player(e, k),
+                "player" | "by" | "attacker" | "defender" | "previous_owner" | "owner" | "rebels" => nm.player(e, k),
+                "territory" => nm.terr(e, k),
+                "from" | "to" if naval_zone => nm.sea(e, k),
+                "from" | "to" if v.is_u64() => nm.terr(e, k),
+                "zone" => nm.sea(e, k),
+                "marshal" => nm.marshal(e, k),
+                _ => match v {
+                    Value::String(x) => x.clone(),
+                    other => other.to_string(),
+                },
+            };
+            parts.push(format!("{} {text}", k.replace('_', " ")));
+        }
+    }
+    format!("{}: {}", kind.replace('_', " "), parts.join(", "))
+}
+
 pub fn describe(st: &Step, r: &Replay) -> String {
     let nm = Namer(r);
-    let a = &st.action;
-    let who = r.player_name(st.player as u64);
     let prefix = if st.turn == 0 { "Setup".to_string() } else { format!("Turn {}", st.turn) };
     let evs = &st.events;
+    let kind = st.action.get("kind").and_then(Value::as_str).unwrap_or("?");
+    let body = body(&st.action, evs, st.player, r);
+    let mut extras: Vec<String> = Vec::new();
+    let mut sunk = 0u64;
+    for e in evs {
+        match e.get("kind").and_then(Value::as_str).unwrap_or("") {
+            "battle" => extras.push(format!("lost {}, killed {}", num(e, "attacker_losses").unwrap_or(0), num(e, "defender_losses").unwrap_or(0))),
+            "conquered" => {
+                if !matches!(kind, "occupy" | "occupy_units") {
+                    extras.push("conquered".into());
+                }
+                if let Some(city) = nm.city(e, "to") {
+                    extras.push(format!("took {city} (VP)"));
+                }
+            }
+            "reformed" if e.get("failed").and_then(Value::as_bool) == Some(true) => extras.push("the reform failed".into()),
+            "trade_income" => extras.push(format!(
+                "{} +{} trade from {}",
+                nm.player(e, "player"),
+                n_or_q(e, "amount"),
+                nm.sea(e, "zone")
+            )),
+            "reinforcements_lost" => extras.push(format!("{} reinforcements lost", n_or_q(e, "count"))),
+            "eliminated" => extras.push(format!("eliminated {}", nm.player(e, "player"))),
+            "placed" if e.get("source").and_then(Value::as_str) == Some("card_bonus") => {
+                extras.push(format!("+{} card bonus on {}", num(e, "count").unwrap_or(0), nm.terr(e, "territory")))
+            }
+            "moved" if matches!(kind, "attack" | "blitz") => extras.push(format!("moved {} in", n_or_q(e, "count"))),
+            "card_drawn" => extras.push("drew a card".into()),
+            "game_over" => extras.push(format!("game over ({})", e.get("reason").and_then(Value::as_str).unwrap_or("?"))),
+            "naval_battle" => extras.push(format!(
+                "sea battle in {} vs {}: lost {}, sank {}",
+                nm.sea(e, "zone"),
+                nm.player(e, "defender"),
+                plural(num(e, "attacker_losses").unwrap_or(0), "fleet", "fleets"),
+                plural(num(e, "defender_losses").unwrap_or(0), "fleet", "fleets")
+            )),
+            "ship_sunk" => sunk += 1,
+            "landed" => {
+                let (al, dl) = (num(e, "attacker_losses").unwrap_or(0), num(e, "defender_losses").unwrap_or(0));
+                if e.get("conquered").and_then(Value::as_bool) == Some(true) {
+                    extras.push(format!("lost {al}, killed {dl}, conquered ({} move in)", num(e, "count").unwrap_or(0).saturating_sub(al)));
+                    if let Some(city) = nm.city(e, "to") {
+                        extras.push(format!("took {city} (VP)"));
+                    }
+                } else {
+                    extras.push(format!("repelled: lost {al}, killed {dl}"))
+                }
+            }
+            "attrition" => extras.push(format!("{} lost {} to attrition on {}", nm.player(e, "player"), n_or_q(e, "count"), nm.terr(e, "territory"))),
+            "retreat" => extras.push(format!("{} retreated", nm.player(e, "player"))),
+            "marshal_lost" => extras.push(format!(
+                "{} {}",
+                nm.marshal(e, "marshal"),
+                e.get("fate").and_then(Value::as_str).map(|f| format!("was {f}")).unwrap_or_else(|| "was lost".into())
+            )),
+            _ => {}
+        }
+    }
+    if sunk > 0 && !evs.iter().any(|e| e.get("kind").and_then(Value::as_str) == Some("naval_battle")) {
+        extras.push(format!("{} sunk", plural(sunk, "ship", "ships")));
+    }
+    if extras.is_empty() {
+        format!("{prefix} · {body}")
+    } else {
+        format!("{prefix} · {body} — {}", extras.join(", "))
+    }
+}
+
+fn body(a: &Value, evs: &[Value], player: u8, r: &Replay) -> String {
+    let nm = Namer(r);
+    let who = r.player_name(player as u64);
     let find = |k: &str| evs.iter().find(|e| e.get("kind").and_then(Value::as_str) == Some(k));
     let kind = a.get("kind").and_then(Value::as_str).unwrap_or("?");
-    let body = match kind {
+    match kind {
         "place" => format!("{who} places {} on {}", n_or_q(a, "count"), nm.terr(a, "territory")),
         "trade_cards" => match find("cards_traded").and_then(|e| num(e, "armies")) {
             Some(n) => format!("{who} trades cards for {n} armies"),
@@ -154,70 +261,5 @@ pub fn describe(st: &Step, r: &Replay) -> String {
             _ => format!("{who} unloads ship #{} onto {}", n_or_q(a, "ship"), nm.terr(a, "to")),
         },
         other => format!("{who} {}", other.replace('_', " ")),
-    };
-    let mut extras: Vec<String> = Vec::new();
-    let mut sunk = 0u64;
-    for e in evs {
-        match e.get("kind").and_then(Value::as_str).unwrap_or("") {
-            "battle" => extras.push(format!("lost {}, killed {}", num(e, "attacker_losses").unwrap_or(0), num(e, "defender_losses").unwrap_or(0))),
-            "conquered" => {
-                if !matches!(kind, "occupy" | "occupy_units") {
-                    extras.push("conquered".into());
-                }
-                if let Some(city) = nm.city(e, "to") {
-                    extras.push(format!("took {city} (VP)"));
-                }
-            }
-            "reformed" if e.get("failed").and_then(Value::as_bool) == Some(true) => extras.push("the reform failed".into()),
-            "trade_income" => extras.push(format!(
-                "{} +{} trade from {}",
-                nm.player(e, "player"),
-                n_or_q(e, "amount"),
-                nm.sea(e, "zone")
-            )),
-            "reinforcements_lost" => extras.push(format!("{} reinforcements lost", n_or_q(e, "count"))),
-            "eliminated" => extras.push(format!("eliminated {}", nm.player(e, "player"))),
-            "placed" if e.get("source").and_then(Value::as_str) == Some("card_bonus") => {
-                extras.push(format!("+{} card bonus on {}", num(e, "count").unwrap_or(0), nm.terr(e, "territory")))
-            }
-            "moved" if matches!(kind, "attack" | "blitz") => extras.push(format!("moved {} in", n_or_q(e, "count"))),
-            "card_drawn" => extras.push("drew a card".into()),
-            "game_over" => extras.push(format!("game over ({})", e.get("reason").and_then(Value::as_str).unwrap_or("?"))),
-            "naval_battle" => extras.push(format!(
-                "sea battle in {} vs {}: lost {}, sank {}",
-                nm.sea(e, "zone"),
-                nm.player(e, "defender"),
-                plural(num(e, "attacker_losses").unwrap_or(0), "fleet", "fleets"),
-                plural(num(e, "defender_losses").unwrap_or(0), "fleet", "fleets")
-            )),
-            "ship_sunk" => sunk += 1,
-            "landed" => {
-                let (al, dl) = (num(e, "attacker_losses").unwrap_or(0), num(e, "defender_losses").unwrap_or(0));
-                if e.get("conquered").and_then(Value::as_bool) == Some(true) {
-                    extras.push(format!("lost {al}, killed {dl}, conquered ({} move in)", num(e, "count").unwrap_or(0).saturating_sub(al)));
-                    if let Some(city) = nm.city(e, "to") {
-                        extras.push(format!("took {city} (VP)"));
-                    }
-                } else {
-                    extras.push(format!("repelled: lost {al}, killed {dl}"))
-                }
-            }
-            "attrition" => extras.push(format!("{} lost {} to attrition on {}", nm.player(e, "player"), n_or_q(e, "count"), nm.terr(e, "territory"))),
-            "retreat" => extras.push(format!("{} retreated", nm.player(e, "player"))),
-            "marshal_lost" => extras.push(format!(
-                "{} {}",
-                nm.marshal(e, "marshal"),
-                e.get("fate").and_then(Value::as_str).map(|f| format!("was {f}")).unwrap_or_else(|| "was lost".into())
-            )),
-            _ => {}
-        }
-    }
-    if sunk > 0 && !evs.iter().any(|e| e.get("kind").and_then(Value::as_str) == Some("naval_battle")) {
-        extras.push(format!("{} sunk", plural(sunk, "ship", "ships")));
-    }
-    if extras.is_empty() {
-        format!("{prefix} · {body}")
-    } else {
-        format!("{prefix} · {body} — {}", extras.join(", "))
     }
 }
