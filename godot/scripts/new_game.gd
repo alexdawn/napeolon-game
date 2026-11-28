@@ -32,7 +32,7 @@ var seat_rows: Array = []
 
 
 func _ready() -> void:
-	root_dir = ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
+	root_dir = Paths.repo_root()
 	options = GameSession.options(root_dir)
 	maps = options.get("maps", [])
 	_build()

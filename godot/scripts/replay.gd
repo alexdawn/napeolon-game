@@ -84,7 +84,7 @@ var _has_attitudes := false
 
 func _ready() -> void:
 	var args := _args()
-	root_dir = args.get("root", ProjectSettings.globalize_path("res://").path_join("..").simplify_path())
+	root_dir = args.get("root", Paths.repo_root())
 	camera = MapCamera.new()
 	add_child(camera)
 	view = MapView.new()

@@ -112,7 +112,7 @@ var count_label: Label
 
 
 func _ready() -> void:
-	root_dir = ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
+	root_dir = Paths.repo_root()
 	camera = MapCamera.new()
 	add_child(camera)
 	view = MapView.new()
