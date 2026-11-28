@@ -405,6 +405,20 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
    - Britain may pay part of its income to another major, as historical British gold for the coalitions did.
    - It gives Britain's surplus a use and moves strength to the middle.
    - Agents subsidise allies they are friendly towards (high β) who are fighting the leader.
+4. **Unrest and invasions (user, 2026-11-28):**
+   - Britain's unrest rises by 2, not 1, whenever Britain does not hold all of its home territories (stacking with the income-leader +2? decide: take the max, or add them, and measure).
+   - Proposed link: a French army ashore in Britain or Ireland raises unrest further, echoing the French-backed Irish rising of 1798.
+   - Put unrest in the preset (recommended).
+   - Marshals keep order where they stand; keep this unless it proves too strong, in which case a marshal halves the revolt chance instead.
+   - Lower greedy's `trade_weight` from 2 to 1 (more invasions, Britain's score unchanged in round 4), together with the `retune` branch.
+5. **Spain is ahistorically strong (.72–.78).**
+   - Likely an edge-of-map effect: one easy land front (the Pyrenees), Portugal and Morocco to grow into, and France busy in the east. First, diagnose from logs where Spain's gains come from and who attacks it.
+   - Historically Spain was a bankrupt Bourbon state, France's ally in 1805, and taken over from the inside in 1808 (Bayonne), but its guerrilla war tied down 200–300,000 French troops: easy to conquer, ruinous to hold.
+   - Mechanics, measured in this order:
+     - (a) Spain starts friendly to France, via the historical relationships (item 2).
+     - (b) A "Bourbon decay" income penalty with a reform, like Russia and the Ottomans.
+     - (c) **Guerrilla resistance:** occupied Spanish home provinces pay the occupier little or nothing (mostly given by home-province income), wear down light garrisons each turn or spawn partisans (a rebel seat, like the Radicals), possibly even after Spain is eliminated.
+   - Build resistance as a general per-nation scenario setting (later reusable for Russia's 1812 partisans or the Tyrol), on for Spain only at first.
 - If the middle still collapses: fortress cities and mountain borders as defence bonuses (Magdeburg, Olmütz, Mainz, the Quadrilateral, Bohemia, the Alps), then interior lines (longer moves inside home territory).
 - Not adopted: better troop quality (unhistorical: Prussia's army in 1806 was outdated) and levée en masse (too static).
 
