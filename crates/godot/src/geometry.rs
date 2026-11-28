@@ -330,6 +330,7 @@ mod tests {
             seas: vec![],
             coasts: vec![],
             sea_adjacency: vec![],
+            scenarios: Default::default(),
         };
         let shapes = ShapesDef {
             id: Some("t".into()),
