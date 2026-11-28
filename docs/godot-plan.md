@@ -1,6 +1,6 @@
 # Plan: a Godot front end for the Rust engine and agents
 
-Status: accepted; M0 (except the `play` split), M1 (2026-11-27), M2 and its follow-up (2026-11-28) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
+Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3 (2026-11-28) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
 
 Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, then (2) plays every ruleset the engine has (classic, naval, Napoleonic, later the Europe scenario) with humans and AI seats. The Rust crates stay the only implementation of the rules and the agents. The arena keeps running headless from the same crates.
 
@@ -64,6 +64,14 @@ Master merged in (difficulty levels, fixed cards as standard, Europe phases 1 an
 Findings (follow-up):
 - **Unit types after naval loads drift.** `loaded` events carry no unit types ("naval cargo stays untyped") and the engine's `raise` may put new cavalry or artillery into a marshal's army without saying so, so after a load the engine trims the garrison's types (`fix_kinds`) in a way events can't reproduce exactly. The replay trims artillery first like the engine but can differ by a unit or two on that territory (first seen at position 496 of `europe-1805-s5.jsonl`). Owners, totals and marshal positions stay exact. Engine-side fix when the Napoleonic rules meet naval maps: typed `loaded` events, or a `units` field on `placed` saying how many went into which army.
 - The marshal objects' `units` are only refreshed at `turn_end` snapshots (events don't carry army sizes), so the hover names marshals but doesn't give army sizes.
+
+### M3 (branch `godot`, 2026-11-28)
+
+The section-3 table, stopped there (no analysis extras). Built and checked:
+- **Rust (`crates/godot/src/viewer.rs`, Godot-free):** `marks(pos)`: the trail of the turn being shown up to the current action, as `trail.js` builds it (attack with losses, conquest and occupation merged, placements, moves, fortifies, marshal marches with their battle, sailing, loading, unloading, landings, ship builds, sea battles), with outcome, label (`+3`, `×2 ✓ →4`, `⚔9 ✗`), emphasis (older actions fade) and a slot for parallel arrows. `chart()`: per-seat series of territories, armies, cards and income from the `turn_end` lines. `attitudes_at(pos)`: the latest attitude snapshot as rows (AI → seat, beta, label with the `ai::attitudes` thresholds, the latest incident's reason). `decision_view(k)`: headline, events as text, agent, summary, candidates with action text, scores and the chosen one, the plan JSON, stats and other fields. `ReplayLog` exposes them as `marks`, `chart`, `has_attitudes`, `attitudes` and `decision` (decision traces only reach the replay viewer; live play keeps using redacted lines).
+- **`Replay` is incremental:** `Replay::begin(header, setup)`, `push_line(v)`, `finish()`. Reading a file uses it; live play (M4) feeds the session's redacted lines through it, so the play screen gets the same board, text, trail and pacing as the viewer.
+- **GDScript:** `trail_layer.gd` (curved arrows in the acting seat's colour, dashed for repelled attacks and sailing, labels; `T` or the "Trail" box toggles), `ship_layer.gd` (one pill per zone and owner, `⚓2 ⛵1 (+5)`; hovering a sea lists them), army pills under the badge (`⚔12+5`, from the marshal objects), and the replay viewer's right panel becomes tabs: Log, Decision (`decision_panel.gd`, a `Tree`), Chart (`chart_view.gd`, a `_draw()` line chart with a metric picker, a position marker and click-to-seek) and Attitudes (hidden for logs without them). A result banner shows at the last position.
+- **Checks:** `cargo test -p strategy-godot` adds trail invariants over four samples (every mark belongs to the turn shown, a conquering attack is a conquered mark), chart points per `turn_end`, attitude labels, decision candidates, and incremental vs batch replay. `replay_check.gd` adds the trail layer against `marks`, ship badges against the state, the trail toggle, chart points, metrics and click-to-seek, the decision headline and candidates, the attitudes tab, the result banner and army pills. 238 + 187 checks pass.
 
 ### Retry from a replay position (future, M4 or later)
 

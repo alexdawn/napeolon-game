@@ -56,14 +56,23 @@ cavalry (gold) and artillery (dark red) where there is any cavalry or artillery.
 territory for its owner, armies and unit mix, marshals and victory city. The "Retry from here"
 button and its seat picker are a disabled placeholder for M4 (`retry_requested` signal).
 
+M3 viewer extras: the turn trail (arrows for attacks, marches, moves and naval actions, `+N` for
+placements; older actions fade; `T` toggles), ship pills on sea zones (`⚓` fleets, `⛵`
+transports, `(+N)` armies aboard; hover a sea), army pills under the badge (`⚔12+5`), and tabs
+beside the log: Decision (the agent's candidates, plan and stats for the current line), Chart
+(per-seat territories, armies, cards or income per turn; click to jump) and Attitudes (only for
+logs with attitudes). The final position shows the result.
+
 ## Layout
 
 - `scripts/main.gd`: map picker, input, tooltip, screenshots.
 - `scripts/map_camera.gd` (`MapCamera`): pan, zoom, fit to the area the UI leaves free.
 - `scripts/replay.gd` (`scenes/replay.tscn`): the replay viewer. All state comes from
   `ReplayLog` (Rust): `state(pos)` per position, `texts()` for the log, `turn_starts()`.
-- `scripts/badge_layer.gd`: army count badges, unit bars, marshal markers (`_draw()`, constant
-  screen size).
+- `scripts/badge_layer.gd`: army count badges, unit bars, marshal markers and army pills
+  (`_draw()`, constant screen size).
+- `scripts/trail_layer.gd`, `scripts/ship_layer.gd`: the turn trail and ship pills (`_draw()`).
+- `scripts/chart_view.gd` (`ChartView`), `scripts/decision_panel.gd` (`DecisionPanel`): side tabs.
 - `scripts/recent_logs.gd` (`RecentLogs`): the recent-logs list in `user://`.
 - `scripts/map_view.gd` (`MapView`): builds the map nodes from `MapData`: a `Polygon2D` per
   filled piece (holes already cut by Rust), `Line2D` outlines, coasts and region borders, labels.
