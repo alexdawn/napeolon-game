@@ -237,7 +237,7 @@ fn naval_counts(lines: &[Value], seats: &[u64]) -> (std::collections::HashMap<St
 #[test]
 fn naval_one_human_vs_ais() {
     let (o, lines) =
-        run_game_on("maps/twin-seas-naval.json", "naval-solo", vec![human("Ann"), ai("greedy"), ai("random")], json!({"max_rounds": 30}), 4);
+        run_game_on("maps/twin-seas-naval.json", "naval-solo", vec![human("Ann"), ai("greedy"), ai("random")], json!({"max_rounds": 30}), 5);
     assert!(o.prompts > 50 && o.rejected > 0, "prompts {} rejected {}", o.prompts, o.rejected);
     assert_eq!(lines[0]["ruleset"], "naval");
     let (acts, evs) = naval_counts(&lines, &[0]);
