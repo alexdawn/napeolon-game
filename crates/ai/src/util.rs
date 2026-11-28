@@ -79,6 +79,7 @@ pub fn fmt_action(s: &GameState, a: &Action) -> String {
         Action::FortifyUnits { from, to, units } => format!("fortify {} {} -> {}", fmt_kinds(units), n(from), n(to)),
         Action::Reform => "reform".into(),
         Action::Appease { amount } => format!("appease {amount}"),
+        Action::Subsidy { to, amount } => format!("subsidy {amount} to seat {to}"),
     }
 }
 
@@ -136,7 +137,239 @@ pub fn reform_action(s: &GameState, legal: &[Action]) -> Option<Action> {
     let r = s.reform_open(s.current)?;
     let left = (s.rules.max_rounds + 1).saturating_sub(s.round).min(REFORM_HORIZON);
     let p = s.rules.scenario_rules.reform_success.clamp(0.0, 1.0);
-    ((r.penalty * left) as f64 * p > r.cost as f64).then_some(Action::Reform)
+    // A reform after defeat also raises militia at once.
+    (((r.penalty * left) as f64 + s.reform_militia(s.current) as f64) * p > r.cost as f64).then_some(Action::Reform)
+}
+
+/// The heuristic agents' scenario moves in the reinforce phase, in order: appease unrest,
+/// reform, pay a subsidy (`subsidy_action`), and garrison territories about to rise
+/// (`uprising_garrison_action`). `att`: the seat's public attitudes, if it plays by them.
+pub fn scenario_action(s: &GameState, legal: &[Action], att: Option<&crate::attitudes::AttitudeView>) -> Option<Action> {
+    appease_action(s, legal)
+        .or_else(|| reform_action(s, legal))
+        .or_else(|| subsidy_action(s, legal, att))
+        .or_else(|| uprising_garrison_action(s, legal))
+}
+
+/// The leading major power: the highest income, then the most armies (ties to the lower seat).
+pub fn leader(s: &GameState) -> Option<PlayerId> {
+    (0..s.num_players)
+        .filter(|&q| s.alive[q as usize] && !s.is_minor(q))
+        .max_by_key(|&q| (s.reinforcement(q), s.army_total(q), std::cmp::Reverse(q)))
+}
+
+/// How friendly `p` is toward `q`: its attitude β if it plays by attitudes, else the
+/// scenario's historical relation when `nations.relations` is historical, else 0.
+pub fn friendliness(s: &GameState, p: PlayerId, q: PlayerId, att: Option<&crate::attitudes::AttitudeView>) -> f64 {
+    if let Some(v) = att.filter(|v| v.active.get(p as usize).copied().unwrap_or(false)) {
+        return v.beta[p as usize * v.n + q as usize];
+    }
+    match s.politics() {
+        Some(pol) if s.rules.nations.relations == engine::politics::Relations::Historical => pol.relation(p, q),
+        _ => 0.0,
+    }
+}
+
+/// Land borders between `p` and `q` (territory pairs).
+pub fn border_pairs(s: &GameState, p: PlayerId, q: PlayerId) -> usize {
+    s.owned_by(p).map(|t| s.map.neighbours(t).iter().filter(|&&m| s.owner[m as usize] == q).count()).sum()
+}
+
+/// The heuristic agents' subsidy rule (`nations.subsidies`): a subsidiser that isn't the
+/// leader pays half its room (about a quarter of its income) to the friendliest major power
+/// (β ≥ 0) that borders the leader, preferring longer fronts, then the poorer power.
+pub fn subsidy_action(s: &GameState, legal: &[Action], att: Option<&crate::attitudes::AttitudeView>) -> Option<Action> {
+    let p = s.current;
+    let room = s.subsidy_room(p);
+    if room == 0 {
+        return None;
+    }
+    let l = leader(s)?;
+    if l == p {
+        return None;
+    }
+    let best = s
+        .subsidy_targets(p)
+        .into_iter()
+        .filter(|&q| q != l)
+        .map(|q| (q, friendliness(s, p, q, att), border_pairs(s, q, l)))
+        .filter(|&(_, f, b)| f >= 0.0 && b > 0)
+        .max_by(|a, b| {
+            a.1.partial_cmp(&b.1)
+                .unwrap()
+                .then(a.2.cmp(&b.2))
+                .then(s.reinforcement(b.0).cmp(&s.reinforcement(a.0)))
+                .then(b.0.cmp(&a.0))
+        })?;
+    let a = Action::Subsidy { to: best.0, amount: room.div_ceil(2) };
+    legal.contains(&a).then_some(a)
+}
+
+/// Garrisoning against uprisings (`nations.uprisings`): place one unit on the own territory
+/// most likely to rise and fall (its garrison no larger than the partisans), if its chance
+/// is at least 10%. One unit per call; the agent asks again with the rest of the pool.
+pub fn uprising_garrison_action(s: &GameState, legal: &[Action]) -> Option<Action> {
+    if !s.uprisings_on() || s.pool == 0 {
+        return None;
+    }
+    let pol = s.politics()?;
+    let p = s.current;
+    let t = s
+        .owned_by(p)
+        .filter_map(|t| {
+            let r = pol.resistance[t as usize].as_ref()?;
+            let c = s.uprising_chance(t);
+            (c >= 0.1 && s.armies[t as usize] <= r.armies).then_some((t, c))
+        })
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap().then(b.0.cmp(&a.0)))?
+        .0;
+    let a = Action::Place { territory: t, count: 1 };
+    legal.contains(&a).then_some(a)
+}
+
+/// Liberation (`nations.uprisings`): walking into rebels who side with the mover costs
+/// nothing and gains the territory and partisans, so take it first. Prefers a garrison
+/// attack (nothing moves), then a march, then a landing.
+pub fn liberate_action(s: &GameState, legal: &[Action]) -> Option<Action> {
+    if !s.uprisings_on() {
+        return None;
+    }
+    let rank = |a: &Action| match a {
+        Action::Blitz { .. } => 0,
+        Action::Attack { .. } => 1,
+        Action::MarchArmy { .. } => 2,
+        _ => 3,
+    };
+    legal.iter().filter(|a| s.liberation_target(a).is_some()).min_by_key(|a| rank(a)).copied()
+}
+
+#[cfg(test)]
+mod nations_tests {
+    //! The heuristic agents' rules for the phase 5b nation mechanics.
+    use super::*;
+    use engine::rules::RulesConfig;
+    use engine::{Map, Phase, RngDice};
+    use std::sync::Arc;
+
+    fn game(f: impl Fn(&mut RulesConfig)) -> GameState {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/europe-naval.json");
+        let map = Arc::new(Map::load(std::path::Path::new(path)).unwrap());
+        let n = map.scenario(None).unwrap().seats() as u8;
+        let mut r = RulesConfig::preset("napoleonic-europe").unwrap();
+        f(&mut r);
+        GameState::new(map, Arc::new(r), n, 1)
+    }
+
+    fn tid(s: &GameState, name: &str) -> TerritoryId {
+        s.map.territory_ids().find(|&t| s.map.territory_name(t) == name).unwrap()
+    }
+
+    fn seat(s: &GameState, name: &str) -> PlayerId {
+        s.scenario.as_ref().unwrap().def.nations.iter().position(|n| n.name == name).unwrap() as PlayerId
+    }
+
+    fn give(s: &mut GameState, name: &str, p: PlayerId, armies: u32) {
+        let t = tid(s, name);
+        let old = s.owner[t as usize];
+        s.territory_count[old as usize] -= 1;
+        s.territory_count[p as usize] += 1;
+        s.owner[t as usize] = p;
+        for m in s.marshals.iter_mut().filter(|m| m.territory == Some(t)) {
+            m.territory = None;
+            m.set_kinds(&[0; 3]);
+        }
+        s.armies[t as usize] = armies;
+        if !s.cavalry.is_empty() {
+            s.cavalry[t as usize] = 0;
+            s.artillery[t as usize] = 0;
+        }
+        s.alive[p as usize] = true;
+    }
+
+    /// Plays to `p`'s reinforce phase, ending every other turn at once.
+    fn to_turn_of(s: &mut GameState, p: PlayerId) {
+        let mut dice = RngDice::for_game(1);
+        while !(s.current == p && s.phase == Phase::Reinforce) {
+            let legal = s.legal_actions();
+            let a = legal
+                .iter()
+                .copied()
+                .find(|a| matches!(a, Action::Place { count, .. } if *count == s.pool))
+                .or_else(|| legal.iter().copied().find(|a| matches!(a, Action::EndAttack | Action::EndTurn)))
+                .unwrap_or(legal[0]);
+            s.apply(a, &mut dice, &mut ()).unwrap();
+        }
+    }
+
+    #[test]
+    fn liberation_comes_first_and_only_with_uprisings() {
+        for on in [false, true] {
+            let mut s = game(|r| r.nations.uprisings = on);
+            let (spain, guer) = (seat(&s, "Spain"), seat(&s, "Guerrillas"));
+            give(&mut s, "New Castile", guer, 3);
+            to_turn_of(&mut s, spain);
+            let pool = s.pool;
+            s.apply(Action::Place { territory: tid(&s, "Andalusia"), count: pool }, &mut RngDice::for_game(1), &mut ()).unwrap();
+            let legal = s.legal_actions();
+            let a = liberate_action(&s, &legal);
+            assert_eq!(a.is_some(), on);
+            if let Some(a) = a {
+                assert_eq!(s.liberation_target(&a), Some(tid(&s, "New Castile")));
+            }
+        }
+    }
+
+    #[test]
+    fn garrisons_go_where_an_uprising_would_take_the_territory() {
+        let mut s = game(|r| r.nations.uprisings = true);
+        let (britain, spain, france) = (seat(&s, "Britain"), seat(&s, "Spain"), seat(&s, "France"));
+        // France holds New Castile with 1 against 2 partisans, Spain next door: 0.3.
+        give(&mut s, "New Castile", france, 1);
+        let _ = (britain, spain);
+        s.pool = 4;
+        let legal = s.legal_actions();
+        assert_eq!(uprising_garrison_action(&s, &legal), Some(Action::Place { territory: tid(&s, "New Castile"), count: 1 }));
+        let nc = tid(&s, "New Castile");
+        s.armies[nc as usize] = 3;
+        let legal = s.legal_actions();
+        assert_eq!(uprising_garrison_action(&s, &legal), None, "garrison larger than the partisans");
+    }
+
+    #[test]
+    fn britain_subsidises_a_friendly_power_on_the_leaders_border() {
+        let mut s = game(|r| r.nations.subsidies = true);
+        let (britain, france) = (seat(&s, "Britain"), seat(&s, "France"));
+        to_turn_of(&mut s, britain);
+        assert_eq!(leader(&s), Some(france));
+        let legal = s.legal_actions();
+        let a = subsidy_action(&s, &legal, None).expect("a subsidy");
+        let Action::Subsidy { to, amount } = a else { unreachable!() };
+        assert!(border_pairs(&s, to, france) > 0 && to != britain && to != france);
+        assert_eq!(amount, s.subsidy_room(britain).div_ceil(2));
+        // Historical relations: Britain's friends (Austria, Russia) come first.
+        let mut h = game(|r| {
+            r.nations.subsidies = true;
+            r.nations.relations = engine::politics::Relations::Historical;
+        });
+        to_turn_of(&mut h, britain);
+        let legal = h.legal_actions();
+        let Some(Action::Subsidy { to, .. }) = subsidy_action(&h, &legal, None) else { panic!() };
+        assert!([seat(&h, "Austria"), seat(&h, "Russia")].contains(&to), "{to}");
+        // Off: nothing.
+        let mut o = game(|_| {});
+        to_turn_of(&mut o, britain);
+        assert_eq!(subsidy_action(&o, &o.legal_actions(), None), None);
+    }
+
+    #[test]
+    fn rebels_spare_their_sympathy_nation() {
+        let mut s = game(|r| r.nations.uprisings = true);
+        let (guer, france) = (seat(&s, "Guerrillas"), seat(&s, "France"));
+        give(&mut s, "New Castile", guer, 3);
+        give(&mut s, "Aragon and Catalonia", france, 1);
+        assert!(s.rebels_spare(guer, tid(&s, "Andalusia")));
+        assert!(!s.rebels_spare(guer, tid(&s, "Aragon and Catalonia")));
+    }
 }
 
 /// City-only recruiting (`scenario_rules.city_recruiting`): an agent's placement aimed at a

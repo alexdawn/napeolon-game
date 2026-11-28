@@ -1882,8 +1882,165 @@
      "colour": "#a08a8f",
      "minor": true,
      "territories": {}
+    },
+    {
+     "name": "Guerrillas",
+     "colour": "#9c6b3c",
+     "minor": true,
+     "territories": {}
+    },
+    {
+     "name": "United Irishmen",
+     "colour": "#4c9a63",
+     "minor": true,
+     "territories": {}
+    },
+    {
+     "name": "Tyroleans",
+     "colour": "#7a6d58",
+     "minor": true,
+     "territories": {}
+    },
+    {
+     "name": "Serbs",
+     "colour": "#8f4a55",
+     "minor": true,
+     "territories": {}
     }
-   ]
+   ],
+   "politics": {
+    "rebels": {
+     "Radicals": {
+      "sympathy": "France"
+     },
+     "Guerrillas": {
+      "sympathy": "Spain"
+     },
+     "United Irishmen": {
+      "sympathy": "France"
+     },
+     "Tyroleans": {
+      "sympathy": "Austria"
+     },
+     "Serbs": {
+      "sympathy": "Russia"
+     }
+    },
+    "resistance": {
+     "Andalusia": {
+      "score": 0.15,
+      "sympathy": "Spain",
+      "rebels": "Guerrillas",
+      "armies": 2
+     },
+     "León and Galicia": {
+      "score": 0.15,
+      "sympathy": "Spain",
+      "rebels": "Guerrillas",
+      "armies": 2
+     },
+     "Aragon and Catalonia": {
+      "score": 0.15,
+      "sympathy": "Spain",
+      "rebels": "Guerrillas",
+      "armies": 2
+     },
+     "New Castile": {
+      "score": 0.15,
+      "sympathy": "Spain",
+      "rebels": "Guerrillas",
+      "armies": 2
+     },
+     "Portugal": {
+      "score": 0.1,
+      "sympathy": "Spain",
+      "rebels": "Guerrillas",
+      "armies": 2
+     },
+     "Ireland": {
+      "score": 0.05,
+      "sympathy": "France",
+      "rebels": "United Irishmen",
+      "armies": 2
+     },
+     "Bavaria": {
+      "score": 0.05,
+      "sympathy": "Austria",
+      "rebels": "Tyroleans",
+      "armies": 2
+     },
+     "Serbia": {
+      "score": 0.05,
+      "sympathy": "Russia",
+      "rebels": "Serbs",
+      "armies": 2
+     }
+    },
+    "unrest": {
+     "Britain": {
+      "rebels": "Radicals",
+      "rise": 1,
+      "leader_rise": 1,
+      "home_rise": 1,
+      "invader_rise": 1,
+      "threshold": 6,
+      "armies": 3
+     }
+    },
+    "relations": {
+     "Austria": {
+      "Prussia": 0.1,
+      "Britain": 0.2,
+      "Russia": 0.2,
+      "France": -0.1
+     },
+     "Prussia": {
+      "Austria": 0.1
+     },
+     "Britain": {
+      "Austria": 0.2,
+      "Russia": 0.2,
+      "France": -0.3
+     },
+     "Russia": {
+      "Britain": 0.2,
+      "Austria": 0.2,
+      "France": -0.1
+     },
+     "France": {
+      "Britain": -0.3,
+      "Spain": 0.1
+     },
+     "Spain": {
+      "France": 0.2
+     }
+    },
+    "subsidisers": [
+     "Britain"
+    ],
+    "decay": {
+     "Spain": {
+      "penalty": 1,
+      "cost": 4
+     }
+    },
+    "defeat_reform": {
+     "Austria": {
+      "capital": "Austria",
+      "army_drop": 0.5,
+      "income": 1,
+      "militia": 4,
+      "cost": 3
+     },
+     "Prussia": {
+      "capital": "Brandenburg",
+      "army_drop": 0.5,
+      "income": 1,
+      "militia": 4,
+      "cost": 3
+     }
+    }
+   }
   }
  }
 }

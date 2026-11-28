@@ -776,9 +776,13 @@ impl GreedyAgent {
         }
         // Scenario reforms: before an invasion plan spends the pool (after any trade).
         if matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) && best_trade(s, legal).is_none() {
-            if let Some(r) = crate::util::appease_action(s, legal).or_else(|| crate::util::reform_action(s, legal)) {
+            if let Some(r) = crate::util::scenario_action(s, legal, self.att.as_deref()) {
                 return Choice::Fixed(r);
             }
+        }
+        // Uprisings: liberating rebels who side with us is free.
+        if let Some(a) = crate::util::liberate_action(s, legal) {
+            return Choice::Fixed(a);
         }
         // Invasion plan: its action first; otherwise normal play doesn't load or build
         // transports, and leaves the plan's ships alone.
@@ -803,7 +807,7 @@ impl GreedyAgent {
                 if let Some(t) = best_trade(s, legal) {
                     return Choice::Fixed(t);
                 }
-                if let Some(r) = crate::util::appease_action(s, legal).or_else(|| crate::util::reform_action(s, legal)) {
+                if let Some(r) = crate::util::scenario_action(s, legal, self.att.as_deref()) {
                     return Choice::Fixed(r);
                 }
                 if let Some(r) = self.raise_action(s, legal) {
@@ -812,7 +816,7 @@ impl GreedyAgent {
                 Choice::Scored(self.placement_candidates(s, legal, s.pool, explain))
             }
             Phase::PlaceAfterTrade => {
-                if let Some(r) = crate::util::appease_action(s, legal).or_else(|| crate::util::reform_action(s, legal)) {
+                if let Some(r) = crate::util::scenario_action(s, legal, self.att.as_deref()) {
                     return Choice::Fixed(r);
                 }
                 if let Some(r) = self.raise_action(s, legal) {
@@ -873,10 +877,18 @@ impl GreedyAgent {
         };
         let reform = if trade.is_none() { crate::util::reform_action(s, legal) } else { None };
         let appease = if trade.is_none() { crate::util::appease_action(s, legal) } else { None };
+        let subsidy = if trade.is_none() { crate::util::subsidy_action(s, legal, self.att.as_deref()) } else { None };
         for &a in legal {
             let score = match a {
                 Action::Appease { .. } => {
                     if Some(a) == appease {
+                        TRADE_SCORE
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
+                Action::Subsidy { .. } => {
+                    if Some(a) == subsidy {
                         TRADE_SCORE
                     } else {
                         IGNORED_SCORE

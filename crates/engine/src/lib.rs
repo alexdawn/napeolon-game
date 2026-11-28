@@ -12,6 +12,7 @@ pub mod map;
 pub mod marshal;
 pub mod mapgen;
 pub mod naval;
+pub mod politics;
 pub mod rng;
 pub mod rules;
 pub mod scenario;

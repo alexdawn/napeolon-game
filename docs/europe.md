@@ -268,6 +268,20 @@ The user's "Economy and recruitment", "Home-province income", "Minor powers need
 
 **Replay events** (Godot M2 follow-ups): `loaded` carries `units` (the types that boarded), and `army_size` reports an army's new size after musters, losses, attrition or boarding (`docs/log-format.md`); the viewer and the Godot replay read both.
 
+## Nations (phase 5b, 2026-11-28): options built for the middle powers and the edge nations
+
+`plan.md`, "Phase 5", items 1–7. Every item is a `nations.*` rule option, off by default and off in the preset (it stays at the round 5a economy). Scenario data lives in the 1805 scenario's `politics` block, which adds five rebel seats (Radicals, Guerrillas, United Irishmen, Tyroleans, Serbs: minor seats with no territories, asleep until a rising; 20 seats in all). Measurements are in `docs/notes.md`, "Nations (phase 5b)".
+
+| option | rule |
+|---|---|
+| `uprisings` | Territories with a resistance score (Spain's five provinces 0.10–0.15, Ireland, Bavaria (Tyrol), Serbia 0.05) may rise at the end of a turn of any holder other than their sympathy nation; the chance is multiplied by `near_factor` (2) when the sympathy nation holds a neighbour or has a ship on the coast, and is 0 where the holder has a marshal. The partisans (2) wear the garrison down by their number, or take the territory if the garrison is no larger. When the sympathy nation walks in (attack, blitz, march or landing), there is no battle: it takes the territory and `join_fraction` (1/2) of the partisans join it. Domestic unrest becomes the politics block's generic track (Britain: +1 a turn, +1 as income leader, +1 without all home territories, the larger of these two unless `unrest_add`, +1 with French troops on home soil; revolts pick a territory weighted by resistance, Ireland going to the United Irishmen). |
+| `decay` | Spain's Bourbon decay: −1 income until a reform (cost 4), like Russia's and the Ottomans'. |
+| `defeat_reform` | Austria and Prussia: losing the capital (Vienna, Berlin), or the army falling to half its start, unlocks a reform (cost 3) for +1 income a turn and 4 militia at once. |
+| `relations: historical` | Starting β of AIs that play by attitudes seeded from the matrix (Britain −0.3 to France, +0.2 to Austria and Russia; Spain +0.2 to France; Austria and Prussia +0.1; ...), clamped to the human difficulty range where it applies. |
+| `subsidies` | Britain may pay up to `subsidy_share` (1/2) of its turn's income to other major powers (`subsidy` action); the recipient gets it at its next turn. |
+
+The 5b income terms sit on top of whichever income model is in play (province income or the classic one). Agents: greedy, wolf, hahn and MCTS appease, reform (counting militia), garrison likely risings, liberate sympathetic rebels first, and subsidise the friendliest major on the leader's border; rebels use the `minor` agent and spare their sympathy nation.
+
 ## Round 4 decisions (user, 2026-11-28: answers to the phase 3 measurements)
 
 1. **The Americas: reverted for now.** The West Indies sea, the `colonies` scenario field, `ShipStart.colonial_sea`, `scenario_rules.colonies` and their tests and viewer bits are removed (the map is back to 13 seas; other sea ids never changed). *Why:* as built it was a gift to Britain, not a distraction: Britain held the box 23 turns a game and grew stronger (.819 → .855 with 7 greedy), because France and Spain have no fleets to raid with and greedy won't build them (a raid-building variant and a French squadron in the box were tried too). *For a later revisit* (the user's idea: France should be able to distract Britain): a privateering rule (an enemy fleet in the box stops colonial income without winning a battle), colonial squadrons for France and Spain, or ship groups from phase 4 first.

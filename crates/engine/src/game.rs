@@ -18,6 +18,12 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
 
+mod nations;
+pub use nations::NationState;
+
+/// The most seats a game can have (scenarios with rebel seats need more than 16).
+pub const MAX_PLAYERS: usize = 24;
+
 /// Battle odds used by the engine's own policies (defender retreats).
 fn battle_odds() -> &'static BattleOdds {
     static O: std::sync::OnceLock<BattleOdds> = std::sync::OnceLock::new();
@@ -141,6 +147,9 @@ pub struct GameState {
     pub reformed: Vec<bool>,
     /// Domestic unrest level per seat (`scenario_rules.unrest`). Empty without a scenario.
     pub unrest: Vec<u32>,
+    /// Nation mechanics of phase 5b (`crate::politics`): reforms, subsidies. Empty without a
+    /// scenario.
+    pub nations: NationState,
 }
 
 /// Read-only view given to agents. For now it shows the whole state; it exists so hidden
@@ -165,7 +174,7 @@ impl GameState {
     /// Deal a new game. `seed` drives only the setup (the deal, and random placement if that
     /// rule is on). Dice during play come from the `Dice` passed to `apply`.
     pub fn new(map: Arc<Map>, rules: Arc<RulesConfig>, num_players: u8, seed: u64) -> GameState {
-        assert!((2..=16).contains(&num_players), "2..=16 players supported");
+        assert!((2..=MAX_PLAYERS).contains(&(num_players as usize)), "2..={MAX_PLAYERS} players supported");
         let n = map.num_territories();
         assert!(n >= num_players as usize, "map has fewer territories than players");
         let mut rng = Rng::stream(seed, streams::SETUP);
@@ -212,6 +221,7 @@ impl GameState {
             Some(sc) => sc.armies.clone(),
             None => vec![1; n],
         };
+        let scenario_on = scenario.is_some();
         let reformed = if scenario.is_some() { vec![false; np] } else { Vec::new() };
         let unrest = if scenario.is_some() { vec![0; np] } else { Vec::new() };
         // Rebel seats sleep (not alive) until a revolt gives them a territory.
@@ -249,6 +259,7 @@ impl GameState {
             scenario,
             reformed,
             unrest,
+            nations: NationState::new(np, scenario_on),
         };
         if s.rules.units.enabled {
             s.cavalry = vec![0; n];
@@ -334,6 +345,9 @@ impl GameState {
                             income = income.saturating_sub(r.penalty).max(1);
                         }
                     }
+                    // Nation mechanics (phase 5b), on top of province income: decay penalty,
+                    // reform after defeat.
+                    income = self.nation_income(p, income);
                 }
             } else if sc.minor[p as usize] {
                 // A minor power: its home territories still held, per `minor_income_per`.
@@ -346,6 +360,8 @@ impl GameState {
                         income = income.saturating_sub(r.penalty).max(1);
                     }
                 }
+                // Nation mechanics (phase 5b): decay penalty, reform after defeat.
+                income = self.nation_income(p, income);
             }
         }
         match self.rules.upkeep {
@@ -595,12 +611,10 @@ impl GameState {
 
     /// The reform `p` can still make (penalty, cost), if any.
     /// The cost is scaled by `scenario_rules.reform_cost_factor`.
+    /// Also the nation mechanics' reforms (`reform_kind_open`: decay, reform after defeat).
     pub fn reform_open(&self, p: PlayerId) -> Option<crate::scenario::ReformDef> {
-        let sc = self.scenario.as_ref()?;
         let f = self.rules.scenario_rules.reform_cost_factor;
-        sc.reform[p as usize]
-            .filter(|_| !self.reformed[p as usize])
-            .map(|r| crate::scenario::ReformDef { cost: ((r.cost as f64 * f).round() as u32).max(1), ..r })
+        self.reform_kind_open(p).map(|(_, r)| crate::scenario::ReformDef { cost: ((r.cost as f64 * f).round() as u32).max(1), ..r })
     }
 
     /// Scenario setup: marshals (marshal ruleset) and ships (maps with seas) from the scenario.
@@ -737,6 +751,7 @@ impl GameState {
                     if self.reform_open(p).is_some_and(|r| self.pool >= r.cost) {
                         out.push(Action::Reform);
                     }
+                    self.push_subsidies(out);
                     let most = self.appease_max(p);
                     if most > 0 {
                         // 1, enough to be safe this turn, and all that can be paid.
@@ -1123,6 +1138,13 @@ impl GameState {
                     Ok(())
                 }
             }
+            (Phase::Reinforce | Phase::PlaceAfterTrade, Action::Subsidy { to, amount }) => {
+                if self.phase == Phase::Reinforce && self.hands[p as usize].len() >= self.rules.forced_trade_hand {
+                    err("must trade cards first")
+                } else {
+                    self.check_subsidy(to, amount).or_else(|m| err(m))
+                }
+            }
             (Phase::Reinforce | Phase::PlaceAfterTrade, Action::Reform) => {
                 if self.phase == Phase::Reinforce && self.hands[p as usize].len() >= self.rules.forced_trade_hand {
                     err("must trade cards first")
@@ -1310,6 +1332,16 @@ impl GameState {
 
     fn apply_checked<D: Dice + ?Sized, S: EventSink>(&mut self, action: Action, dice: &mut D, sink: &mut S) {
         let p = self.current;
+        // Uprisings (phase 5b): walking into rebels who side with you is no fight.
+        if let Some(t) = self.liberation_target(&action) {
+            if self.liberate(t, sink) {
+                self.finish(EndReason::Conquest, sink);
+                return;
+            }
+            if matches!(action, Action::Attack { .. } | Action::Blitz { .. }) {
+                return;
+            }
+        }
         match (self.phase, action) {
             (Phase::SetupPlace, Action::Place { territory, count }) => {
                 self.armies[territory as usize] += count;
@@ -1421,13 +1453,22 @@ impl GameState {
             (_, Action::EndTurn) => self.end_turn(dice, sink),
             (_, Action::Reform) => {
                 let cost = self.reform_open(p).expect("checked").cost;
+                let (kind, _) = self.reform_kind_open(p).expect("checked");
                 self.pool -= cost;
                 let chance = self.rules.scenario_rules.reform_success;
                 // Risky reform: a roll on the dice (no roll at all when certain, so default
                 // games draw the same dice as before).
                 let failed = chance < 1.0 && (dice.below(1_000_000) as f64) >= chance * 1_000_000.0;
-                self.reformed[p as usize] = !failed;
-                sink.emit(|| Event::Reformed { player: p, cost, failed });
+                let militia = if failed { 0 } else { self.reform_done(p, kind) };
+                self.pool += militia;
+                let kind = (kind != crate::politics::ReformKind::Standard).then_some(kind);
+                sink.emit(|| Event::Reformed { player: p, cost, failed, reform: kind, militia });
+                if self.pool == 0 {
+                    self.phase = Phase::Attack;
+                }
+            }
+            (_, Action::Subsidy { to, amount }) => {
+                self.pay_subsidy(to, amount, sink);
                 if self.pool == 0 {
                     self.phase = Phase::Attack;
                 }
@@ -1739,11 +1780,33 @@ impl GameState {
     // ------------------------------------------------------------------ domestic unrest
 
     /// `p`'s unrest rule and rebel seat, when `scenario_rules.unrest` is on and `p` has one.
+    /// With generic uprisings (`nations.uprisings`) the track comes from the politics block
+    /// instead (and `scenario_rules.unrest` is ignored).
     pub fn unrest_rule(&self, p: PlayerId) -> Option<&(crate::scenario::UnrestDef, PlayerId)> {
+        let sc = self.scenario.as_ref()?;
+        if self.rules.nations.uprisings {
+            return sc.politics.unrest[p as usize].as_ref();
+        }
         if !self.rules.scenario_rules.unrest {
             return None;
         }
-        self.scenario.as_ref()?.unrest[p as usize].as_ref()
+        sc.unrest[p as usize].as_ref()
+    }
+
+    /// The parts of `p`'s unrest rise now: (total, income leader, not all home held, the
+    /// rebels' sympathy nation holding home). The leader and home rises count the larger one,
+    /// or both with `nations.unrest_add`.
+    pub fn unrest_parts(&self, p: PlayerId) -> (u32, bool, bool, bool) {
+        let Some((u, rebels)) = self.unrest_rule(p) else { return (0, false, false, false) };
+        let leader = self.income_leader(p);
+        let sc = self.scenario.as_ref().unwrap();
+        let home = &sc.home[p as usize];
+        let missing = u.home_rise > 0 && home.iter().any(|&t| self.owner[t as usize] != p);
+        let sym = sc.politics.rebel_sympathy.get(*rebels as usize).copied().flatten();
+        let invaded = u.invader_rise > 0 && sym.is_some_and(|s| home.iter().any(|&t| self.owner[t as usize] == s));
+        let (l, h) = (if leader { u.leader_rise } else { 0 }, if missing { u.home_rise } else { 0 });
+        let both = if self.rules.nations.unrest_add { l + h } else { l.max(h) };
+        (u.rise + both + if invaded { u.invader_rise } else { 0 }, leader, missing, invaded)
     }
 
     /// Does `p` have the highest income of the living major powers (ties count)?
@@ -1756,10 +1819,7 @@ impl GameState {
 
     /// How much `p`'s unrest would rise at the start of a turn now (0 without the rule).
     pub fn unrest_rise(&self, p: PlayerId) -> u32 {
-        match self.unrest_rule(p) {
-            Some((u, _)) => u.rise + if self.income_leader(p) { u.leader_rise } else { 0 },
-            None => 0,
-        }
+        self.unrest_parts(p).0
     }
 
     /// Points `p` must pay this turn so its unrest is below the threshold at the end of it.
@@ -1791,12 +1851,13 @@ impl GameState {
     /// Start of `p`'s turn: unrest rises (by more for the income leader), so the turn knows
     /// exactly what it must pay before the end-of-turn check.
     fn unrest_rise_now<S: EventSink>(&mut self, p: PlayerId, sink: &mut S) {
-        let Some((u, _)) = self.unrest_rule(p) else { return };
-        let leader = self.income_leader(p);
-        let rise = u.rise + if leader { u.leader_rise } else { 0 };
+        if self.unrest_rule(p).is_none() {
+            return;
+        }
+        let (rise, leader, home, invaded) = self.unrest_parts(p);
         self.unrest[p as usize] += rise;
         let level = self.unrest[p as usize];
-        sink.emit(|| Event::Unrest { player: p, rise, level, leader });
+        sink.emit(|| Event::Unrest { player: p, rise, level, leader, home, invaded });
     }
 
     /// End of `p`'s turn: at the threshold a home territory without a marshal of `p` revolts
@@ -1812,7 +1873,7 @@ impl GameState {
             // Every home territory still held has a marshal keeping order: no revolt yet.
             return false;
         }
-        let t = cands[dice.below(cands.len() as u32) as usize];
+        let (t, rebels) = self.pick_revolt(p, &cands, rebels, dice);
         let lost = self.armies[t as usize];
         self.owner[t as usize] = rebels;
         self.territory_count[p as usize] -= 1;
@@ -1902,6 +1963,7 @@ impl GameState {
         let (turn, round, pool) = (self.turn, self.round, self.pool);
         sink.emit(|| Event::TurnStarted { player: p, turn, round, reinforcements: pool });
         self.unrest_rise_now(p, sink);
+        self.nations_turn_start(p, sink);
         if self.scenario.is_some() {
             for (zone, amount) in self.trade_zones_of(p) {
                 sink.emit(|| Event::TradeIncome { player: p, zone, amount });
@@ -1982,6 +2044,11 @@ impl GameState {
         }
         // Domestic unrest: after the card, so an eliminated player's hand includes it.
         if self.unrest_step(p, dice, sink) {
+            self.finish(EndReason::Conquest, sink);
+            return;
+        }
+        // Uprisings against occupiers (phase 5b).
+        if self.uprising_step(p, dice, sink) {
             self.finish(EndReason::Conquest, sink);
             return;
         }

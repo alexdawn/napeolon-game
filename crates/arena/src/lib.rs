@@ -191,6 +191,51 @@ pub fn play_match(
     Ok(MatchOutcome { result, decisions, agent_time_us, final_territories: st.territories, final_armies: st.armies })
 }
 
+/// The nation mechanics in play (phase 5b, `setup.politics`; docs/log-format.md): only the
+/// parts whose rule is on.
+fn politics_setup(state: &GameState, sc: &engine::scenario::Scenario) -> Value {
+    let rn = &state.rules.nations;
+    let pol = &sc.politics;
+    let seats = sc.seats();
+    let mut v = json!({});
+    if rn.uprisings {
+        v["resistance"] = json!(pol
+            .resistance
+            .iter()
+            .enumerate()
+            .filter_map(|(t, r)| r.as_ref().map(|r| json!({"territory": t, "score": r.score, "sympathy": r.sympathy, "rebels": r.rebels, "armies": r.armies})))
+            .collect::<Vec<_>>());
+        v["rebel_sympathy"] = json!(pol.rebel_sympathy);
+        v["near_factor"] = json!(rn.near_factor);
+        v["join_fraction"] = json!(rn.join_fraction);
+    }
+    if rn.relations == engine::politics::Relations::Historical {
+        let mut rel = Vec::new();
+        for i in 0..seats {
+            for j in 0..seats {
+                let b = pol.relation(i as PlayerId, j as PlayerId);
+                if b != 0.0 {
+                    rel.push(json!({"from": i, "to": j, "beta": b}));
+                }
+            }
+        }
+        v["relations"] = json!(rel);
+    }
+    if rn.subsidies {
+        v["subsidisers"] = json!((0..seats).filter(|&p| pol.subsidiser[p]).collect::<Vec<_>>());
+        v["subsidy_share"] = json!(rn.subsidy_share);
+    }
+    if rn.decay {
+        v["decay"] = json!((0..seats).filter_map(|p| pol.decay[p].map(|d| json!({"player": p, "penalty": d.penalty, "cost": d.cost}))).collect::<Vec<_>>());
+    }
+    if rn.defeat_reform {
+        v["defeat_reform"] = json!((0..seats)
+            .filter_map(|p| pol.defeat[p].as_ref().map(|d| json!({"player": p, "capital": d.capital, "army_drop": d.army_drop, "income": d.income, "militia": d.militia, "cost": d.cost})))
+            .collect::<Vec<_>>());
+    }
+    v
+}
+
 /// Scenario fields of the log's `setup` line (docs/log-format.md): the scenario, nation names
 /// and colours per seat (with `minor` marked), marshal names by id, and the starting ships.
 pub fn scenario_setup(setup: &mut Value, state: &GameState, sc: &engine::scenario::Scenario) {
@@ -213,10 +258,22 @@ pub fn scenario_setup(setup: &mut Value, state: &GameState, sc: &engine::scenari
         .collect::<Vec<_>>());
     // Domestic unrest (rule on): who has it, its rebel seat and numbers.
     let unrest: Vec<Value> = (0..sc.seats())
-        .filter_map(|p| state.unrest_rule(p as PlayerId).map(|(u, r)| json!({"player": p, "rebels": r, "rise": u.rise, "leader_rise": u.leader_rise, "threshold": u.threshold, "armies": u.armies})))
+        .filter_map(|p| {
+            state.unrest_rule(p as PlayerId).map(|(u, r)| {
+                let mut v = json!({"player": p, "rebels": r, "rise": u.rise, "leader_rise": u.leader_rise, "threshold": u.threshold, "armies": u.armies});
+                if u.home_rise > 0 || u.invader_rise > 0 {
+                    v["home_rise"] = json!(u.home_rise);
+                    v["invader_rise"] = json!(u.invader_rise);
+                }
+                v
+            })
+        })
         .collect();
     if !unrest.is_empty() {
         setup["unrest"] = json!(unrest);
+    }
+    if !state.rules.nations.is_default() {
+        setup["politics"] = politics_setup(state, sc);
     }
     if !state.marshals.is_empty() {
         setup["marshal_names"] = json!(sc.marshal_names);

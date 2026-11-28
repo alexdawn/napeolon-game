@@ -435,6 +435,7 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
    - First cases: Spain (guerrillas), Ireland (France), the Tyrol (Austria, against Bavaria and France; this helps the middle), Serbia (Russia, against the Ottomans).
    - Poland (sympathy for France, against Prussia) is historical (1806) but hurts the middle. Leave it for later, or tie it to a Duchy of Warsaw minor that France can create.
    - Other precedents: the Batavian (1795) and Parthenopean (1799) uprisings that welcomed the French, and the Orlov revolt (1770).
+- **Status (2026-11-28, branch `nations`):** items 1–3, 5 and 7 are built as `nations.*` options (off in the preset) on top of the round 5a economy, with agent support, logs, viewer and tests (`docs/europe.md`, "Nations (phase 5b)"). Sanity runs with 7 × greedy: reform after defeat and historical relations help Austria and Prussia; subsidies mostly help Russia (the "leader" is the income leader, usually an edge power). Next: balance pairs (`docs/notes.md`, "Nations (phase 5b)").
 - If the middle still collapses: fortress cities and mountain borders as defence bonuses (Magdeburg, Olmütz, Mainz, the Quadrilateral, Bohemia, the Alps), then interior lines (longer moves inside home territory).
 - Not adopted: better troop quality (unhistorical: Prussia's army in 1806 was outdated) and levée en masse (too static).
 

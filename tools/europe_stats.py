@@ -77,7 +77,9 @@ def game(path):
          "trade": Counter(), "reforms": [], "reform_fails": [], "britain_invaded": 0, "minor_lost_by": Counter(),
          "killed": 0, "captured": 0, "army_battles": 0, "britain_invasions": 0, "appeased": Counter(),
          "revolts": [], "rebels_spread": 0, "rebels_retaken": 0, "rebels_elim_britain": 0, "rebels_lost_to_majors": 0,
-         "income": defaultdict(list), "income1": {}, "shape": defaultdict(list), "lost_pool": Counter()}
+         "income": defaultdict(list), "income1": {}, "shape": defaultdict(list), "lost_pool": Counter(),
+         "uprising_taken": Counter(), "uprising_worn": Counter(), "uprising_losses": 0, "liberated": Counter(),
+         "joined": 0, "subsidy": Counter(), "unlocked": Counter(), "reform_kind": Counter()}
     with open_log(path) as f:
         for line in f:
             v = json.loads(line)
@@ -152,10 +154,29 @@ def game(path):
                     elif k == "revolt":
                         g["revolts"].append((e["player"], v["round"]))
                         owner[e["territory"]] = e["rebels"]
+                    elif k == "uprising":
+                        # Phase 5b: keyed by (holder, rebels).
+                        key = (e["player"], e["rebels"])
+                        if e["taken"]:
+                            g["uprising_taken"][key] += 1
+                            owner[e["territory"]] = e["rebels"]
+                        else:
+                            g["uprising_worn"][key] += 1
+                        g["uprising_losses"] += e["losses"]
+                    elif k == "liberated":
+                        g["liberated"][e["player"]] += 1
+                        g["joined"] += e["joined"]
+                        owner[e["territory"]] = e["player"]
+                    elif k == "subsidy":
+                        g["subsidy"][(e["player"], e["to"])] += e["amount"]
+                    elif k == "reform_unlocked":
+                        g["unlocked"][(e["player"], e["reason"])] += 1
                     elif k == "trade_income":
                         g["trade"][(e["zone"], nations[e["player"]]["name"])] += 1
                     elif k == "reformed":
                         (g["reform_fails"] if e.get("failed") else g["reforms"]).append((e["player"], v["round"]))
+                        if not e.get("failed"):
+                            g["reform_kind"][(e["player"], e.get("reform", "standard"))] += 1
                     elif k == "marshal_lost" and e.get("fate") in ("killed", "captured"):
                         g[e["fate"]] += 1
                     elif k == "army_battle":
@@ -175,6 +196,7 @@ def game(path):
     g["vp"] = Counter(owner[c] for c in cities)
     g["has_vp"] = bool(cities)
     g["unrest_on"] = bool(setup.get("unrest"))
+    g["politics_on"] = bool(setup.get("politics"))
     g["rebels_held"] = sum(1 for o in owner if rebels[o])
     g["final_owner"] = list(owner)
     return g
@@ -299,6 +321,29 @@ def main():
           + f"; rebels spread {tot('rebels_spread') / G:.2f}/game, Britain retakes {tot('rebels_retaken') / G:.2f}/game, "
           f"majors take from rebels {tot('rebels_lost_to_majors') / G:.2f}/game, rebel territories at the end "
           f"{tot('rebels_held') / G:.2f}/game, Britain eliminated by rebels {tot('rebels_elim_britain')}")
+    if any(g["politics_on"] for g in games):
+        # Nation mechanics (phase 5b).
+        def sumc(k):
+            c = Counter()
+            for g in games:
+                c.update(g[k])
+            return c
+        nm = lambda q: nations[q] if q < len(nations) else str(q)
+        ut, uw = sumc("uprising_taken"), sumc("uprising_worn")
+        keys = sorted(set(ut) | set(uw), key=lambda k: -(ut[k] + uw[k]))
+        w("uprisings per game (holder vs rebels: taken / worn down): " + (", ".join(
+            f"{nm(h)} vs {nm(r)} {ut[(h, r)] / G:.2f}/{uw[(h, r)] / G:.2f}" for h, r in keys) or "none")
+          + f"; garrison units lost {tot('uprising_losses') / G:.2f}/game")
+        lib = sumc("liberated")
+        w("liberations per game: " + (", ".join(f"{nm(q)} {c / G:.2f}" for q, c in lib.most_common()) or "none")
+          + f"; partisans joining {tot('joined') / G:.2f}/game")
+        sub = sumc("subsidy")
+        w("subsidies paid per game (payer -> recipient: points): " + (", ".join(
+            f"{nm(a)}->{nm(b)} {c / G:.1f}" for (a, b), c in sub.most_common()) or "none"))
+        un = sumc("unlocked")
+        w("reform after defeat unlocked (games): " + (", ".join(f"{nm(q)} ({r}) {c}" for (q, r), c in sorted(un.items())) or "none"))
+        rk = sumc("reform_kind")
+        w("reforms made by kind (games): " + (", ".join(f"{nm(q)} {kd} {c}" for (q, kd), c in sorted(rk.items())) or "none"))
     # Minor survival (rebels excluded).
     real_minors = [i for i, m in enumerate(games[0]["minor"]) if m and not games[0]["rebels"][i]]
     alive = Counter()

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
-import { parseLog, Replay, initialState, makeNamer, nationsOf, indexMap, describeAction, seatCount, victoryCities, vpCounts, unrestThresholds, applyEvent, cloneState } from '../js/log.js';
+import { parseLog, Replay, initialState, makeNamer, nationsOf, indexMap, describeAction, seatCount, victoryCities, vpCounts, unrestThresholds, applyEvent, cloneState, politicsText, involvedTerritories } from '../js/log.js';
 import { resultText, eventText } from '../js/panels.js';
 import { seatColor, setSeatColours } from '../js/colors.js';
 
@@ -98,4 +98,60 @@ test('domestic unrest: thresholds, levels, a revolt to the rebel seat, text', ()
   assert.match(eventText(rv, namer), /Revolt in Ireland: Radicals take it from Britain with 3 armies/);
   const pay = { turn: 9, player: britain, action: { kind: 'appease', amount: 2 }, events: [{ kind: 'appeased', player: britain, amount: 2, level: 3 }] };
   assert.equal(describeAction(pay, namer), 'Turn 9 · Britain pays 2 to calm domestic unrest (now 3)');
+});
+
+test('nation mechanics (phase 5b): uprisings, liberation, subsidies, reforms after defeat', () => {
+  const log = parseLog(text, { onWarn: () => {} });
+  const nations = nationsOf(log);
+  const seat = (name) => nations.findIndex((n) => n.name === name);
+  const [france, britain, austria, spain] = ['France', 'Britain', 'Austria', 'Spain'].map(seat);
+  const rebels = nations.findIndex((n) => n.rebels);
+  const tid = (name) => [...map.territories].find((t) => t.name === name).id;
+  const castile = tid('New Castile');
+  const namer = makeNamer(map, log.header, log.setup);
+  const warnings = [];
+  const warn = (k, m) => warnings.push(m);
+  const s = cloneState(initialState(log));
+  // France holds New Castile with 4; an uprising wears 2 down, a second one takes it.
+  s.owner[castile] = france; s.armies[castile] = 4;
+  const worn = { kind: 'uprising', player: france, rebels, territory: castile, armies: 2, losses: 2, taken: false };
+  applyEvent(s, worn, warn);
+  assert.equal(s.armies[castile], 2);
+  assert.equal(s.owner[castile], france);
+  const rose = { kind: 'uprising', player: france, rebels, territory: castile, armies: 2, losses: 2, taken: true };
+  applyEvent(s, rose, warn);
+  assert.equal(s.owner[castile], rebels);
+  assert.equal(s.armies[castile], 2);
+  assert.equal(s.alive[rebels], true);
+  assert.match(eventText(worn, namer), /Uprising in New Castile: 2 Radicals partisans kill 2 of France's garrison/);
+  assert.match(eventText(rose, namer), /Uprising in New Castile: Radicals take it from France with 2 partisans/);
+  // Spain walks in: no battle, one partisan joins.
+  const lib = { kind: 'liberated', player: spain, territory: castile, rebels, joined: 1, disbanded: 1 };
+  applyEvent(s, lib, warn);
+  assert.equal(s.owner[castile], spain);
+  assert.equal(s.armies[castile], 1);
+  const line = { turn: 12, player: spain, action: { kind: 'attack', from: tid('Andalusia'), to: castile, dice: 3 }, events: [lib] };
+  assert.match(describeAction(line, namer), /Radicals in New Castile welcome Spain: 1 join, 1 go home/);
+  assert.ok(involvedTerritories(line).conquered.includes(castile));
+  // Subsidies: paid and received, shown in the legend text.
+  const pay = { turn: 13, player: britain, action: { kind: 'subsidy', to: austria, amount: 3 }, events: [{ kind: 'subsidy', player: britain, to: austria, amount: 3 }] };
+  assert.equal(describeAction(pay, namer), 'Turn 13 · Britain pays a subsidy of 3 to Austria');
+  applyEvent(s, pay.events[0], warn);
+  applyEvent(s, { kind: 'subsidy_received', player: austria, amount: 3 }, warn);
+  assert.equal(politicsText(s, britain), '£ paid 3');
+  assert.equal(politicsText(s, austria), '£ received 3');
+  // Reform after defeat: unlocked, then made.
+  const unlock = { kind: 'reform_unlocked', player: austria, reason: 'capital' };
+  applyEvent(s, unlock, warn);
+  assert.match(politicsText(s, austria), /reform after defeat open/);
+  assert.match(eventText(unlock, namer), /Austria may now reform after defeat \(its capital is lost\)/);
+  const rf = { turn: 14, player: austria, action: { kind: 'reform' }, events: [{ kind: 'reformed', player: austria, cost: 3, reform: 'defeat', militia: 4 }] };
+  assert.equal(describeAction(rf, namer), 'Turn 14 · Austria makes its reform after defeat for 3 points: +4 militia and more income');
+  applyEvent(s, rf.events[0], warn);
+  assert.equal(politicsText(s, austria), '£ received 3 · ⚒ reformed (defeat)');
+  // Generic unrest's extra rises have text.
+  assert.match(eventText({ kind: 'unrest', player: britain, rise: 2, level: 5, home: true, invaded: true }, namer), /\(home lost\) \(invaders ashore\)/);
+  // A cloned state keeps the politics.
+  assert.equal(politicsText(cloneState(s), austria), politicsText(s, austria));
+  assert.deepEqual(warnings, []);
 });

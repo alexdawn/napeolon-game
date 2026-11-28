@@ -89,6 +89,14 @@ This is the state right after territories are dealt and before any decision.
 - `cities`: `[{territory, city}]`, only with `scenario_rules.city_recruiting`: every city where units may be placed (victory cities and towns; with `home_recruiting` also every home province, not listed). Outside the placing player's home a unit costs `rules.scenario_rules.away_cost` (2).
 - `province_values`: `[{territory, value}]` (provinces worth 0 left out) and `home_income_per`, only with `scenario_rules.province_income` (`docs/europe.md`, "Economy (round 5a)").
 - `unrest`: `[{player, rebels, rise, leader_rise, threshold, armies}]`, only with `scenario_rules.unrest`: the seats with domestic unrest, their rebel seat and the rule's numbers (`docs/europe.md`, "Domestic unrest").
+  With `nations.uprisings` the entries come from the scenario's politics block instead, and may add `home_rise` and `invader_rise` (the rise for not holding all home territories, and for the rebels' sympathy nation holding home territory).
+- `politics`: only when a `nations` rule option is on (phase 5b, `docs/europe.md`, "Nations (phase 5b)"), with the parts whose rule is on:
+  - `resistance`: `[{territory, score, sympathy, rebels, armies}]`, `rebel_sympathy` (per seat, a rebel seat's nation or null), `near_factor`, `join_fraction` (`nations.uprisings`);
+  - `relations`: `[{from, to, beta}]`, the non-zero historical β offsets (`nations.relations: historical`);
+  - `subsidisers` (seats) and `subsidy_share` (`nations.subsidies`);
+  - `decay`: `[{player, penalty, cost}]` (`nations.decay`);
+  - `defeat_reform`: `[{player, capital, army_drop, income, militia, cost}]` (`nations.defeat_reform`).
+  Rebel seats of the politics block are marked `"rebels": true` in `nations` like the unrest rebels.
 
 The `result` line's `placements` leave minor powers out (major seats only), and a conquest means one major power is left. Logs without these fields are read as before.
 
@@ -133,6 +141,7 @@ Each line is one decision by one player, together with all of its consequences.
 | `fortify_units` | `from`, `to`, `units` ([infantry, cavalry, artillery]) | unit types: fortify with this mix of garrison units |
 | `reform` | | scenario: pay the seat's reform cost from the pool to end its income penalty (from its next turn) |
 | `appease` | `amount` | scenario, `scenario_rules.unrest`: pay `amount` from the pool to lower the seat's unrest by as much (reinforce phase) |
+| `subsidy` | `to`, `amount` | scenario, `nations.subsidies`: a subsidiser pays `amount` from its pool to the major power `to` (at most `subsidy_share` of its turn's income per turn); `to` receives it at the start of its next turn |
 
 #### Event kinds (`events[].kind`)
 
@@ -161,11 +170,16 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `pursuit` | `player`, `territory`, `count`, `pursuit` | `armies[territory] -= count` (battle ruleset: losses of a retreating side, free round plus pursuit; `pursuit` of them from the pursuit dice) |
 | `retreat` | `player`, `territory`, `attacker`, `to` | none (battle ruleset: a side retreated from the battle at `territory`; defending armies withdraw to `to` with `army_moved`, attackers stay home) |
 | `reinforcements_lost` | `player`, `count` | none (units that could not be mustered anywhere) |
-| `reformed` | `player`, `cost`, optional `failed` (true) | none (scenario: the reform was bought; the penalty is gone from the next turn's income. With `failed`, a risky reform (`scenario_rules.reform_success`) that didn't take: the points are spent and the penalty stays) |
+| `reformed` | `player`, `cost`, optional `failed` (true), `reform` (`decay`/`defeat`; absent: the scenario's own reform), `militia` | none (scenario: the reform was bought; the penalty is gone from the next turn's income. With `failed`, a risky reform (`scenario_rules.reform_success`) that didn't take: the points are spent and the penalty stays); a reform after defeat adds `militia` to the pool at once |
 | `trade_income` | `player`, `zone`, `amount` | none (scenario: right after `turn_started`, one per trade zone the player controls and has a coast on; already part of `reinforcements`) |
 | `appeased` | `player`, `amount`, `level` | the seat's unrest becomes `level` (after `appease`) |
-| `unrest` | `player`, `rise`, `level`, optional `leader` (true) | the seat's unrest becomes `level` (at the start of its turn, right after `turn_started` and any `trade_income`; `leader`: the extra rise for having the highest income of the major powers) |
+| `unrest` | `player`, `rise`, `level`, optional `leader`, `home`, `invaded` (true: which rises counted; `home` and `invaded` with `nations.uprisings`) | the seat's unrest becomes `level` (at the start of its turn, right after `turn_started` and any `trade_income`; `leader`: the extra rise for having the highest income of the major powers) |
 | `revolt` | `player`, `rebels`, `territory`, `armies`, `lost` | unrest was at the threshold or above at the end of `player`'s turn (in the `end_turn`/`fortify` action's events): `territory` passes from `player` to the `rebels` seat with `armies` armies (all infantry; `player`'s garrison of `lost` is gone), the rebel seat is alive, and `player`'s unrest is 0. An `eliminated` event (`by` the rebels) follows if it was `player`'s last territory |
+| `uprising` | `player`, `rebels`, `territory`, `armies`, `losses`, `taken`, `by_unit?` | `nations.uprisings`, at the end of `player`'s turn (in the `end_turn`/`fortify` action's events): `territory` rose with `armies` partisans. `taken`: `owner[territory] = rebels`, `armies[territory] = armies`, the rebel seat is alive (the garrison of `losses` is gone); otherwise `armies[territory] -= losses` (`by_unit` with unit types). An `eliminated` event follows if it was `player`'s last territory |
+| `liberated` | `player`, `territory`, `rebels`, `joined`, `disbanded` | `nations.uprisings`: `player` walked (attack, blitz, march or unload) into `territory` held by `rebels` who side with it. No battle: `owner[territory] = player`, `armies[territory] = joined` (all infantry; `disbanded` went home). A march or unload then continues as a move into an own territory (its usual events follow); an attack ends here. An `eliminated` event (`by` = `player`) follows if the rebels held nothing else |
+| `subsidy` | `player`, `to`, `amount` | none (`nations.subsidies`: paid from `player`'s pool) |
+| `subsidy_received` | `player`, `amount` | none (right after `turn_started`, on top of its `reinforcements`) |
+| `reform_unlocked` | `player`, `reason` (`capital`/`defeat`) | none (`nations.defeat_reform`: at the start of `player`'s turn its reform after defeat became available: its capital is lost, or its armies fell to `army_drop` of their start) |
 | `attrition` | `player`, `territory`, `count` | `armies[territory] -= count` (forage ruleset). Where it appears depends on `rules.forage.attrition_timing`: `start_of_turn` (default) in the action that ended the previous turn, just before that player's `turn_started`; `end_of_turn` in the player's own `fortify`/`end_turn` action, before the card draw; `end_of_round` in the last seat's ending action, for every living player in seat order, before the next round's `turn_started` |
 
 **Unit types** (`rules.units.enabled`, step 4 of the Napoleonic ruleset). Every unit is infantry, cavalry or artillery; a composition is written `[infantry, cavalry, artillery]`. Totals (`armies[t]`, counts in events) still count every unit and change exactly as in the table above; optional fields give the types, so a reader that ignores them sees the same board. To track types, keep per-territory compositions (all infantry at `setup`, or the `setup` line's `cavalry` and `artillery` arrays) and apply:
@@ -176,7 +190,7 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `battle` | `by_unit: {attacker, defender}` | `attacker` off `from`, `defender` off `to` |
 | `moved` | `units` | off `from`, onto `to` |
 | `army_moved` | `units` | off `from`, onto `to`; also the army's whole composition after the move |
-| `army_losses`, `pursuit`, `attrition` | `by_unit` | off `territory` |
+| `army_losses`, `pursuit`, `attrition`, `uprising` (not `taken`) | `by_unit` | off `territory` |
 | `loaded` | `units` (logs from 2026-11-28 on) | off `from` (the cargo itself stays an untyped count) |
 
 With unit types on, these events always carry their typed field. The `marshals` snapshot gives each army's `cavalry` and `artillery` (left out when 0; the rest of `units` is infantry), and `turn_end` adds `units`: each player's units by type. `battle.rolls` counts the combat phases fought (opening salvo, ranged, melee). Naval cargo stays untyped (units loaded become plain counts and land as infantry); the Napoleonic rulesets are not meant for naval maps yet.

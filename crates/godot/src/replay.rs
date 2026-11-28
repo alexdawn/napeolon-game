@@ -391,7 +391,8 @@ impl Board {
                 }
                 Event::ArmyLosses { territory, by_unit: Some(k), .. }
                 | Event::Pursuit { territory, by_unit: Some(k), .. }
-                | Event::Attrition { territory, by_unit: Some(k), .. } => change(*territory, k, -1),
+                | Event::Attrition { territory, by_unit: Some(k), .. }
+                | Event::Uprising { territory, by_unit: Some(k), .. } => change(*territory, k, -1),
                 // Logs from 2026-11-28 on say which types boarded.
                 Event::Loaded { from, units: Some(k), .. } => change(*from, k, -1),
                 _ => {}
@@ -454,7 +455,33 @@ impl Board {
                 let c = std::mem::take(&mut self.cards[*player as usize]);
                 self.cards[*by as usize] += c;
             }
-            Event::Reformed { player, failed: false, .. } if (*player as usize) < np => self.reformed[*player as usize] = true,
+            Event::Reformed { player, failed: false, reform: None | Some(engine::politics::ReformKind::Standard), .. } if (*player as usize) < np => {
+                self.reformed[*player as usize] = true
+            }
+            // Domestic unrest and uprisings: a territory changes hands to a rebel seat (all
+            // infantry), or the garrison is worn down; liberation hands it to the sympathy nation.
+            Event::Revolt { rebels, territory, armies, .. } | Event::Uprising { rebels, territory, armies, taken: true, .. }
+                if ok(*territory) =>
+            {
+                self.owner[*territory as usize] = *rebels;
+                self.armies[*territory as usize] = *armies;
+                if (*rebels as usize) < np {
+                    self.alive[*rebels as usize] = true;
+                }
+                if !self.cavalry.is_empty() {
+                    self.cavalry[*territory as usize] = 0;
+                    self.artillery[*territory as usize] = 0;
+                }
+            }
+            Event::Uprising { territory, losses, taken: false, .. } if ok(*territory) => sub(&mut self.armies[*territory as usize], *losses),
+            Event::Liberated { player, territory, joined, .. } if ok(*territory) => {
+                self.owner[*territory as usize] = *player;
+                self.armies[*territory as usize] = *joined;
+                if !self.cavalry.is_empty() {
+                    self.cavalry[*territory as usize] = 0;
+                    self.artillery[*territory as usize] = 0;
+                }
+            }
             Event::TradeIncome { player, amount, .. } if (*player as usize) < np => self.trade[*player as usize] += amount,
             Event::TurnStarted { player, turn, round, .. } => {
                 if (*player as usize) < np {
@@ -867,6 +894,14 @@ pub fn resimulate(text: &str, map_path: &Path) -> Result<Vec<Snapshot>, String> 
     let rules: RulesConfig = serde_json::from_value(header.get("rules").cloned().ok_or("no rules")?).map_err(|e| format!("rules: {e}"))?;
     let np = header.get("players").and_then(Value::as_array).ok_or("no players")?.len() as u8;
     let map = Arc::new(Map::load(map_path).map_err(|e| e.to_string())?);
+    // A scenario log from before the scenario gained seats (e.g. the phase 5b rebel seats)
+    // can't be re-simulated: say so instead of tripping the engine's seat check.
+    if rules.setup == engine::rules::SetupMode::Scenario {
+        let seats = map.scenario(rules.scenario.as_deref()).map(|sc| sc.seats());
+        if seats != Some(np as usize) {
+            return Err(format!("the scenario now has {seats:?} seats, the log {np}"));
+        }
+    }
     let mut state = GameState::new(map, Arc::new(rules), np, seed);
     let mut dice = RngDice::for_game(seed);
     let setup: Value = serde_json::from_str(lines.next().ok_or("no setup")?).map_err(|e| e.to_string())?;
@@ -982,6 +1017,43 @@ mod tests {
             }
         }
         assert!(simulated >= 1);
+    }
+
+    /// A fresh Europe log with every phase 5b nation option on: the replay knows every event
+    /// kind (uprisings, liberations, subsidies, reforms after defeat), its turn ends match, and
+    /// the board follows the engine re-simulating the game.
+    #[test]
+    fn nation_mechanics_log_replays() {
+        use arena::{job_paths, run_tournament, schedule, NamedMap, TournamentSpec};
+        let path = root().join("maps/europe-naval.json");
+        let map = Arc::new(Map::load(&path).unwrap());
+        let dir = std::env::temp_dir().join(format!("godot-nations-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rules = r#"{"preset": "napoleonic-europe", "max_rounds": 12, "nations": {"uprisings": true, "decay": true,
+            "defeat_reform": true, "relations": "historical", "subsidies": true}}"#;
+        let spec = TournamentSpec {
+            maps: vec![NamedMap { file: path.to_string_lossy().into(), map }],
+            agents: vec![ai::AgentSpec::parse("greedy").unwrap()],
+            players: 7,
+            deals: 1,
+            seed: 3,
+            rules: Arc::new(RulesConfig::parse_arg(rules).unwrap()),
+            log_dir: Some(dir.clone()),
+            trace: false,
+            resume: false,
+        };
+        let jobs = schedule(&spec);
+        run_tournament(&spec, &jobs[..1]).unwrap();
+        let (log, _) = job_paths(&spec, &dir, &jobs[0]);
+        let text = arena::read_log(&log).unwrap();
+        assert!(text.contains(r#""kind":"subsidy""#));
+        let r = Replay::open(&log, None, Some(&root())).unwrap();
+        assert!(r.warnings.iter().all(|w| !w.contains("not known")), "{:?}", r.warnings);
+        assert!(r.turn_ends_checked > 0);
+        assert_eq!(r.turn_ends_mismatched, 0, "{:?}", r.warnings);
+        let sim = resimulate(&text, &r.map_path).unwrap();
+        assert_matches_engine(&r, &sim, "nations log");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The Europe sample (victory cities, trade zones, nations): every event kind is known,

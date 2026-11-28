@@ -1201,3 +1201,40 @@ The stand-in against 3 × P (GM) or 3 × greedy (GG), with personality sets (all
   - calibrate against the lineup the play server will actually use.
 
 Not done here (they change the levels' design, so they're the user's call). The learned evaluation is not refitted (see above: it looks needed).
+
+## Nations (phase 5b): merge with round 5a, agent support, sanity runs (2026-11-28, branch `nations`)
+
+**Merge.** `master` (round 5a economy, greedy retune defaults) is merged into `nations`. The preset stays as master has it (province income, no region bonuses, no cards, city recruiting, turtling minors in fortress capitals); every 5b mechanic is a `nations.*` option, off by default. The 5b income term (Spain's decay penalty, the reform-after-defeat income) is applied on top of province income as well as on the classic income; subsidies are paid from the pool and received at the next turn, outside the income formula. The 1805 scenario now has 20 seats (5 rebel seats), so scenario logs from before phase 5b (16 seats) still read and replay from events but can't be re-simulated (Godot `resimulate` says so instead of panicking).
+
+**Agents.** Shared rules in `crates/ai/src/util.rs`: `scenario_action` (appease unrest to stay below the threshold, reform when the horizon pays, counting a defeat reform's militia; a subsidy; one-unit garrisons on territories likely to rise and fall), `liberate_action` (liberating sympathetic rebels first: free territory and partisans), `subsidy_action` (a subsidiser that isn't the leader pays half its room to the friendliest major, β ≥ 0, bordering the leader, longer front first, then the poorer). Greedy, wolf and hahn use them (greedy also scores subsidy actions in its candidate list); MCTS keeps liberations whatever the blitz odds, the heuristic garrison placement, the needed appeasement, reforms and the heuristic subsidy in its reduced move set (greedy rollouts and priors play the same rules). Rebel seats are minor seats run by the `minor` agent; they retake their home except territory held by the nation they side with. Historical relations seed β for agents that play by attitudes (`personality=`), and stand in for β in the subsidy choice otherwise.
+
+**Logs and viewers.** Events `uprising`, `liberated`, `subsidy`, `subsidy_received`, `reform_unlocked`, `reformed.reform/militia`, `unrest.home/invaded`, and the setup's `politics` block are in `docs/log-format.md`. The viewer applies them, writes their text, and shows subsidies and reforms in the player legend; Godot's replay applies them and a fresh all-options log matches the engine's re-simulation. `tools/europe_stats.py` reports uprisings, liberations, subsidies and reforms by kind.
+
+**Tests.** Engine (`crates/engine/tests/nations.rs`): every option off by default, generic unrest reproducing round 4, the home and invader rises, Irish revolts, uprisings wearing down or taking, marshals keeping order and the near factor, liberation by attack and march, decay on both income models, reform after defeat by capital and by army loss, subsidies. Agents (`util.rs` tests): liberation first, garrisons, subsidy targets with and without historical relations, rebels sparing their nation. Arena: every agent kind (greedy, wolf, hahn, aggressive, passive, MCTS with both rollout policies) plays with all five options on; Godot: a 5b log replays exactly. Viewer: a synthetic replay of every 5b event.
+
+**Sanity runs** (7 × greedy, 150 games each, seed 51, `runs/nations/run.sh`, table in `runs/nations/table.md`). Mean place score per nation (0.5 = even):
+
+| run | France | Britain | Austria | Prussia | Russia | Spain | Ottomans | rounds | turn limit |
+|---|---|---|---|---|---|---|---|---|---|
+| preset | .353 | .718 | .088 | .239 | .554 | .749 | .799 | 21.7 | 13% |
+| uprisings | .322 | .689 | .092 | .284 | .510 | .779 | .823 | 21.9 | 16% |
+| decay | .351 | .736 | .104 | .267 | .550 | .726 | .767 | 22.3 | 18% |
+| defeat reform | .298 | .719 | .138 | .306 | .483 | .754 | .802 | 23.2 | 17% |
+| subsidies | .348 | .597 | .102 | .206 | .714 | .781 | .752 | 24.2 | 29% |
+| all five | .293 | .577 | .243 | .167 | .788 | .767 | .666 | 23.0 | 22% |
+| preset, greedy with attitudes | .343 | .727 | .100 | .278 | .506 | .723 | .823 | 23.6 | 21% |
+| historical relations, attitudes | .249 | .736 | .173 | .253 | .568 | .744 | .777 | 25.0 | 26% |
+
+(`relations` alone with plain greedy is identical to the preset: without attitudes it only steers subsidies.)
+
+What fires, per game:
+- **Uprisings:** about 5 risings per game (3.1 taken, 1.9 worn down; 7.7 garrison units lost). The most: Britain holding Spanish provinces (0.9 taken), the United Irishmen against Britain (0.6), the Ottomans in Serbia (0.4), France in Spain (0.3); the Tyroleans rarely take Bavaria from the Bavarian minor (0.31 worn down, 0 taken). Liberations: Spain 1.2, Russia 0.2, Austria 0.1 per game (1.7 partisans joining). Spain gains a little (+.03), Prussia +.05, France and Russia lose a little. With all options France occupies Spain more often and is the main victim (1.15 Guerrilla takings per game).
+- **Decay:** Spain reforms in every game (round ~1); −.02 for Spain, small gains for Austria and Prussia.
+- **Reform after defeat:** unlocks for Austria in nearly every game (capital lost 72, army broken 78 of 150) and for Prussia (capital 112, army 35); both reform in ~147/150. Austria .088 → .138, Prussia .239 → .306: the intended direction, the clearest middle buff. France and Russia pay for it.
+- **Subsidies:** Britain pays about 80 points per game. With plain greedy (no attitudes, so all β are 0) the targets follow the "leader" by income, which is mostly the Ottomans or Russia, so the money goes to whoever borders the leader: Russia 22, Ottomans 19, Austria 12, Prussia 10, Spain 9, France 7. Net effect: Britain −.12, Russia +.16, Prussia −.03. With historical relations (all five) the money goes to Austria (27) and Russia (26): Austria .243, but Russia .788 and Prussia drops to .167.
+- **Historical relations (attitudes):** Austria .100 → .173, France .343 → .249, longer games.
+- **Unrest** with uprisings uses the politics block's track (Britain): revolts stay rare (1 in 150 games with all options; Britain pays 23 points per game to appease).
+
+Reading: reform after defeat and historical relations help Austria and Prussia as meant; subsidies as built mostly help Russia, because "the leader" is measured by income, and income leaders on this preset are the edge powers. Balance pairs are left to the next agent.
+
+**Left open:** garrisoning against uprisings is a one-unit placement on the threatened territory, which city-only recruiting usually forbids (most provinces aren't cities), so under the preset it rarely fires; marshals still keep order, and a fortify-based garrison could be added. Baseline agents (aggressive, passive, random) ignore the mechanics except where legal moves force them. Liberation counts as a conquest for the card draw (no effect with cards off).
