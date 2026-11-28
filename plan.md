@@ -424,6 +424,17 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
    - Every edge-of-map nation gets a special penalty rule: Britain (unrest), Russia and the Ottomans (reform), Spain (Bourbon decay with reform).
    - **A generic uprising system replaces the Britain-only unrest.** Each nation can have an unrest/resistance track, and each territory a **resistance score** (scenario data) that sets how readily it revolts against an occupier, or against its own owner when unrest is high. Britain's domestic unrest and Spain's guerrillas are both cases of it; rebels go to a rebel seat (the minor machinery).
    - **Balance by pairs:** for each nerf to an edge nation (Britain, Spain, Russia, Ottomans), add a buff for the middle (Austria, Prussia): reform after defeat, historical relationships, British subsidies, then fortresses or interior lines if needed. Measure after each pair, and stop when the per-nation scores approach evens (target 0.35–0.65, ideally closer to 0.5). Measure on top of the phase 5 economy (no region bonuses, home-province income, city-only recruiting), because the economy changes shift balance a lot.
+7. **Uprisings: two kinds, one model (user, 2026-11-28).**
+   - Loyalist resistance against an occupier wants the old nation back: Spain's guerrillas, the Tyrol in 1809, Calabria in 1806, Russian partisans in 1812. A revolt against one's own government may side with an invader: British radicals, Ireland in 1798 with Humbert's French landing at Killala.
+   - **Model:** each territory has a resistance score and a **sympathy** nation (scenario data); for most territories the sympathy nation is the home nation.
+     - An uprising happens when someone other than the sympathy nation holds the territory and resistance or unrest is high enough. It is more likely when the sympathy nation is adjacent or has just landed nearby.
+     - **When the sympathy nation walks in, the rebels do not fight.** The territory passes to that nation, and a fraction of the partisans (default 1/2, tunable; 1/4 is the cautious alternative) joins its army; the rest disband.
+   - **Britain under this model:**
+     - Ireland, with sympathy for France: rebels join a French landing.
+     - English radicals: driven by the unrest track; their seat may count as friendly to France.
+   - First cases: Spain (guerrillas), Ireland (France), the Tyrol (Austria, against Bavaria and France; this helps the middle), Serbia (Russia, against the Ottomans).
+   - Poland (sympathy for France, against Prussia) is historical (1806) but hurts the middle. Leave it for later, or tie it to a Duchy of Warsaw minor that France can create.
+   - Other precedents: the Batavian (1795) and Parthenopean (1799) uprisings that welcomed the French, and the Orlov revolt (1770).
 - If the middle still collapses: fortress cities and mountain borders as defence bonuses (Magdeburg, Olmütz, Mainz, the Quadrilateral, Bohemia, the Alps), then interior lines (longer moves inside home territory).
 - Not adopted: better troop quality (unhistorical: Prussia's army in 1806 was outdated) and levée en masse (too static).
 
