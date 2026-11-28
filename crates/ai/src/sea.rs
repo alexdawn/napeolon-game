@@ -162,7 +162,7 @@ impl SeaMap {
                         .sea_coasts(sh.zone)
                         .iter()
                         .filter(|&&t| s.owner[t as usize] == sh.owner)
-                        .map(|&t| s.armies[t as usize] - 1)
+                        .map(|&t| s.armies[t as usize].saturating_sub(1))
                         .max()
                         .unwrap_or(0);
                     if spare > 0 {

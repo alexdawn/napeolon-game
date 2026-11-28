@@ -151,7 +151,7 @@ impl WolfAgent {
                 let ours: u32 = s
                     .owned_by(me)
                     .filter(|&t| map.neighbours(t).iter().any(|&n| s.owner[n as usize] == q))
-                    .map(|t| s.armies[t as usize] - 1)
+                    .map(|t| s.armies[t as usize].saturating_sub(1))
                     .sum();
                 ours as f64 > 1.5 * theirs as f64
             })
@@ -166,7 +166,7 @@ impl WolfAgent {
             let ours: u32 = s
                 .owned_by(me)
                 .filter(|&t| map.region_of(t) == r || map.neighbours(t).iter().any(|&n| map.region_of(n) == r))
-                .map(|t| s.armies[t as usize] - 1)
+                .map(|t| s.armies[t as usize].saturating_sub(1))
                 .sum::<u32>()
                 + if matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) { s.pool } else { 0 };
             ours > enemy + m.len() as u32

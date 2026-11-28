@@ -172,7 +172,7 @@ impl NavalView {
                 map.sea_coasts(z)
                     .iter()
                     .filter(|&&t| s.owner[t as usize] == me)
-                    .map(|&t| s.armies[t as usize] - 1)
+                    .map(|&t| s.armies[t as usize].saturating_sub(1))
                     .max()
                     .unwrap_or(0)
             })
@@ -459,7 +459,7 @@ impl GreedyAgent {
             if room == 0 {
                 continue;
             }
-            let spare = s.armies[t as usize] - 1;
+            let spare = s.armies[t as usize].saturating_sub(1);
             let before = cargo + room.min(spare);
             let after = cargo + room.min(spare + count);
             if after > before {
@@ -607,7 +607,7 @@ impl GreedyAgent {
             }
             Action::Load { ship, from, count } => {
                 let sh = s.ship(ship)?;
-                let full = (s.rules.naval.transport_capacity - sh.cargo).min(s.armies[from as usize] - 1);
+                let full = (s.rules.naval.transport_capacity - sh.cargo).min(s.armies[from as usize].saturating_sub(1));
                 if count != full {
                     return None;
                 }
@@ -620,7 +620,7 @@ impl GreedyAgent {
                     .sea_coasts(sh.zone)
                     .iter()
                     .filter(|&&t| s.owner[t as usize] == me)
-                    .map(|&t| s.armies[t as usize] - 1)
+                    .map(|&t| s.armies[t as usize].saturating_sub(1))
                     .sum();
                 let total = room.min(coast_spare).max(count);
                 let before = self.plan_value(s, v, sh.zone, group, sh.moves_left, false, 0).0
