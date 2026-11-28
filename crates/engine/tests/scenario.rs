@@ -11,8 +11,20 @@ fn europe() -> Arc<Map> {
     Arc::new(Map::load(std::path::Path::new(path)).unwrap())
 }
 
+/// The preset with the classic economy of rounds 1 to 4 (region bonuses, territories ÷ 3,
+/// fixed cards, plain minors), which the older tests were written for.
+fn classic_preset() -> RulesConfig {
+    let mut r = RulesConfig::preset("napoleonic-europe").unwrap();
+    r.region_bonuses = true;
+    r.card_bonus = cards::CardBonus::Fixed;
+    r.scenario_rules.province_income = false;
+    r.scenario_rules.minor_turtle = false;
+    r.scenario_rules.minor_fortress = 0;
+    r
+}
+
 fn rules() -> Arc<RulesConfig> {
-    Arc::new(RulesConfig::preset("napoleonic-europe").unwrap())
+    Arc::new(classic_preset())
 }
 
 fn new_game() -> GameState {
@@ -183,7 +195,7 @@ fn presets_parse() {
 fn game_with(f: impl Fn(&mut RulesConfig)) -> GameState {
     let map = europe();
     let n = map.scenario(Some("1805")).unwrap().seats() as u8;
-    let mut r = RulesConfig::preset("napoleonic-europe").unwrap();
+    let mut r = classic_preset();
     f(&mut r);
     GameState::new(map, Arc::new(r), n, 1)
 }
@@ -832,4 +844,19 @@ fn a_minor_capital_fortress_holds_and_feeds_more() {
     let prussia = seat(&s, "Prussia");
     give(&mut s, "Denmark", prussia);
     assert_eq!(s.fortress_bonus(copenhagen), 0);
+}
+
+#[test]
+fn the_preset_has_the_round_5a_economy() {
+    let r = RulesConfig::preset("napoleonic-europe").unwrap();
+    assert!(!r.region_bonuses);
+    assert_eq!(r.card_bonus, cards::CardBonus::None);
+    assert!(r.scenario_rules.province_income && r.scenario_rules.minor_turtle);
+    assert_eq!(r.scenario_rules.minor_fortress, 3);
+    assert!(!r.scenario_rules.city_recruiting && !r.scenario_rules.unrest);
+    let map = europe();
+    let n = map.scenario(Some("1805")).unwrap().seats() as u8;
+    let s = GameState::new(map, Arc::new(r), n, 1);
+    assert_eq!(s.reinforcement(seat(&s, "France")), 10);
+    assert_eq!(s.reinforcement(seat(&s, "Bavaria")), 2);
 }

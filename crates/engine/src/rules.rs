@@ -538,8 +538,11 @@ impl RulesConfig {
     /// `napoleonic-europe`: the 1805 scenario on `europe-naval` (`docs/europe.md`, section 2)
     /// with fixed cards, forage, marshals, battles and unit types, transports of 3, and the
     /// 30-round limit, victory cities with the middle game length, risky reform (90%) and
-    /// permanent marshal death. `napoleonic-europe-short`, `-middle` (the same as the plain
-    /// name) and `-total` pick the game length (`GameLength`).
+    /// permanent marshal death; and since round 5a the province economy: no region bonuses,
+    /// province income with the home bonus, no cards, minors turtling in fortress capitals
+    /// (+3). City-only recruiting stays an option (`docs/europe.md`, "Economy").
+    /// `napoleonic-europe-short`, `-middle` (the same as the plain name) and `-total` pick the
+    /// game length (`GameLength`).
     pub fn preset(name: &str) -> Option<RulesConfig> {
         let length = match name {
             "napoleonic-europe" | "napoleonic-europe-middle" => GameLength::Middle,
@@ -550,14 +553,22 @@ impl RulesConfig {
         Some(RulesConfig {
             setup: SetupMode::Scenario,
             scenario: Some("1805".into()),
-            card_bonus: CardBonus::Fixed,
+            card_bonus: CardBonus::None,
+            region_bonuses: false,
             max_rounds: 30,
             naval: NavalRules { transport_capacity: 3, ..Default::default() },
             forage: ForageRules { enabled: true, ..Default::default() },
             marshals: MarshalRules { enabled: true, dead_stay_dead: true, ..Default::default() },
             battles: BattleRules { enabled: true, ..Default::default() },
             units: UnitRules { enabled: true, ..Default::default() },
-            scenario_rules: ScenarioRules { length: Some(length), reform_success: 0.9, ..Default::default() },
+            scenario_rules: ScenarioRules {
+                length: Some(length),
+                reform_success: 0.9,
+                province_income: true,
+                minor_turtle: true,
+                minor_fortress: 3,
+                ..Default::default()
+            },
             ..Default::default()
         })
     }
