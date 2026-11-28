@@ -1,13 +1,25 @@
 #!/usr/bin/env bash
-# Headless smoke test of the Godot project: builds the Rust library, imports the project and
-# runs godot/tests/smoke.gd, which loads and draws every map in maps/ and checks node counts.
+# Headless checks of the Godot project: builds the Rust library, imports the project and runs
+#  - godot/tests/smoke.gd: loads and draws every map in maps/ and checks node counts (M1);
+#  - godot/tests/replay_check.gd: ReplayLog and the replay scene against the engine's own
+#    re-simulation of fresh game logs, written with reference states by the replay_fixtures
+#    binary into a temporary directory, plus every sample log in viewer/samples (M2).
 #   tools/godot_check.sh            (GODOT=/path/to/godot to override the binary)
-#   tools/godot_check.sh --no-build (skip cargo)
+#   tools/godot_check.sh --no-build (skip cargo for the library; fixtures are still generated)
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 godot="${GODOT:-$(command -v godot || echo "$HOME/Downloads/Godot_v4.6.1-stable_linux.x86_64")}"
+cargo="${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}"
 [[ "${1:-}" == "--no-build" ]] || "$root/tools/godot_build.sh"
 # First run (or a fresh clone): import so .godot/extension_list.cfg registers the extension.
 "$godot" --headless --path "$root/godot" --import >/dev/null 2>&1 || true
-# A GDScript error aborts the test function without quitting, hence the timeout.
-timeout 300 "$godot" --headless --path "$root/godot" -s res://tests/smoke.gd
+
+fixtures="$(mktemp -d "${TMPDIR:-/tmp}/godot-replay-XXXXXX")"
+trap 'rm -rf "$fixtures"' EXIT
+(cd "$root" && "$cargo" run -q -p strategy-godot --bin replay_fixtures -- "$fixtures" "$root")
+
+# A GDScript error aborts the test function without quitting, hence the timeouts.
+status=0
+timeout 300 "$godot" --headless --path "$root/godot" -s res://tests/smoke.gd || status=1
+REPLAY_FIXTURES="$fixtures" timeout 300 "$godot" --headless --path "$root/godot" -s res://tests/replay_check.gd || status=1
+exit $status

@@ -8,29 +8,31 @@ var maps_dir := ""
 var map_paths: PackedStringArray
 var data: MapData
 var view: MapView
-var camera: Camera2D
+var camera: MapCamera
 
 var picker: OptionButton
 var status: Label
 var tooltip: PanelContainer
 var tooltip_text: Label
 
-var _drag_from := Vector2.ZERO
-var _dragging := false
-var _pressed := false
-var _min_zoom := 0.1
-var _max_zoom := 10.0
-
 
 func _ready() -> void:
 	var args := _args()
+	if args.has("log"):
+		# Replay mode: the replay scene reads the same command line.
+		get_tree().change_scene_to_file.call_deferred("res://scenes/replay.tscn")
+		return
 	maps_dir = args.get("maps", ProjectSettings.globalize_path("res://").path_join("../maps").simplify_path())
 	map_paths = MapData.list_maps(maps_dir)
 
-	camera = Camera2D.new()
+	camera = MapCamera.new()
 	add_child(camera)
 	view = MapView.new()
 	add_child(view)
+	camera.view = view
+	camera.margins = Rect2(0, 40, 0, 0)
+	camera.clicked.connect(_click)
+	camera.hovered.connect(_hover)
 	_build_ui()
 
 	if map_paths.is_empty():
@@ -48,7 +50,7 @@ func _ready() -> void:
 	picker.select(idx)
 	load_map(idx)
 	if args.has("zoom"):
-		_set_zoom(camera.zoom.x * float(args["zoom"]))
+		camera.set_zoom_level(camera.zoom.x * float(args["zoom"]))
 	if args.has("focus"):
 		for t in data.territory_count():
 			if data.territory_name(t).contains(args["focus"]):
@@ -75,70 +77,20 @@ func load_map(i: int) -> void:
 
 
 func fit() -> void:
-	var rect := view.map_rect()
-	var vs := get_viewport_rect().size - Vector2(0, 40)
-	var z := minf(vs.x / rect.size.x, vs.y / rect.size.y) * 0.96
-	_min_zoom = z * 0.6
-	_max_zoom = z * 16.0
-	camera.position = rect.get_center() - Vector2(0, 20) / z
-	_set_zoom(z)
-
-
-func _set_zoom(z: float) -> void:
-	z = clampf(z, _min_zoom, _max_zoom)
-	camera.zoom = Vector2(z, z)
-	view.set_zoom(z)
+	camera.fit()
 
 
 func _screen_to_map(p: Vector2) -> Vector2:
-	return camera.position + (p - get_viewport_rect().size * 0.5) / camera.zoom.x
-
-
-func _zoom_at(screen_pos: Vector2, factor: float) -> void:
-	var before := _screen_to_map(screen_pos)
-	_set_zoom(camera.zoom.x * factor)
-	camera.position += before - _screen_to_map(screen_pos)
-	_clamp_camera()
-
-
-func _clamp_camera() -> void:
-	var rect := view.map_rect()
-	camera.position = camera.position.clamp(rect.position, rect.end)
+	return camera.screen_to_map(p)
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton:
-		var mb := event as InputEventMouseButton
-		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-			_zoom_at(mb.position, 1.15)
-		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-			_zoom_at(mb.position, 1.0 / 1.15)
-		elif mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_RIGHT]:
-			if mb.pressed:
-				_pressed = true
-				_dragging = mb.button_index != MOUSE_BUTTON_LEFT
-				_drag_from = mb.position
-			else:
-				if mb.button_index == MOUSE_BUTTON_LEFT and not _dragging:
-					_click(mb.position)
-				_pressed = false
-				_dragging = false
-	elif event is InputEventMouseMotion:
-		var mm := event as InputEventMouseMotion
-		if _pressed:
-			if not _dragging and mm.position.distance_to(_drag_from) > 4.0:
-				_dragging = true
-			if _dragging:
-				camera.position -= mm.relative / camera.zoom.x
-				_clamp_camera()
-		_hover(mm.position)
-	elif event is InputEventMagnifyGesture:
-		_zoom_at(event.position, event.factor)
-	elif event is InputEventPanGesture:
-		camera.position += event.delta * 8.0 / camera.zoom.x
-		_clamp_camera()
-	elif event is InputEventKey and event.pressed and event.keycode == KEY_F:
+	if camera.handle(event):
+		return
+	if event is InputEventKey and event.pressed and event.keycode == KEY_F:
 		fit()
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_R:
+		get_tree().change_scene_to_file("res://scenes/replay.tscn")
 
 
 ## What is under a screen position: {"kind": "territory"|"sea"|"", "id": int}.
@@ -225,6 +177,10 @@ func _build_ui() -> void:
 	fit_btn.text = "Fit (F)"
 	fit_btn.pressed.connect(fit)
 	row.add_child(fit_btn)
+	var replay_btn := Button.new()
+	replay_btn.text = "Replays (R)"
+	replay_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/replay.tscn"))
+	row.add_child(replay_btn)
 	status = Label.new()
 	row.add_child(status)
 

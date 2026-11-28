@@ -5,6 +5,13 @@ class_name MapView
 extends Node2D
 
 const LinkLayer := preload("res://scripts/link_layer.gd")
+const BadgeLayer := preload("res://scripts/badge_layer.gd")
+
+## Seat colours (the web viewer's --seat-N, light theme); more seats get generated hues.
+const SEAT_COLOURS := [
+	Color("#2a78d6"), Color("#eb6834"), Color("#1baf7a"), Color("#eda100"),
+	Color("#e87ba4"), Color("#008300"), Color("#6250d6"), Color("#e34948"),
+]
 
 ## Flat region colours (the web viewer's --region-N palette), lightened for fills.
 const REGION_COLOURS := [
@@ -34,6 +41,9 @@ var region_labels: Array[Node2D] = []
 var sea_labels: Array[Node2D] = []
 var lines: Array[Line2D] = []  # every Line2D, with its screen width in meta "px"
 var links: LinkLayer
+var badges: BadgeLayer
+## Owner colours per territory (replays), or empty for region colours.
+var territory_colours := PackedColorArray()
 var hovered := -1
 var selected := -1
 var _highlight: Node2D
@@ -47,12 +57,26 @@ static func fill_colour(r: int) -> Color:
 	return region_colour(r).lerp(Color.WHITE, 0.35)
 
 
+static func seat_colour(seat: int) -> Color:
+	if seat < 0:
+		return Color("#9a9a96")
+	if seat < SEAT_COLOURS.size():
+		return SEAT_COLOURS[seat]
+	return Color.from_hsv(fmod(seat * 137.5, 360.0) / 360.0, 0.55, 0.75)
+
+
+## A territory fill for an owner colour: lighter, so borders, names and badges stay readable.
+static func owner_fill(c: Color) -> Color:
+	return c.lerp(Color.WHITE, 0.42)
+
+
 ## Remove everything and draw `md`.
 func build(md: MapData) -> void:
 	for c in get_children():
 		remove_child(c)
 		c.queue_free()
 	territory_nodes.clear()
+	territory_colours = PackedColorArray()
 	territory_labels.clear()
 	region_labels.clear()
 	sea_labels.clear()
@@ -72,6 +96,10 @@ func build(md: MapData) -> void:
 	add_child(links)
 	_highlight = _layer("Highlight")
 	var labels := _layer("Labels")
+	badges = BadgeLayer.new()
+	badges.name = "Badges"
+	badges.data = self
+	add_child(badges)
 
 	var n := md.territory_count()
 	for t in n:
@@ -126,11 +154,15 @@ func set_zoom(z: float) -> void:
 	if links == null or data == null:
 		return
 	links.set_zoom(z)
+	badges.set_zoom(z)
 	var name_px := minf(14.0, name_size * z)
 	var show_names := name_px >= 7.0 or not data.has_shapes()
 	var label_scale := Vector2.ONE * (maxf(name_px, 9.0) / LABEL_FONT_SIZE / z)
 	# Names sit on the label point (shape maps) or under the marker (nodes and seas).
 	var below := 0.0 if data.has_shapes() else links.node_r() + 9.0 / z
+	# With army badges on a shape map, the name sits above the label point, the badge below.
+	if data.has_shapes() and not badges.counts.is_empty():
+		below = -9.0 / z
 	for t in territory_labels.size():
 		var lab := territory_labels[t]
 		lab.visible = show_names
@@ -173,6 +205,35 @@ func set_selected(t: int) -> void:
 	for ring in data.territory_rings(t):
 		_highlight.add_child(_line(ring, HIGHLIGHT, HIGHLIGHT_PX, true))
 	set_zoom(zoom)
+
+
+## Owner colours per territory (replays). Shape maps recolour their polygons; node maps
+## their nodes. An empty array goes back to region colours.
+func set_territory_colours(cols: PackedColorArray) -> void:
+	territory_colours = cols
+	for t in territory_nodes.size():
+		var c := owner_fill(cols[t]) if t < cols.size() else fill_colour(data.territory_region(t))
+		for p in territory_nodes[t].get_children():
+			(p as Polygon2D).color = c
+	links.node_colours = cols
+	links.queue_redraw()
+
+
+## Army counts per territory, badge colours, and the territories to ring (changed by the
+## last action). Empty counts hide the badges.
+func set_badges(counts: PackedInt32Array, cols: PackedColorArray, changed: PackedInt32Array) -> void:
+	var was_empty := badges.counts.is_empty()
+	badges.offset_px = Vector2(0, 9) if data.has_shapes() else Vector2.ZERO
+	badges.set_badges(counts, cols, changed)
+	if was_empty != counts.is_empty():
+		set_zoom(zoom)
+
+
+## The fill colour territory t is drawn with (its first polygon, or its node colour).
+func territory_fill(t: int) -> Color:
+	if data.has_shapes() and territory_nodes[t].get_child_count() > 0:
+		return (territory_nodes[t].get_child(0) as Polygon2D).color
+	return links.node_fill(t)
 
 
 func map_rect() -> Rect2:

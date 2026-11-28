@@ -14,6 +14,8 @@ var r := 10.0
 var zoom := 1.0
 var hovered := -1
 var selected := -1
+## Owner colours per territory (replays); empty: region colours.
+var node_colours := PackedColorArray()
 
 
 func setup(md: MapData, node_radius: float) -> void:
@@ -79,10 +81,16 @@ func _draw() -> void:
 	if not shaped:
 		for t in data.territory_count():
 			var p := data.territory_label_point(t)
-			draw_circle(p, nr, MapView.fill_colour(data.territory_region(t)).darkened(0.1))
+			draw_circle(p, nr, node_fill(t))
 			var ring_col := HIGHLIGHT if t == selected else NODE_STROKE
 			var w := (3.0 if t == selected or t == hovered else 1.5) * px
 			draw_arc(p, nr, 0, TAU, 40, ring_col, w, true)
+
+
+func node_fill(t: int) -> Color:
+	if t < node_colours.size():
+		return MapView.owner_fill(node_colours[t])
+	return MapView.fill_colour(data.territory_region(t)).darkened(0.1)
 
 
 func _wave(c: Vector2, w: float, width: float) -> void:
