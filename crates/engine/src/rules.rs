@@ -85,7 +85,7 @@ pub struct RulesConfig {
     /// when default.
     #[serde(skip_serializing_if = "UnitRules::is_default")]
     pub units: UnitRules,
-    /// Scenario rules (`docs/europe.md`): victory cities, colonial trade, risky or costlier
+    /// Scenario rules (`docs/europe.md`): victory cities, risky or costlier
     /// reforms. They only matter with `SetupMode::Scenario`. Left out of serialised configs
     /// when default.
     #[serde(skip_serializing_if = "ScenarioRules::is_default")]
@@ -97,30 +97,85 @@ pub struct RulesConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScenarioRules {
-    /// Victory cities: a major power holding at least this many VP at the end of a round wins
-    /// (`EndReason::Victory`), and at the round limit placements go by VP first. 0 is off.
+    /// Victory cities by named game length (`GameLength`): short and middle games end in
+    /// sudden death at their VP; total domination has no sudden death (conquest or the round
+    /// limit). With any length the round limit places by VP first. `None`: no victory cities
+    /// (unless `victory_vp` is set).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length: Option<GameLength>,
+    /// Victory cities with an explicit sudden-death threshold: a major power holding at least
+    /// this many VP at the end of a round wins (`EndReason::Victory`). 0 is off; when set it
+    /// overrides `length`'s threshold (experiments and older logs).
     pub victory_vp: u32,
     /// Each trade zone a player gains income from counts as this many VP (0: none).
     pub trade_vp: u32,
-    /// The scenario's colonial trade zones (`ScenarioDef::colonies`, the off-map box) and the
-    /// ships that start in them are in play.
-    pub colonies: bool,
     /// A `reform` succeeds with this chance; on a failure the points are spent and the
     /// penalty stays (the reform can be tried again).
     pub reform_success: f64,
     /// Reform costs are multiplied by this (rounded).
     pub reform_cost_factor: f64,
+    /// Domestic unrest (`ScenarioDef` nations' `unrest`, Britain in 1805): unrest rises each
+    /// turn, the nation pays to lower it (`Action::Appease`), and at the threshold a home
+    /// territory revolts to a rebel minor seat.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unrest: bool,
+}
+
+/// Named game lengths (`ScenarioRules::length`): victory cities with sudden death at a VP
+/// threshold, or none (total domination).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameLength {
+    Short,
+    Middle,
+    /// No sudden death: only elimination or the round limit (by VP, then territories, armies).
+    Total,
+}
+
+impl GameLength {
+    pub const ALL: [GameLength; 3] = [GameLength::Short, GameLength::Middle, GameLength::Total];
+
+    /// The sudden-death threshold (of 16 cities in 1805), or `None` for total domination.
+    pub fn sudden_death_vp(self) -> Option<u32> {
+        match self {
+            GameLength::Short => Some(7),
+            GameLength::Middle => Some(9),
+            GameLength::Total => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            GameLength::Short => "short",
+            GameLength::Middle => "middle",
+            GameLength::Total => "total",
+        }
+    }
 }
 
 impl Default for ScenarioRules {
     fn default() -> Self {
-        ScenarioRules { victory_vp: 0, trade_vp: 0, colonies: false, reform_success: 1.0, reform_cost_factor: 1.0 }
+        ScenarioRules { length: None, victory_vp: 0, trade_vp: 0, reform_success: 1.0, reform_cost_factor: 1.0, unrest: false }
     }
 }
 
 impl ScenarioRules {
     pub fn is_default(&self) -> bool {
         *self == ScenarioRules::default()
+    }
+
+    /// Are victory cities in play (a length, or an explicit threshold)?
+    pub fn cities_on(&self) -> bool {
+        self.victory_vp > 0 || self.length.is_some()
+    }
+
+    /// The sudden-death threshold, if any: `victory_vp` when set, else the length's.
+    pub fn sudden_death_vp(&self) -> Option<u32> {
+        if self.victory_vp > 0 {
+            Some(self.victory_vp)
+        } else {
+            self.length.and_then(GameLength::sudden_death_vp)
+        }
     }
 }
 
@@ -405,7 +460,8 @@ impl Default for RulesConfig {
 }
 
 /// Named rule presets (`RulesConfig::preset`).
-pub const PRESETS: &[&str] = &["napoleonic-europe"];
+pub const PRESETS: &[&str] =
+    &["napoleonic-europe", "napoleonic-europe-short", "napoleonic-europe-middle", "napoleonic-europe-total"];
 
 impl RulesConfig {
     /// The standard rules where games are set up (the arena CLI, the play server): the default
@@ -428,24 +484,29 @@ impl RulesConfig {
     /// A named preset, expanded to an ordinary config (which logs record in full).
     /// `napoleonic-europe`: the 1805 scenario on `europe-naval` (`docs/europe.md`, section 2)
     /// with fixed cards, forage, marshals, battles and unit types, transports of 3, and the
-    /// 30-round limit, and victory cities (sudden death at 9 VP).
+    /// 30-round limit, victory cities with the middle game length, risky reform (90%) and
+    /// permanent marshal death. `napoleonic-europe-short`, `-middle` (the same as the plain
+    /// name) and `-total` pick the game length (`GameLength`).
     pub fn preset(name: &str) -> Option<RulesConfig> {
-        match name {
-            "napoleonic-europe" => Some(RulesConfig {
-                setup: SetupMode::Scenario,
-                scenario: Some("1805".into()),
-                card_bonus: CardBonus::Fixed,
-                max_rounds: 30,
-                naval: NavalRules { transport_capacity: 3, ..Default::default() },
-                forage: ForageRules { enabled: true, ..Default::default() },
-                marshals: MarshalRules { enabled: true, ..Default::default() },
-                battles: BattleRules { enabled: true, ..Default::default() },
-                units: UnitRules { enabled: true, ..Default::default() },
-                scenario_rules: ScenarioRules { victory_vp: 9, ..Default::default() },
-                ..Default::default()
-            }),
-            _ => None,
-        }
+        let length = match name {
+            "napoleonic-europe" | "napoleonic-europe-middle" => GameLength::Middle,
+            "napoleonic-europe-short" => GameLength::Short,
+            "napoleonic-europe-total" => GameLength::Total,
+            _ => return None,
+        };
+        Some(RulesConfig {
+            setup: SetupMode::Scenario,
+            scenario: Some("1805".into()),
+            card_bonus: CardBonus::Fixed,
+            max_rounds: 30,
+            naval: NavalRules { transport_capacity: 3, ..Default::default() },
+            forage: ForageRules { enabled: true, ..Default::default() },
+            marshals: MarshalRules { enabled: true, dead_stay_dead: true, ..Default::default() },
+            battles: BattleRules { enabled: true, ..Default::default() },
+            units: UnitRules { enabled: true, ..Default::default() },
+            scenario_rules: ScenarioRules { length: Some(length), reform_success: 0.9, ..Default::default() },
+            ..Default::default()
+        })
     }
 
     /// Parse a `--rules` argument: a preset name, or a JSON object of `RulesConfig` fields

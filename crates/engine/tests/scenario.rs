@@ -1,5 +1,6 @@
 //! Scenario setups (`SetupMode::Scenario`) on the Europe 1805 scenario: the fixed start, minor
-//! powers, trade-zone income and reforms (`docs/europe.md`, phase 1).
+//! powers, trade-zone income and reforms (`docs/europe.md`, phase 1), victory cities and game
+//! lengths (phase 3 and round 4), domestic unrest (round 4).
 
 use engine::rules::RulesConfig;
 use engine::*;
@@ -98,7 +99,7 @@ fn trade_zones_pay_their_controller() {
 
 #[test]
 fn reform_removes_the_penalty() {
-    let mut s = new_game();
+    let mut s = game_with(|r| r.scenario_rules.reform_success = 1.0);
     let russia = seat(&s, "Russia");
     let ottomans = seat(&s, "Ottomans");
     // Russia: 7 territories (3) + Russian Empire (5) - 2; Ottomans: 3 + 5 - 1.
@@ -211,8 +212,8 @@ fn pass_until(s: &mut GameState, dice: &mut RngDice, stop: impl Fn(&GameState) -
 
 #[test]
 fn victory_cities_count_and_sudden_death_wins() {
-    let mut s = new_game();
-    assert_eq!(s.rules.scenario_rules.victory_vp, 9);
+    let mut s = game_with(|r| r.scenario_rules.victory_vp = 9);
+    assert_eq!(s.rules.scenario_rules.sudden_death_vp(), Some(9));
     assert_eq!(s.vp_cities().len(), 16);
     assert_eq!(s.vp_total(), 16);
     let vp: Vec<u32> = ["France", "Britain", "Austria", "Prussia", "Russia", "Spain", "Ottomans"].iter().map(|n| s.vp(seat(&s, n))).collect();
@@ -250,7 +251,7 @@ fn turn_limit_places_by_vp_first() {
     let vps: Vec<u32> = r.placements.iter().map(|&p| s.vp(p)).collect();
     assert!(vps.windows(2).all(|w| w[0] >= w[1]), "{vps:?}");
     // Off: placements by territories as before.
-    let s2 = game_with(|r| r.scenario_rules.victory_vp = 0);
+    let s2 = game_with(|r| r.scenario_rules.length = None);
     assert_eq!(s2.vp(austria), 0);
     assert!(s2.vp_cities().is_empty());
 }
@@ -261,31 +262,6 @@ fn trade_vp_counts_trade_zones() {
     assert_eq!(s.vp(seat(&s, "Britain")), 4);
     assert_eq!(s.vp(seat(&s, "Spain")), 3);
     assert_eq!(s.vp_total(), 20);
-}
-
-#[test]
-fn colonies_pay_any_port_and_move_britains_fleet() {
-    let off = new_game();
-    let wi = sid(&off, "West Indies");
-    let atlantic = sid(&off, "North Atlantic");
-    let britain = seat(&off, "Britain");
-    assert!(off.ships.iter().all(|x| x.zone != wi));
-    assert_eq!(off.trade_income(britain), 3);
-    let mut s = game_with(|r| r.scenario_rules.colonies = true);
-    assert_eq!(s.ships.len(), off.ships.len());
-    assert!(s.ships.iter().any(|x| x.owner == britain && x.zone == wi));
-    assert!(s.ships.iter().all(|x| x.zone != atlantic));
-    // Channel and North Sea (1 each) plus the West Indies (2), no coast needed.
-    assert_eq!(s.trade_income(britain), 4);
-    assert_eq!(s.trade_zones().len(), 5);
-    // A Spanish raider alone there takes it; with both, nobody.
-    let spain = seat(&s, "Spain");
-    let id = s.next_ship_id;
-    s.next_ship_id += 1;
-    s.ships.push(Ship { id, owner: spain, kind: ShipKind::Fleet, zone: wi, cargo: 0, moves_left: 0, moved: false, loaded_turn: 0 });
-    assert_eq!(s.trade_income(britain), 2);
-    s.ships.retain(|x| !(x.owner == britain && x.zone == wi));
-    assert_eq!(s.trade_income(spain), 1 + 2);
 }
 
 #[test]
@@ -316,4 +292,298 @@ fn risky_reform_can_fail_and_costs_scale() {
     s.apply(Action::Reform, &mut dice, &mut ()).unwrap();
     assert!(!s.reformed[russia as usize]);
     assert_eq!(s.reinforcement(russia), 6);
+}
+
+#[test]
+fn game_lengths_and_preset_choices() {
+    use engine::rules::GameLength;
+    let r = RulesConfig::preset("napoleonic-europe").unwrap();
+    assert_eq!(r.scenario_rules.length, Some(GameLength::Middle));
+    assert_eq!(r.scenario_rules.reform_success, 0.9);
+    assert!(r.marshals.dead_stay_dead);
+    assert_eq!(r.marshals.battle_dice, 0);
+    assert!(!r.scenario_rules.unrest);
+    assert_eq!(RulesConfig::preset("napoleonic-europe-middle").unwrap(), r);
+    let short = RulesConfig::preset("napoleonic-europe-short").unwrap();
+    let total = RulesConfig::preset("napoleonic-europe-total").unwrap();
+    assert_eq!(
+        short.scenario_rules.sudden_death_vp(),
+        GameLength::Short.sudden_death_vp()
+    );
+    assert_eq!(
+        r.scenario_rules.sudden_death_vp(),
+        GameLength::Middle.sudden_death_vp()
+    );
+    assert!(short.scenario_rules.sudden_death_vp() < r.scenario_rules.sudden_death_vp());
+    assert_eq!(total.scenario_rules.sudden_death_vp(), None);
+    assert!(total.scenario_rules.cities_on());
+    let j = RulesConfig::parse_arg(
+        r#"{"preset": "napoleonic-europe", "scenario_rules": {"length": "short"}}"#,
+    )
+    .unwrap();
+    assert_eq!(j, short);
+    // An explicit threshold overrides the length (experiments, older logs).
+    let j = RulesConfig::parse_arg(
+        r#"{"preset": "napoleonic-europe-total", "scenario_rules": {"victory_vp": 9}}"#,
+    )
+    .unwrap();
+    assert_eq!(j.scenario_rules.sudden_death_vp(), Some(9));
+    assert!(RulesConfig::parse_arg(
+        r#"{"preset": "napoleonic-europe", "scenario_rules": {"length": "long"}}"#
+    )
+    .is_err());
+}
+
+#[test]
+fn total_domination_has_no_sudden_death_but_places_by_vp() {
+    let mut s = game_with(|r| {
+        r.scenario_rules.length = Some(engine::rules::GameLength::Total);
+        r.max_rounds = 2;
+    });
+    let france = seat(&s, "France");
+    for t in [
+        "Papal States",
+        "Naples",
+        "Bavaria",
+        "Denmark",
+        "Warsaw",
+        "Brandenburg",
+        "Austria",
+        "Muscovy",
+    ] {
+        give(&mut s, t, france);
+    }
+    assert_eq!(s.vp(france), 11);
+    let mut dice = RngDice::for_game(3);
+    pass_until(&mut s, &mut dice, |_| false);
+    let r = s.result.clone().unwrap();
+    assert_eq!(
+        (r.reason, r.placements[0], r.rounds),
+        (EndReason::TurnLimit, france, 3)
+    );
+}
+
+fn unrest_game() -> GameState {
+    game_with(|r| r.scenario_rules.unrest = true)
+}
+
+/// Plays first-legal moves (placing everything, never appeasing) to the start of `p`'s next
+/// Reinforce phase, collecting events.
+fn pass_to(s: &mut GameState, dice: &mut RngDice, p: PlayerId, ev: &mut Vec<Event>) {
+    loop {
+        let legal = s.legal_actions();
+        let a = legal
+            .iter()
+            .copied()
+            .find(|a| matches!(a, Action::Place { count, .. } if *count == s.pool))
+            .or_else(|| legal.iter().copied().find(|a| matches!(a, Action::EndAttack | Action::EndTurn)))
+            .unwrap_or(legal[0]);
+        assert!(!matches!(a, Action::Appease { .. }));
+        s.apply(a, dice, ev).unwrap();
+        if s.current == p && s.phase == Phase::Reinforce || s.is_over() {
+            return;
+        }
+    }
+}
+
+fn revolts(ev: &[Event]) -> Vec<(TerritoryId, u32)> {
+    ev.iter()
+        .filter_map(|e| match e {
+            Event::Revolt { territory, lost, .. } => Some((*territory, *lost)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn unrest_is_off_by_default_and_rebels_sleep() {
+    let mut s = new_game();
+    let britain = seat(&s, "Britain");
+    let rebels = seat(&s, "Radicals");
+    let sc = s.scenario.clone().unwrap();
+    assert_eq!(sc.seats(), 16);
+    assert!(sc.rebels[rebels as usize] && s.is_minor(rebels));
+    assert_eq!(sc.unrest[britain as usize].as_ref().unwrap().1, rebels);
+    assert_eq!(sc.home[rebels as usize], sc.home[britain as usize]);
+    assert!(!s.alive[rebels as usize]);
+    assert_eq!(s.territory_count[rebels as usize], 0);
+    let mut dice = RngDice::for_game(1);
+    let mut ev = Vec::new();
+    pass_to(&mut s, &mut dice, britain, &mut ev);
+    pass_to(&mut s, &mut dice, britain, &mut ev);
+    assert!(!ev.iter().any(|e| matches!(e, Event::Unrest { .. } | Event::Revolt { .. })));
+    assert_eq!(s.unrest[britain as usize], 0);
+    assert!(!s.legal_actions().iter().any(|a| matches!(a, Action::Appease { .. })));
+    // Rebels never get a turn.
+    assert!(!ev.iter().any(|e| matches!(e, Event::TurnStarted { player, .. } if *player == rebels)));
+}
+
+#[test]
+fn unrest_rises_each_british_turn_and_appeasing_lowers_it() {
+    let mut s = unrest_game();
+    let britain = seat(&s, "Britain");
+    let mut dice = RngDice::for_game(1);
+    let mut ev = Vec::new();
+    pass_to(&mut s, &mut dice, britain, &mut ev);
+    // Britain (8) doesn't lead France (9) at the start: a rise of 1, at the start of its turn.
+    assert!(ev.contains(&Event::Unrest { player: britain, rise: 1, level: 1, leader: false }), "{ev:?}");
+    assert_eq!(s.unrest[britain as usize], 1);
+    assert_eq!(s.unrest_rise(britain), 1);
+    assert_eq!(s.appease_needed(britain), 0);
+    let legal = s.legal_actions();
+    assert!(legal.contains(&Action::Appease { amount: 1 }), "paying ahead is allowed");
+    assert!(!legal.iter().any(|a| matches!(a, Action::Appease { amount } if *amount > 1)));
+    ev.clear();
+    pass_to(&mut s, &mut dice, britain, &mut ev);
+    assert_eq!(s.unrest[britain as usize], 2);
+    // At the threshold (6) or above, paying brings it back under before the turn ends.
+    s.unrest[britain as usize] = 7;
+    assert_eq!(s.appease_needed(britain), 2);
+    let legal = s.legal_actions();
+    for amount in [1, 2, 7.min(s.pool)] {
+        assert!(legal.contains(&Action::Appease { amount }), "{amount}");
+    }
+    assert!(s.check(&Action::Appease { amount: 0 }).is_err());
+    assert!(s.check(&Action::Appease { amount: 8 }).is_err());
+    let pool = s.pool;
+    let mut ev = Vec::new();
+    s.apply(Action::Appease { amount: 2 }, &mut dice, &mut ev).unwrap();
+    assert_eq!(s.pool, pool - 2);
+    assert_eq!(s.unrest[britain as usize], 5);
+    assert!(ev.contains(&Event::Appeased { player: britain, amount: 2, level: 5 }));
+    assert_eq!(s.appease_needed(britain), 0);
+    // No revolt at the end of the turn; the next turn starts with a rise.
+    let mut ev = Vec::new();
+    pass_to(&mut s, &mut dice, britain, &mut ev);
+    assert!(revolts(&ev).is_empty());
+    assert!(s.unrest[britain as usize] > 5);
+}
+
+#[test]
+fn unrest_rises_faster_for_the_income_leader() {
+    let mut s = unrest_game();
+    let britain = seat(&s, "Britain");
+    s.reformed.iter_mut().for_each(|r| *r = true);
+    for t in ["Holland", "Brabant and Flanders", "Andalusia", "Portugal", "Sardinia", "Sicily", "Naples", "Norway"] {
+        give(&mut s, t, britain);
+    }
+    assert!(s.income_leader(britain));
+    assert_eq!(s.unrest_rise(britain), 2);
+    let mut dice = RngDice::for_game(1);
+    let mut ev = Vec::new();
+    pass_to(&mut s, &mut dice, britain, &mut ev);
+    assert!(ev.contains(&Event::Unrest { player: britain, rise: 2, level: 2, leader: true }), "{ev:?}");
+}
+
+#[test]
+fn revolt_hands_a_home_territory_without_a_marshal_to_the_rebels() {
+    let mut picked = std::collections::BTreeSet::new();
+    for seed in 0..12 {
+        let run = |seed: u64| {
+            let mut s = unrest_game();
+            let britain = seat(&s, "Britain");
+            let mut dice = RngDice::for_game(seed);
+            let mut ev = Vec::new();
+            pass_to(&mut s, &mut dice, britain, &mut ev);
+            let cands = s.revolt_candidates(britain);
+            // Not appeased at the threshold: a revolt at the end of the turn.
+            s.unrest[britain as usize] = 6;
+            ev.clear();
+            pass_to(&mut s, &mut dice, britain, &mut ev);
+            (s, cands, ev)
+        };
+        let (s, cands, ev) = run(seed);
+        let britain = seat(&s, "Britain");
+        let rebels = seat(&s, "Radicals");
+        let names: Vec<&str> = cands.iter().map(|&t| s.map.territory_name(t)).collect();
+        // Wellington and Moore keep order in Southern and Northern England.
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(!names.contains(&"Southern England") && !names.contains(&"Northern England"));
+        let rv = revolts(&ev);
+        assert_eq!(rv.len(), 1, "{ev:?}");
+        let (t, lost) = rv[0];
+        assert!(cands.contains(&t) && lost >= 1);
+        assert!(ev.contains(&Event::Revolt { player: britain, rebels, territory: t, armies: 3, lost }));
+        assert!(s.alive[rebels as usize]);
+        // Unrest dropped to 0, then rose again at the start of Britain's next turn.
+        assert_eq!(s.unrest[britain as usize], s.unrest_rise(britain).min(s.unrest[britain as usize]));
+        assert!(s.unrest[britain as usize] <= 2);
+        // The rebels woke up and played a minor turn (income 1: one home territory, halved up).
+        assert!(ev.iter().any(|e| matches!(e, Event::TurnStarted { player, reinforcements: 1, .. } if *player == rebels)), "{ev:?}");
+        assert!(s.owned_by(rebels).count() >= 1);
+        picked.insert(t);
+        // Same seed, same revolt.
+        assert_eq!(run(seed).2, ev);
+    }
+    assert!(picked.len() >= 2, "revolts pick territories on the dice: {picked:?}");
+}
+
+#[test]
+fn no_revolt_while_marshals_hold_every_home_territory() {
+    let mut s = unrest_game();
+    let britain = seat(&s, "Britain");
+    let france = seat(&s, "France");
+    for t in ["Scotland", "Ireland", "Wales"] {
+        give(&mut s, t, france);
+    }
+    assert!(s.revolt_candidates(britain).is_empty());
+    let mut dice = RngDice::for_game(1);
+    let mut ev = Vec::new();
+    pass_to(&mut s, &mut dice, britain, &mut ev);
+    s.unrest[britain as usize] = 7;
+    ev.clear();
+    pass_to(&mut s, &mut dice, britain, &mut ev);
+    assert!(revolts(&ev).is_empty());
+    assert!(s.unrest[britain as usize] > 7, "unrest stays high");
+}
+
+#[test]
+fn a_revolt_of_the_last_territory_eliminates_britain() {
+    let mut s = unrest_game();
+    let britain = seat(&s, "Britain");
+    let rebels = seat(&s, "Radicals");
+    let france = seat(&s, "France");
+    let mut dice = RngDice::for_game(1);
+    let mut ev = Vec::new();
+    pass_to(&mut s, &mut dice, britain, &mut ev);
+    // Britain keeps only Wales (no marshal: Wellington and Moore are away).
+    for t in ["Scotland", "Ireland", "Southern England", "Northern England"] {
+        give(&mut s, t, france);
+    }
+    s.marshals.iter_mut().filter(|m| m.owner == britain).for_each(|m| m.territory = None);
+    s.unrest[britain as usize] = 6;
+    s.pool = 0;
+    s.phase = Phase::Attack;
+    ev.clear();
+    pass_to(&mut s, &mut dice, france, &mut ev);
+    let wales = tid(&s, "Wales");
+    assert_eq!(revolts(&ev).first().map(|r| r.0), Some(wales));
+    assert!(ev.contains(&Event::Eliminated { player: britain, by: rebels, cards_taken: 0 }));
+    assert!(!s.alive[britain as usize]);
+    assert!(s.hands[britain as usize].is_empty());
+    assert!(s.ships.iter().all(|x| x.owner != britain));
+}
+
+#[test]
+fn random_games_with_unrest_finish_and_place_majors_only() {
+    let mut revolts = 0;
+    for seed in 0..10 {
+        let mut s = unrest_game();
+        let mut dice = RngDice::for_game(seed);
+        let mut rng = Rng::new(seed + 7);
+        let mut steps = 0;
+        while !s.is_over() && steps < 200_000 {
+            let legal = s.legal_actions();
+            let a = legal[rng.below(legal.len() as u32) as usize];
+            let mut ev = Vec::new();
+            s.apply(a, &mut dice, &mut ev).unwrap();
+            revolts += ev.iter().filter(|e| matches!(e, Event::Revolt { .. })).count();
+            steps += 1;
+        }
+        assert!(s.is_over());
+        let r = s.result.clone().unwrap();
+        assert_eq!(r.placements.len(), 7);
+        assert!(r.placements.iter().all(|&p| !s.is_minor(p)));
+    }
+    assert!(revolts > 0, "random play doesn't appease enough to avoid every revolt");
 }

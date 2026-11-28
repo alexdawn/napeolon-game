@@ -139,6 +139,8 @@ pub struct GameState {
     /// Scenario reforms: seats that have reformed (their income penalty is gone). Empty
     /// without a scenario.
     pub reformed: Vec<bool>,
+    /// Domestic unrest level per seat (`scenario_rules.unrest`). Empty without a scenario.
+    pub unrest: Vec<u32>,
 }
 
 /// Read-only view given to agents. For now it shows the whole state; it exists so hidden
@@ -211,6 +213,9 @@ impl GameState {
             None => vec![1; n],
         };
         let reformed = if scenario.is_some() { vec![false; np] } else { Vec::new() };
+        let unrest = if scenario.is_some() { vec![0; np] } else { Vec::new() };
+        // Rebel seats sleep (not alive) until a revolt gives them a territory.
+        let alive: Vec<bool> = (0..np).map(|p| !scenario.as_ref().is_some_and(|sc| sc.rebels[p])).collect();
         let deck = cards::build_deck(&map, rules.wild_cards);
 
         let mut s = GameState {
@@ -220,7 +225,7 @@ impl GameState {
             owner,
             armies,
             territory_count,
-            alive: vec![true; np],
+            alive,
             current: 0,
             phase: Phase::SetupPlace,
             pool: 0,
@@ -243,6 +248,7 @@ impl GameState {
             artillery: Vec::new(),
             scenario,
             reformed,
+            unrest,
         };
         if s.rules.units.enabled {
             s.cavalry = vec![0; n];
@@ -355,51 +361,27 @@ impl GameState {
 
     /// Trade zones `p` gains income from now: it controls the zone and owns a territory on
     /// its coast. (Income is computed at the start of the turn, so that's when it counts.)
-    /// Colonial zones (in play with `scenario_rules.colonies`) need a port anywhere instead.
     pub fn trade_zones_of(&self, p: PlayerId) -> impl Iterator<Item = (SeaId, u32)> + '_ {
-        let colonies = self.rules.scenario_rules.colonies;
-        let normal = self.scenario.iter().flat_map(|sc| sc.trade.iter().copied()).filter(move |&(z, _)| {
-            self.zone_controller(z) == Some(p) && self.map.sea_coasts(z).iter().any(|&t| self.owner[t as usize] == p)
-        });
-        let colonial = self
-            .scenario
+        self.scenario
             .iter()
-            .filter(move |_| colonies)
-            .flat_map(|sc| sc.colonies.iter().copied())
-            .filter(move |&(z, _)| self.zone_controller(z) == Some(p) && self.has_port(p));
-        normal.chain(colonial)
+            .flat_map(|sc| sc.trade.iter().copied())
+            .filter(move |&(z, _)| self.zone_controller(z) == Some(p) && self.trade_port(p, z))
     }
 
-    /// Could `p` collect trade zone `z` if it controlled it (a coast on it, or for a colony
-    /// any port)?
+    /// Could `p` collect trade zone `z` if it controlled it (a coast on it)?
     pub fn trade_port(&self, p: PlayerId, z: SeaId) -> bool {
-        let colony = self.scenario.as_ref().is_some_and(|sc| sc.colonies.iter().any(|c| c.0 == z));
-        if colony {
-            self.has_port(p)
-        } else {
-            self.map.sea_coasts(z).iter().any(|&t| self.owner[t as usize] == p)
-        }
+        self.map.sea_coasts(z).iter().any(|&t| self.owner[t as usize] == p)
     }
 
-    /// Every trade zone in play (trade zones, plus colonies when they are on): (sea, income).
+    /// Every trade zone of the scenario: (sea, income).
     pub fn trade_zones(&self) -> Vec<(SeaId, u32)> {
-        let Some(sc) = &self.scenario else { return Vec::new() };
-        let mut v = sc.trade.clone();
-        if self.rules.scenario_rules.colonies {
-            v.extend(sc.colonies.iter().copied());
-        }
-        v
+        self.scenario.as_ref().map(|sc| sc.trade.clone()).unwrap_or_default()
     }
 
-    /// Does `p` own a coastal territory?
-    pub fn has_port(&self, p: PlayerId) -> bool {
-        self.map.territory_ids().any(|t| self.owner[t as usize] == p && !self.map.coast_seas(t).is_empty())
-    }
-
-    /// Victory cities in play (`scenario_rules.victory_vp` > 0): the scenario's city territories.
+    /// Victory cities in play (`scenario_rules.cities_on()`): the scenario's city territories.
     pub fn vp_cities(&self) -> &[TerritoryId] {
         match &self.scenario {
-            Some(sc) if self.rules.scenario_rules.victory_vp > 0 => &sc.vp_cities,
+            Some(sc) if self.rules.scenario_rules.cities_on() => &sc.vp_cities,
             _ => &[],
         }
     }
@@ -408,7 +390,7 @@ impl GameState {
     /// income from. 0 when victory cities are off.
     pub fn vp(&self, p: PlayerId) -> u32 {
         let r = &self.rules.scenario_rules;
-        if r.victory_vp == 0 || self.scenario.is_none() {
+        if !r.cities_on() || self.scenario.is_none() {
             return 0;
         }
         let cities = self.vp_cities().iter().filter(|&&t| self.owner[t as usize] == p).count() as u32;
@@ -419,7 +401,7 @@ impl GameState {
     /// All VP in play (cities plus trade zones times `trade_vp`).
     pub fn vp_total(&self) -> u32 {
         let r = &self.rules.scenario_rules;
-        if r.victory_vp == 0 || self.scenario.is_none() {
+        if !r.cities_on() || self.scenario.is_none() {
             return 0;
         }
         self.vp_cities().len() as u32 + r.trade_vp * self.trade_zones().len() as u32
@@ -462,12 +444,7 @@ impl GameState {
             }
         }
         if self.map.has_seas() {
-            let colonies = self.rules.scenario_rules.colonies;
-            for (i, &(p, kind, zone)) in sc.ships.iter().enumerate() {
-                let zone = match sc.ship_colonial[i] {
-                    Some(c) if colonies => c,
-                    _ => zone,
-                };
+            for &(p, kind, zone) in sc.ships.iter() {
                 let id = self.next_ship_id;
                 self.next_ship_id += 1;
                 self.ships.push(Ship { id, owner: p, kind, zone, cargo: 0, moves_left: 0, moved: false, loaded_turn: 0 });
@@ -576,6 +553,18 @@ impl GameState {
                     self.push_level_ups(out);
                     if self.reform_open(p).is_some_and(|r| self.pool >= r.cost) {
                         out.push(Action::Reform);
+                    }
+                    let most = self.appease_max(p);
+                    if most > 0 {
+                        // 1, enough to be safe this turn, and all that can be paid.
+                        let safe = self.appease_needed(p).min(most);
+                        out.push(Action::Appease { amount: 1 });
+                        if safe > 1 {
+                            out.push(Action::Appease { amount: safe });
+                        }
+                        if most > safe.max(1) {
+                            out.push(Action::Appease { amount: most });
+                        }
                     }
                 }
             }
@@ -928,6 +917,15 @@ impl GameState {
                 Ok(())
             }
             (Phase::Attack, Action::EndAttack) => Ok(()),
+            (Phase::Reinforce | Phase::PlaceAfterTrade, Action::Appease { amount }) => {
+                if self.phase == Phase::Reinforce && self.hands[p as usize].len() >= self.rules.forced_trade_hand {
+                    err("must trade cards first")
+                } else if amount == 0 || amount > self.appease_max(p) {
+                    err("bad appease amount")
+                } else {
+                    Ok(())
+                }
+            }
             (Phase::Reinforce | Phase::PlaceAfterTrade, Action::Reform) => {
                 if self.phase == Phase::Reinforce && self.hands[p as usize].len() >= self.rules.forced_trade_hand {
                     err("must trade cards first")
@@ -1212,6 +1210,15 @@ impl GameState {
                     self.phase = Phase::Attack;
                 }
             }
+            (_, Action::Appease { amount }) => {
+                self.pool -= amount;
+                self.unrest[p as usize] -= amount;
+                let level = self.unrest[p as usize];
+                sink.emit(|| Event::Appeased { player: p, amount, level });
+                if self.pool == 0 {
+                    self.phase = Phase::Attack;
+                }
+            }
             (_, Action::Build { zone, ship_kind: kind }) => {
                 self.pool -= self.ship_cost(kind);
                 let id = self.next_ship_id;
@@ -1469,28 +1476,125 @@ impl GameState {
             self.lose_marshal(m, sink);
         }
         if self.territory_count[prev as usize] == 0 {
-            self.alive[prev as usize] = false;
-            self.elimination_order.push(prev);
-            let taken = std::mem::take(&mut self.hands[prev as usize]);
-            let n = if self.is_minor(p) { 0 } else { taken.len() as u32 };
-            if self.is_minor(p) {
-                // Minor powers hold no cards: an eliminated player's go to the discard pile
-                // (`cards_taken` is 0).
-                self.discard.extend(taken);
-            } else {
-                self.hands[p as usize].extend(taken);
-            }
-            sink.emit(|| Event::Eliminated { player: prev, by: p, cards_taken: n });
-            self.sink_ships(|sh| sh.owner == prev, sink);
-            for m in self.marshals.iter_mut().filter(|m| m.owner == prev) {
-                m.territory = None;
-                m.set_kinds(&[0; 3]);
-                m.away = u8::MAX;
-            }
-            // The game is won when one major power is left (minor powers don't count).
-            return (0..self.num_players).filter(|&q| self.alive[q as usize] && !self.is_minor(q)).count() == 1;
+            return self.eliminate(prev, p, sink);
         }
         false
+    }
+
+    /// `prev` has lost its last territory to `by`. Returns true if one major power is left.
+    fn eliminate<S: EventSink>(&mut self, prev: PlayerId, by: PlayerId, sink: &mut S) -> bool {
+        self.alive[prev as usize] = false;
+        self.elimination_order.push(prev);
+        let taken = std::mem::take(&mut self.hands[prev as usize]);
+        let n = if self.is_minor(by) { 0 } else { taken.len() as u32 };
+        if self.is_minor(by) {
+            // Minor powers hold no cards: an eliminated player's go to the discard pile
+            // (`cards_taken` is 0).
+            self.discard.extend(taken);
+        } else {
+            self.hands[by as usize].extend(taken);
+        }
+        sink.emit(|| Event::Eliminated { player: prev, by, cards_taken: n });
+        self.sink_ships(|sh| sh.owner == prev, sink);
+        for m in self.marshals.iter_mut().filter(|m| m.owner == prev) {
+            m.territory = None;
+            m.set_kinds(&[0; 3]);
+            m.away = u8::MAX;
+        }
+        // The game is won when one major power is left (minor powers don't count).
+        (0..self.num_players).filter(|&q| self.alive[q as usize] && !self.is_minor(q)).count() == 1
+    }
+
+    // ------------------------------------------------------------------ domestic unrest
+
+    /// `p`'s unrest rule and rebel seat, when `scenario_rules.unrest` is on and `p` has one.
+    pub fn unrest_rule(&self, p: PlayerId) -> Option<&(crate::scenario::UnrestDef, PlayerId)> {
+        if !self.rules.scenario_rules.unrest {
+            return None;
+        }
+        self.scenario.as_ref()?.unrest[p as usize].as_ref()
+    }
+
+    /// Does `p` have the highest income of the living major powers (ties count)?
+    pub fn income_leader(&self, p: PlayerId) -> bool {
+        let mine = self.reinforcement(p);
+        (0..self.num_players)
+            .filter(|&q| q != p && self.alive[q as usize] && !self.is_minor(q))
+            .all(|q| self.reinforcement(q) <= mine)
+    }
+
+    /// How much `p`'s unrest would rise at the start of a turn now (0 without the rule).
+    pub fn unrest_rise(&self, p: PlayerId) -> u32 {
+        match self.unrest_rule(p) {
+            Some((u, _)) => u.rise + if self.income_leader(p) { u.leader_rise } else { 0 },
+            None => 0,
+        }
+    }
+
+    /// Points `p` must pay this turn so its unrest is below the threshold at the end of it.
+    pub fn appease_needed(&self, p: PlayerId) -> u32 {
+        match self.unrest_rule(p) {
+            Some((u, _)) => (self.unrest[p as usize] + 1).saturating_sub(u.threshold),
+            None => 0,
+        }
+    }
+
+    /// The most `p` can pay now (`Action::Appease`): its unrest, at most its pool.
+    pub fn appease_max(&self, p: PlayerId) -> u32 {
+        if self.unrest_rule(p).is_none() {
+            return 0;
+        }
+        self.unrest[p as usize].min(self.pool)
+    }
+
+    /// Home territories of `p` that can revolt: held by `p`, with no marshal of `p` there.
+    pub fn revolt_candidates(&self, p: PlayerId) -> Vec<TerritoryId> {
+        let Some(sc) = &self.scenario else { return Vec::new() };
+        sc.home[p as usize]
+            .iter()
+            .copied()
+            .filter(|&t| self.owner[t as usize] == p && !self.marshals.iter().any(|m| m.owner == p && m.territory == Some(t)))
+            .collect()
+    }
+
+    /// Start of `p`'s turn: unrest rises (by more for the income leader), so the turn knows
+    /// exactly what it must pay before the end-of-turn check.
+    fn unrest_rise_now<S: EventSink>(&mut self, p: PlayerId, sink: &mut S) {
+        let Some((u, _)) = self.unrest_rule(p) else { return };
+        let leader = self.income_leader(p);
+        let rise = u.rise + if leader { u.leader_rise } else { 0 };
+        self.unrest[p as usize] += rise;
+        let level = self.unrest[p as usize];
+        sink.emit(|| Event::Unrest { player: p, rise, level, leader });
+    }
+
+    /// End of `p`'s turn: at the threshold a home territory without a marshal of `p` revolts
+    /// (picked on the dice). Returns true if the game is decided (a revolt took `p`'s last
+    /// territory and one major power is left).
+    fn unrest_step<D: Dice + ?Sized, S: EventSink>(&mut self, p: PlayerId, dice: &mut D, sink: &mut S) -> bool {
+        let Some((u, rebels)) = self.unrest_rule(p).cloned() else { return false };
+        if self.unrest[p as usize] < u.threshold {
+            return false;
+        }
+        let cands = self.revolt_candidates(p);
+        if cands.is_empty() {
+            // Every home territory still held has a marshal keeping order: no revolt yet.
+            return false;
+        }
+        let t = cands[dice.below(cands.len() as u32) as usize];
+        let lost = self.armies[t as usize];
+        self.owner[t as usize] = rebels;
+        self.territory_count[p as usize] -= 1;
+        self.territory_count[rebels as usize] += 1;
+        self.armies[t as usize] = u.armies;
+        if self.units_on() {
+            self.cavalry[t as usize] = 0;
+            self.artillery[t as usize] = 0;
+        }
+        self.alive[rebels as usize] = true;
+        self.unrest[p as usize] = 0;
+        sink.emit(|| Event::Revolt { player: p, rebels, territory: t, armies: u.armies, lost });
+        self.territory_count[p as usize] == 0 && self.eliminate(p, rebels, sink)
     }
 
     fn conquer<S: EventSink>(&mut self, from: TerritoryId, to: TerritoryId, min: u32, sink: &mut S) {
@@ -1566,6 +1670,7 @@ impl GameState {
         }
         let (turn, round, pool) = (self.turn, self.round, self.pool);
         sink.emit(|| Event::TurnStarted { player: p, turn, round, reinforcements: pool });
+        self.unrest_rise_now(p, sink);
         if self.scenario.is_some() {
             for (zone, amount) in self.trade_zones_of(p) {
                 sink.emit(|| Event::TradeIncome { player: p, zone, amount });
@@ -1642,6 +1747,11 @@ impl GameState {
                 self.hands[p as usize].push(card);
                 sink.emit(|| Event::CardDrawn { player: p, card });
             }
+        }
+        // Domestic unrest: after the card, so an eliminated player's hand includes it.
+        if self.unrest_step(p, dice, sink) {
+            self.finish(EndReason::Conquest, sink);
+            return;
         }
         let np = self.num_players;
         let next = (1..=np).map(|i| (p + i) % np).find(|&q| self.alive[q as usize]).unwrap();
@@ -3039,10 +3149,10 @@ impl GameState {
     }
 
     /// Victory cities: the major power with the most VP among those holding at least
-    /// `victory_vp` (ties by territories, armies, seat), if any.
+    /// the sudden-death VP (ties by territories, armies, seat), if any.
     fn sudden_death(&self) -> Option<PlayerId> {
-        let need = self.rules.scenario_rules.victory_vp;
-        if need == 0 || self.scenario.is_none() {
+        let need = self.rules.scenario_rules.sudden_death_vp()?;
+        if self.scenario.is_none() {
             return None;
         }
         let stats = self.stats();

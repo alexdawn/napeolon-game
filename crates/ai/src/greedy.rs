@@ -151,7 +151,7 @@ pub struct GreedyConfig {
     /// less if the conquered territory itself becomes a border. 0 is off.
     #[serde(skip_serializing_if = "is_zero_f")]
     pub compact_weight: f64,
-    /// Victory cities (scenario rule `victory_vp`): a city is worth this many territories
+    /// Victory cities (scenario rules `length` or `victory_vp`): a city is worth this many territories
     /// more as a target, and its defence pressure counts `1 + vp_weight / 3` times. Taking
     /// the city that reaches the sudden-death VP, or one from a player at it, is worth
     /// `VP_DECISIVE` more. Only matters when victory cities are in play.
@@ -379,7 +379,7 @@ impl GreedyAgent {
         }
         if self.cfg.vp_weight != 0.0 && s.vp_cities().contains(&to) {
             v += self.cfg.vp_weight;
-            let need = s.rules.scenario_rules.victory_vp;
+            let need = s.rules.scenario_rules.sudden_death_vp().unwrap_or(u32::MAX);
             if s.vp(me) + 1 >= need || (!s.is_minor(owner) && s.vp(owner) >= need) {
                 v += VP_DECISIVE;
                 say(&|| "decides victory cities".into());
@@ -755,7 +755,7 @@ impl GreedyAgent {
         }
         // Scenario reforms: before an invasion plan spends the pool (after any trade).
         if matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) && best_trade(s, legal).is_none() {
-            if let Some(r) = crate::util::reform_action(s, legal) {
+            if let Some(r) = crate::util::appease_action(s, legal).or_else(|| crate::util::reform_action(s, legal)) {
                 return Choice::Fixed(r);
             }
         }
@@ -782,7 +782,7 @@ impl GreedyAgent {
                 if let Some(t) = best_trade(s, legal) {
                     return Choice::Fixed(t);
                 }
-                if let Some(r) = crate::util::reform_action(s, legal) {
+                if let Some(r) = crate::util::appease_action(s, legal).or_else(|| crate::util::reform_action(s, legal)) {
                     return Choice::Fixed(r);
                 }
                 if let Some(r) = self.raise_action(s, legal) {
@@ -791,7 +791,7 @@ impl GreedyAgent {
                 Choice::Scored(self.placement_candidates(s, legal, s.pool, explain))
             }
             Phase::PlaceAfterTrade => {
-                if let Some(r) = crate::util::reform_action(s, legal) {
+                if let Some(r) = crate::util::appease_action(s, legal).or_else(|| crate::util::reform_action(s, legal)) {
                     return Choice::Fixed(r);
                 }
                 if let Some(r) = self.raise_action(s, legal) {
@@ -851,8 +851,16 @@ impl GreedyAgent {
             _ => Vec::new(),
         };
         let reform = if trade.is_none() { crate::util::reform_action(s, legal) } else { None };
+        let appease = if trade.is_none() { crate::util::appease_action(s, legal) } else { None };
         for &a in legal {
             let score = match a {
+                Action::Appease { .. } => {
+                    if Some(a) == appease {
+                        TRADE_SCORE
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
                 Action::Reform => {
                     if reform.is_some() {
                         TRADE_SCORE

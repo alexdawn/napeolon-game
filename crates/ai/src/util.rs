@@ -78,6 +78,7 @@ pub fn fmt_action(s: &GameState, a: &Action) -> String {
         Action::OccupyUnits { units } => format!("occupy with {}", fmt_kinds(units)),
         Action::FortifyUnits { from, to, units } => format!("fortify {} {} -> {}", fmt_kinds(units), n(from), n(to)),
         Action::Reform => "reform".into(),
+        Action::Appease { amount } => format!("appease {amount}"),
     }
 }
 
@@ -104,6 +105,21 @@ pub fn hand_armies(s: &GameState, p: PlayerId) -> f64 {
             .unwrap_or(7),
     };
     hand.len() as f64 * value as f64 / 3.0
+}
+
+/// The heuristic agents' unrest rule (scenarios, `scenario_rules.unrest`): pay exactly what
+/// brings unrest below the revolt threshold before the turn ends, when the pool covers it and a revolt
+/// could happen (a home territory without a marshal). A revolt costs a territory and its
+/// garrison, far more than the point or two a turn this costs; if the pool can't cover it,
+/// the revolt comes anyway (it resets unrest to 0), so nothing is paid.
+pub fn appease_action(s: &GameState, legal: &[Action]) -> Option<Action> {
+    let p = s.current;
+    let need = s.appease_needed(p);
+    if need == 0 || s.revolt_candidates(p).is_empty() {
+        return None;
+    }
+    let a = Action::Appease { amount: need };
+    legal.contains(&a).then_some(a)
 }
 
 /// Rounds of income a reform is expected to pay back over, at most (`reform_action`).

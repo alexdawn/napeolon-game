@@ -9,7 +9,9 @@ retaken, goal territories taken, minors eliminated; trade income: per zone, the 
 starting holder gained it and the turns others did; reforms: share of games and the round;
 Britain invaded (a British Isles territory taken). Phase 3: how games end (victory cities,
 conquest, turn limit) and who wins by sudden death; final VP per nation; reform attempts and
-failures (risky reform); marshals killed and army battles per game.
+failures (risky reform); marshals killed and army battles per game. Round 4: domestic unrest
+(points paid to appease, revolts, rebel territories, Britain retaking them or the rebels
+spreading) and invasions of Britain by major powers (games and territories taken).
 """
 import json
 import os
@@ -36,7 +38,8 @@ def game(path):
     owner = None
     g = {"battles_on_minor": 0, "minor_taken": 0, "minor_retaken": 0, "minor_goal": 0, "minor_elim": 0,
          "trade": Counter(), "reforms": [], "reform_fails": [], "britain_invaded": 0, "minor_lost_by": Counter(),
-         "killed": 0, "captured": 0, "army_battles": 0}
+         "killed": 0, "captured": 0, "army_battles": 0, "britain_invasions": 0, "appeased": Counter(),
+         "revolts": [], "rebels_spread": 0, "rebels_retaken": 0, "rebels_elim_britain": 0, "rebels_lost_to_majors": 0}
     with open_log(path) as f:
         for line in f:
             v = json.loads(line)
@@ -51,6 +54,8 @@ def game(path):
                     home[o].add(ter)
                 nations = v.get("nations") or []
                 minor = [bool(n.get("minor")) for n in nations]
+                rebels = [bool(n.get("rebels")) for n in nations]
+                britain = next((i for i, n in enumerate(nations) if n["name"] == "Britain"), None)
                 start_trade = {}
             elif t == "action":
                 for e in v["events"]:
@@ -65,19 +70,35 @@ def game(path):
                         prev, p, ter = e["previous_owner"], e["player"], e["to"]
                         if k == "landed" and minor[prev]:
                             g["battles_on_minor"] += 1
-                        if minor[prev] and not minor[p]:
+                        if minor[prev] and not rebels[prev] and not minor[p]:
                             g["minor_taken"] += 1
                             g["minor_lost_by"][nations[p]["name"]] += 1
-                        if minor[p]:
+                        if minor[p] and not rebels[p]:
                             if ter in home[p]:
                                 g["minor_retaken"] += 1
                             else:
                                 g["minor_goal"] += 1
-                        if nations[prev]["name"] == "Britain" and p != prev and ter in home[prev]:
+                        # Invaded: a major power takes a British Isles territory (from Britain, or
+                        # from rebels holding it); rebels spreading or Britain retaking don't count.
+                        if britain is not None and ter in home[britain] and p != britain and not minor[p]:
                             g["britain_invaded"] = 1
+                            g["britain_invasions"] += 1
+                            if rebels[prev]:
+                                g["rebels_lost_to_majors"] += 1
+                        if rebels[p] and prev == britain:
+                            g["rebels_spread"] += 1
+                        if rebels[prev] and p == britain:
+                            g["rebels_retaken"] += 1
                         owner[ter] = p
-                    elif k == "eliminated" and minor[e["player"]]:
+                    elif k == "eliminated" and minor[e["player"]] and not rebels[e["player"]]:
                         g["minor_elim"] += 1
+                    elif k == "eliminated" and rebels[e["by"]]:
+                        g["rebels_elim_britain"] += 1
+                    elif k == "appeased":
+                        g["appeased"][e["player"]] += e["amount"]
+                    elif k == "revolt":
+                        g["revolts"].append((e["player"], v["round"]))
+                        owner[e["territory"]] = e["rebels"]
                     elif k == "trade_income":
                         g["trade"][(e["zone"], nations[e["player"]]["name"])] += 1
                     elif k == "reformed":
@@ -92,6 +113,7 @@ def game(path):
         return None
     g["nations"] = [n["name"] for n in setup["nations"]]
     g["minor"] = minor
+    g["rebels"] = rebels
     g["agents"] = [p["name"].rsplit("#", 1)[0] for p in header["players"]]
     g["result"] = result
     g["zones"] = {z["zone"] for z in setup.get("trade_zones", [])}
@@ -99,6 +121,8 @@ def game(path):
     cities = [c["territory"] for c in setup.get("victory_cities", [])]
     g["vp"] = Counter(owner[c] for c in cities)
     g["has_vp"] = bool(cities)
+    g["unrest_on"] = bool(setup.get("unrest"))
+    g["rebels_held"] = sum(1 for o in owner if rebels[o])
     return g
 
 
@@ -171,7 +195,7 @@ def main():
     tot = lambda k: sum(g[k] for g in games)
     w(f"minors per game: battles on minor territories {tot('battles_on_minor') / G:.1f}, taken by majors "
       f"{tot('minor_taken') / G:.1f}, retaken {tot('minor_retaken') / G:.2f}, goal territories taken "
-      f"{tot('minor_goal') / G:.2f}, minors eliminated {tot('minor_elim') / G:.1f} (of {len(nations) - n})")
+      f"{tot('minor_goal') / G:.2f}, minors eliminated {tot('minor_elim') / G:.1f} (of {len(nations) - n - sum(games[0]['rebels'])})")
     lost_by = Counter()
     for g in games:
         lost_by.update(g["minor_lost_by"])
@@ -204,7 +228,23 @@ def main():
         w("failed reforms (nation, agent: failures in all games):")
         for (nat, ag), v in sorted(fails.items()):
             w(f"  {nat:9s} {ag[:40]:40s} {len(v)}")
-    w(f"Britain invaded (a home territory taken): {tot('britain_invaded')}/{G}")
+    w(f"Britain invaded (a home territory taken by a major power): {tot('britain_invaded')}/{G} games, "
+      f"{tot('britain_invasions') / G:.2f} territories per game")
+    if any(g["unrest_on"] for g in games):
+        paid = defaultdict(list)
+        for g in games:
+            for seat in majors:
+                if g["appeased"][seat] or g["nations"][seat] == "Britain":
+                    paid[(g["nations"][seat], g["agents"][seat])].append(g["appeased"][seat])
+        w("domestic unrest: points paid to appease per game (nation, agent: mean, games):")
+        for (nat, ag), v in sorted(paid.items()):
+            w(f"  {nat:9s} {ag[:40]:40s} {sum(v) / len(v):.1f}  n={len(v)}")
+        rv = [r for g in games for _, r in g["revolts"]]
+        rg = sum(1 for g in games if g["revolts"])
+        w(f"revolts: {len(rv)} in {rg}/{G} games" + (f", round mean {sum(rv) / len(rv):.1f}" if rv else "")
+          + f"; rebels spread {tot('rebels_spread') / G:.2f}/game, Britain retakes {tot('rebels_retaken') / G:.2f}/game, "
+          f"majors take from rebels {tot('rebels_lost_to_majors') / G:.2f}/game, rebel territories at the end "
+          f"{tot('rebels_held') / G:.2f}/game, Britain eliminated by rebels {tot('rebels_elim_britain')}")
     w(f"marshals per game: killed {tot('killed') / G:.2f}, captured {tot('captured') / G:.2f}; army battles {tot('army_battles') / G:.1f}")
     if games[0]["has_vp"]:
         w("final VP (mean per game): " + ", ".join(f"{nations[s]} {sum(g['vp'][s] for g in games) / G:.2f}" for s in majors))

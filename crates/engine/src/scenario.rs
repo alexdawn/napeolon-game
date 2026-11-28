@@ -27,10 +27,6 @@ pub struct ScenarioDef {
     /// up (2: one army per two home territories).
     #[serde(default = "two")]
     pub minor_income_per: u32,
-    /// Colonial trade zones (the off-map Americas): sea name to income. In play only with
-    /// `scenario_rules.colonies`; the controller needs a port anywhere, not on the zone.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub colonies: BTreeMap<String, u32>,
     /// Victory cities: territory name to city name, 1 VP each (`scenario_rules.victory_vp`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub victory_cities: BTreeMap<String, String>,
@@ -62,6 +58,40 @@ pub struct NationDef {
     /// its home). Data for the `minor` agent; the engine doesn't enforce it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<MinorGoal>,
+    /// Domestic unrest (rule `scenario_rules.unrest`): unrest rises each turn, the nation
+    /// pays to lower it (`appease`), and at the threshold a home territory revolts to the
+    /// rebel seat named here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unrest: Option<UnrestDef>,
+}
+
+/// Domestic unrest (`docs/europe.md`, "Domestic unrest"). At the start of each of the nation's
+/// turns unrest rises by `rise`, plus `leader_rise` when the nation has the highest income
+/// of the major powers. If it is still at least `threshold` at the end of the turn (after any
+/// `appease`), a home territory revolts: the rebels take it with `armies` armies, the
+/// garrison is lost, and unrest drops to 0.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnrestDef {
+    /// The rebel seat: a minor power with no starting territories, whose home is this
+    /// nation's home. It sleeps (is not alive) until a revolt gives it a territory.
+    pub rebels: String,
+    #[serde(default = "one")]
+    pub rise: u32,
+    #[serde(default = "one")]
+    pub leader_rise: u32,
+    #[serde(default = "six")]
+    pub threshold: u32,
+    #[serde(default = "three")]
+    pub armies: u32,
+}
+
+fn six() -> u32 {
+    6
+}
+
+fn three() -> u32 {
+    3
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -80,9 +110,6 @@ pub struct ShipStart {
     pub sea: String,
     #[serde(default = "one")]
     pub count: u32,
-    /// With colonies in play, the ship starts in this colonial sea instead.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub colonial_sea: Option<String>,
 }
 
 fn one() -> u32 {
@@ -120,8 +147,6 @@ pub struct Scenario {
     pub marshals: Vec<(PlayerId, TerritoryId, u32)>,
     pub marshal_names: Vec<String>,
     pub ships: Vec<(PlayerId, ShipKind, SeaId)>,
-    /// Parallel to `ships`: the colonial sea the ship starts in when colonies are in play.
-    pub ship_colonial: Vec<Option<SeaId>>,
     /// Per seat.
     pub minor: Vec<bool>,
     pub home: Vec<Vec<TerritoryId>>,
@@ -131,11 +156,14 @@ pub struct Scenario {
     pub goal_ratio: Vec<f64>,
     pub goal_max_extra: Vec<u32>,
     pub trade: Vec<(SeaId, u32)>,
-    pub colonies: Vec<(SeaId, u32)>,
     /// Victory-city territories (sorted) and their city names (parallel).
     pub vp_cities: Vec<TerritoryId>,
     pub vp_names: Vec<String>,
     pub minor_income_per: u32,
+    /// Per seat: the nation's unrest rule and its rebel seat (`UnrestDef`).
+    pub unrest: Vec<Option<(UnrestDef, PlayerId)>>,
+    /// Per seat: a rebel seat (no starting territories; asleep until a revolt).
+    pub rebels: Vec<bool>,
 }
 
 impl Scenario {
@@ -166,9 +194,26 @@ impl Scenario {
         if def.nations.iter().filter(|x| !x.minor).count() < 2 {
             return Err("at least two major powers".into());
         }
+        // Rebel seats (named by a nation's `unrest`): minor powers that start with nothing.
+        let mut unrest = vec![None; seats];
+        let mut rebels = vec![false; seats];
+        for (p, nat) in def.nations.iter().enumerate() {
+            if let Some(u) = &nat.unrest {
+                let r = def.nations.iter().position(|x| x.name == u.rebels).ok_or_else(|| format!("unknown rebels '{}'", u.rebels))?;
+                let rn = &def.nations[r];
+                if nat.minor || !rn.minor || !rn.territories.is_empty() || rebels[r] {
+                    return Err(format!("{}: rebels must be an unused minor power with no territories", nat.name));
+                }
+                if u.threshold == 0 {
+                    return Err(format!("{}: unrest threshold must be at least 1", nat.name));
+                }
+                rebels[r] = true;
+                unrest[p] = Some((u.clone(), r as PlayerId));
+            }
+        }
         let mut owner = vec![PlayerId::MAX; n];
         let mut armies = vec![0u32; n];
-        let (mut marshals, mut marshal_names, mut ships, mut ship_colonial) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut marshals, mut marshal_names, mut ships) = (Vec::new(), Vec::new(), Vec::new());
         let (mut home, mut goal_targets, mut goal_ratio, mut goal_max_extra) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (p, nat) in def.nations.iter().enumerate() {
             let p = p as PlayerId;
@@ -185,7 +230,7 @@ impl Scenario {
                 armies[t as usize] = a;
                 mine.push(t);
             }
-            if mine.is_empty() {
+            if mine.is_empty() && !rebels[p as usize] {
                 return Err(format!("{} has no territories", nat.name));
             }
             mine.sort();
@@ -200,14 +245,8 @@ impl Scenario {
             }
             for sh in &nat.ships {
                 let z = sid(&sh.sea)?;
-                let col = match &sh.colonial_sea {
-                    Some(c) if def.colonies.contains_key(c) => Some(sid(c)?),
-                    Some(c) => return Err(format!("'{c}' is not a colony")),
-                    None => None,
-                };
                 for _ in 0..sh.count {
                     ships.push((p, sh.kind, z));
-                    ship_colonial.push(col);
                 }
             }
             match &nat.goal {
@@ -237,11 +276,13 @@ impl Scenario {
                 return Err(format!("marshals on '{}' lead {led} of its {} armies", map.territory_name(t as TerritoryId), armies[t]));
             }
         }
-        let trade = def.trade_zones.iter().map(|(k, &v)| Ok((sid(k)?, v))).collect::<Result<Vec<_>, String>>()?;
-        let colonies = def.colonies.iter().map(|(k, &v)| Ok((sid(k)?, v))).collect::<Result<Vec<_>, String>>()?;
-        if let Some(&(z, _)) = colonies.iter().find(|c| trade.iter().any(|t| t.0 == c.0)) {
-            return Err(format!("'{}' is both a trade zone and a colony", map.sea_name(z)));
+        // A rebel seat's home is the home of the nation it rebels against.
+        for (p, u) in unrest.iter().enumerate() {
+            if let Some((_, r)) = u {
+                home[*r as usize] = home[p].clone();
+            }
         }
+        let trade = def.trade_zones.iter().map(|(k, &v)| Ok((sid(k)?, v))).collect::<Result<Vec<_>, String>>()?;
         let mut vp: Vec<(TerritoryId, String)> =
             def.victory_cities.iter().map(|(k, v)| Ok((tid(k)?, v.clone()))).collect::<Result<Vec<_>, String>>()?;
         vp.sort();
@@ -253,7 +294,6 @@ impl Scenario {
             marshals,
             marshal_names,
             ships,
-            ship_colonial,
             minor: def.nations.iter().map(|x| x.minor).collect(),
             home,
             reform: def.nations.iter().map(|x| x.reform).collect(),
@@ -261,10 +301,11 @@ impl Scenario {
             goal_ratio,
             goal_max_extra,
             trade,
-            colonies,
             vp_cities: vp.iter().map(|x| x.0).collect(),
             vp_names: vp.into_iter().map(|x| x.1).collect(),
             minor_income_per: def.minor_income_per.max(1),
+            unrest,
+            rebels,
         })
     }
 }

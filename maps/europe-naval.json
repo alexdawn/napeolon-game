@@ -1121,12 +1121,6 @@
    "name": "Baltic Sea",
    "x": 565,
    "y": 405
-  },
-  {
-   "id": 13,
-   "name": "West Indies",
-   "x": 35,
-   "y": 650
   }
  ],
  "coasts": [
@@ -1409,10 +1403,6 @@
    5
   ],
   [
-   0,
-   13
-  ],
-  [
    1,
    2
   ],
@@ -1435,10 +1425,6 @@
   [
    5,
    6
-  ],
-  [
-   5,
-   13
   ],
   [
    6,
@@ -1474,9 +1460,6 @@
     "North Sea": 1,
     "North Atlantic": 1,
     "Iberian Atlantic": 1
-   },
-   "colonies": {
-    "West Indies": 2
    },
    "victory_cities": {
     "Île-de-France and Picardy": "Paris",
@@ -1576,10 +1559,16 @@
       },
       {
        "kind": "fleet",
-       "sea": "North Atlantic",
-       "colonial_sea": "West Indies"
+       "sea": "North Atlantic"
       }
-     ]
+     ],
+     "unrest": {
+      "rebels": "Radicals",
+      "rise": 1,
+      "leader_rise": 1,
+      "threshold": 6,
+      "armies": 3
+     }
     },
     {
      "name": "Austria",
@@ -1833,6 +1822,12 @@
      "territories": {
       "Sardinia": 2
      }
+    },
+    {
+     "name": "Radicals",
+     "colour": "#a08a8f",
+     "minor": true,
+     "territories": {}
     }
    ]
   }

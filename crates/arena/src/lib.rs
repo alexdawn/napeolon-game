@@ -199,14 +199,25 @@ pub fn scenario_setup(setup: &mut Value, state: &GameState, sc: &engine::scenari
         .def
         .nations
         .iter()
-        .map(|n| {
+        .enumerate()
+        .map(|(p, n)| {
             let mut v = json!({"name": n.name, "colour": n.colour});
             if n.minor {
                 v["minor"] = json!(true);
             }
+            if sc.rebels[p] {
+                v["rebels"] = json!(true);
+            }
             v
         })
         .collect::<Vec<_>>());
+    // Domestic unrest (rule on): who has it, its rebel seat and numbers.
+    let unrest: Vec<Value> = (0..sc.seats())
+        .filter_map(|p| state.unrest_rule(p as PlayerId).map(|(u, r)| json!({"player": p, "rebels": r, "rise": u.rise, "leader_rise": u.leader_rise, "threshold": u.threshold, "armies": u.armies})))
+        .collect();
+    if !unrest.is_empty() {
+        setup["unrest"] = json!(unrest);
+    }
     if !state.marshals.is_empty() {
         setup["marshal_names"] = json!(sc.marshal_names);
     }
@@ -227,7 +238,12 @@ pub fn scenario_setup(setup: &mut Value, state: &GameState, sc: &engine::scenari
             .zip(&sc.vp_names)
             .map(|(&t, n)| json!({"territory": t, "city": n}))
             .collect::<Vec<_>>());
-        setup["victory_vp"] = json!(state.rules.scenario_rules.victory_vp);
+        // The sudden-death threshold (0: none, total domination) and the named length.
+        let r = &state.rules.scenario_rules;
+        setup["victory_vp"] = json!(r.sudden_death_vp().unwrap_or(0));
+        if let Some(l) = r.length {
+            setup["game_length"] = json!(l.name());
+        }
     }
 }
 

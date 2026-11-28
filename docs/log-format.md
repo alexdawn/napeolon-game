@@ -79,11 +79,12 @@ This is the state right after territories are dealt and before any decision.
 
 **Scenario setups** (`rules.setup = "scenario"`, `docs/europe.md`) add:
 - `scenario`: `{key, name}`, e.g. `{"key": "1805", "name": "Europe 1805"}`.
-- `nations`: per seat, `{name, colour}` plus `"minor": true` for a minor power. Viewers name and colour seats by it.
+- `nations`: per seat, `{name, colour}` plus `"minor": true` for a minor power, and `"rebels": true` for a rebel seat (domestic unrest: a minor power with no starting territories, not alive until a revolt gives it one). Viewers name and colour seats by it.
 - `marshal_names`: names by marshal id (marshal ruleset).
 - `ships`: the ships at sea at the start, `[{id, owner, kind, zone}]` (`kind` is `fleet` or `transport`; no cargo). Other setups start with none, and every ship appears with `ship_built`.
-- `trade_zones`: `[{zone, amount}]`, the sea zones that pay their controller (with `scenario_rules.colonies`, the colonial zones too, e.g. the off-map West Indies).
-- `victory_cities`: `[{territory, city}]`, and `victory_vp`, the sudden-death threshold (only when victory cities are in play, `scenario_rules.victory_vp` > 0).
+- `trade_zones`: `[{zone, amount}]`, the sea zones that pay their controller. (Phase 3 logs with `scenario_rules.colonies` also list the off-map West Indies, sea 13; the option and that sea were removed in round 4.)
+- `victory_cities`: `[{territory, city}]`, `victory_vp`, the sudden-death threshold (0: none, total domination), and `game_length` (`short`, `middle` or `total`, when the rules name one). Only when victory cities are in play (`scenario_rules.length`, or `scenario_rules.victory_vp` > 0).
+- `unrest`: `[{player, rebels, rise, leader_rise, threshold, armies}]`, only with `scenario_rules.unrest`: the seats with domestic unrest, their rebel seat and the rule's numbers (`docs/europe.md`, "Domestic unrest").
 
 The `result` line's `placements` leave minor powers out (major seats only), and a conquest means one major power is left. Logs without these fields are read as before.
 
@@ -127,6 +128,7 @@ Each line is one decision by one player, together with all of its consequences.
 | `occupy_units` | `units` ([infantry, cavalry, artillery]) | unit types: occupy with this mix of the attacking garrison |
 | `fortify_units` | `from`, `to`, `units` ([infantry, cavalry, artillery]) | unit types: fortify with this mix of garrison units |
 | `reform` | | scenario: pay the seat's reform cost from the pool to end its income penalty (from its next turn) |
+| `appease` | `amount` | scenario, `scenario_rules.unrest`: pay `amount` from the pool to lower the seat's unrest by as much (reinforce phase) |
 
 #### Event kinds (`events[].kind`)
 
@@ -156,6 +158,9 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `reinforcements_lost` | `player`, `count` | none (units that could not be mustered anywhere) |
 | `reformed` | `player`, `cost`, optional `failed` (true) | none (scenario: the reform was bought; the penalty is gone from the next turn's income. With `failed`, a risky reform (`scenario_rules.reform_success`) that didn't take: the points are spent and the penalty stays) |
 | `trade_income` | `player`, `zone`, `amount` | none (scenario: right after `turn_started`, one per trade zone the player controls and has a coast on; already part of `reinforcements`) |
+| `appeased` | `player`, `amount`, `level` | the seat's unrest becomes `level` (after `appease`) |
+| `unrest` | `player`, `rise`, `level`, optional `leader` (true) | the seat's unrest becomes `level` (at the start of its turn, right after `turn_started` and any `trade_income`; `leader`: the extra rise for having the highest income of the major powers) |
+| `revolt` | `player`, `rebels`, `territory`, `armies`, `lost` | unrest was at the threshold or above at the end of `player`'s turn (in the `end_turn`/`fortify` action's events): `territory` passes from `player` to the `rebels` seat with `armies` armies (all infantry; `player`'s garrison of `lost` is gone), the rebel seat is alive, and `player`'s unrest is 0. An `eliminated` event (`by` the rebels) follows if it was `player`'s last territory |
 | `attrition` | `player`, `territory`, `count` | `armies[territory] -= count` (forage ruleset). Where it appears depends on `rules.forage.attrition_timing`: `start_of_turn` (default) in the action that ended the previous turn, just before that player's `turn_started`; `end_of_turn` in the player's own `fortify`/`end_turn` action, before the card draw; `end_of_round` in the last seat's ending action, for every living player in seat order, before the next round's `turn_started` |
 
 **Unit types** (`rules.units.enabled`, step 4 of the Napoleonic ruleset). Every unit is infantry, cavalry or artillery; a composition is written `[infantry, cavalry, artillery]`. Totals (`armies[t]`, counts in events) still count every unit and change exactly as in the table above; optional fields give the types, so a reader that ignores them sees the same board. To track types, keep per-territory compositions (all infantry at `setup`, or the `setup` line's `cavalry` and `artillery` arrays) and apply:
@@ -255,6 +260,6 @@ Games on a map with sea zones (see `docs/rules-naval.md`) write `"version": 2, "
 {"type":"result","reason":"conquest","winner":0,"placements":[0,2,1],"turns":187,"rounds":63}
 ```
 
-- `reason` is `conquest`, `turn_limit` or `victory` (victory cities: a major power held `victory_vp` VP at the end of a round; `winner` is set, and placements go by VP, then territories, then armies).
+- `reason` is `conquest`, `turn_limit` or `victory` (victory cities: a major power held the sudden-death VP at the end of a round; `winner` is set, and placements go by VP, then territories, then armies).
 - `placements` lists seats from first place to last (major powers only in a scenario game).
 - `winner` is null if the game ended at the turn limit.

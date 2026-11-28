@@ -447,7 +447,7 @@ export function holdTime(line, delay) {
   if (!delay) return 0;
   const k = line.action?.kind;
   if (line.phase === 'setup_place') return delay * 0.25;
-  if (line.events?.some((e) => e.kind === 'conquered' || e.kind === 'eliminated' || (e.kind === 'landed' && e.conquered))) return delay * 1.4;
+  if (line.events?.some((e) => e.kind === 'conquered' || e.kind === 'eliminated' || e.kind === 'revolt' || (e.kind === 'landed' && e.conquered))) return delay * 1.4;
   if (line.events?.some((e) => e.kind === 'naval_battle' || e.kind === 'ship_sunk' || e.kind === 'landed')) return delay * 1.2;
   if (k === 'attack' || k === 'blitz' || k === 'trade_cards' || k === 'fortify' || k === 'move_ship' || k === 'unload') return delay;
   if (k === 'place' || k === 'occupy' || k === 'build' || k === 'load') return delay * 0.6;
