@@ -461,6 +461,7 @@ impl Board {
             }),
             Event::Loaded { ship, from, count, .. } if ok(*from) => {
                 sub(&mut self.armies[*from as usize], *count);
+                self.fix_kinds(*from);
                 if let Some(sh) = self.ships.iter_mut().find(|x| x.id == *ship) {
                     sh.cargo += count;
                 }
@@ -500,6 +501,30 @@ impl Board {
         }
     }
 
+    /// After an untyped removal (`loaded`: naval cargo is untyped), trim the garrison's
+    /// cavalry and artillery to what is left, artillery first, as the engine's `fix_kinds`
+    /// does. Armies' types come from the marshal snapshot objects.
+    fn fix_kinds(&mut self, t: u16) {
+        let ti = t as usize;
+        if ti >= self.cavalry.len() {
+            return;
+        }
+        let here = self.marshals.iter().filter(|m| m.get("territory").and_then(Value::as_u64) == Some(t as u64));
+        let (units, ac, aa) = here.fold((0, 0, 0), |(n, c, a), m| {
+            (n + u(m, "units").unwrap_or(0) as u32, c + u(m, "cavalry").unwrap_or(0) as u32, a + u(m, "artillery").unwrap_or(0) as u32)
+        });
+        let garrison = self.armies[ti].saturating_sub(units);
+        while self.cavalry[ti].saturating_sub(ac) + self.artillery[ti].saturating_sub(aa) > garrison {
+            if self.artillery[ti] > aa {
+                self.artillery[ti] -= 1;
+            } else if self.cavalry[ti] > ac {
+                self.cavalry[ti] -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+
     /// The snapshot parts of a `turn_end` line: marshals and income.
     fn apply_turn_end(&mut self, te: &TurnEnd) {
         if let Some(m) = &te.marshals {
@@ -508,6 +533,17 @@ impl Board {
         if let Some(i) = &te.income {
             self.income = i.clone();
         }
+    }
+
+    /// Each marshal's territory, by marshal id (-1 while lost), as [`Snapshot::marshals`].
+    pub fn marshal_territories(&self) -> Vec<i32> {
+        let mut m: Vec<(u64, i32)> = self
+            .marshals
+            .iter()
+            .map(|m| (u(m, "id").unwrap_or(0), m.get("territory").and_then(Value::as_i64).map_or(-1, |t| t as i32)))
+            .collect();
+        m.sort();
+        m.into_iter().map(|x| x.1).collect()
     }
 
     /// Victory points per seat: victory cities owned (1 VP each).
@@ -809,7 +845,7 @@ fn first_line(text: &str) -> Result<Value, String> {
 /// `arena::play_match` played it. For tests and the reference tool only: it needs the seed,
 /// which a client must never see. Fails if an action is illegal or its events differ from the
 /// logged ones.
-pub fn resimulate(text: &str, map_path: &Path) -> Result<Vec<(Vec<u8>, Vec<u32>)>, String> {
+pub fn resimulate(text: &str, map_path: &Path) -> Result<Vec<Snapshot>, String> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let header: Value = serde_json::from_str(lines.next().ok_or("empty log")?).map_err(|e| e.to_string())?;
     let seed = u(&header, "seed").ok_or("no seed")?;
@@ -824,7 +860,7 @@ pub fn resimulate(text: &str, map_path: &Path) -> Result<Vec<(Vec<u8>, Vec<u32>)
     {
         return Err("setup differs from the engine's deal".into());
     }
-    let mut out = vec![(state.owner.clone(), state.armies.clone())];
+    let mut out = vec![Snapshot::of(&state)];
     let mut events = Vec::new();
     for l in lines {
         let v: Value = serde_json::from_str(l).map_err(|e| e.to_string())?;
@@ -838,9 +874,34 @@ pub fn resimulate(text: &str, map_path: &Path) -> Result<Vec<(Vec<u8>, Vec<u32>)
         if logged != events {
             return Err(format!("seq {}: engine events differ from the log", u(&v, "seq").unwrap_or(0)));
         }
-        out.push((state.owner.clone(), state.armies.clone()));
+        out.push(Snapshot::of(&state));
     }
     Ok(out)
+}
+
+/// What the engine's state looks like at one position, for comparing with [`Board`]: owners,
+/// armies, unit types (empty without them) and each marshal's territory by id (-1 while lost).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    pub owner: Vec<u8>,
+    pub armies: Vec<u32>,
+    pub cavalry: Vec<u32>,
+    pub artillery: Vec<u32>,
+    pub marshals: Vec<i32>,
+}
+
+impl Snapshot {
+    fn of(g: &GameState) -> Snapshot {
+        let mut m: Vec<(u8, i32)> = g.marshals.iter().map(|m| (m.id, m.territory.map_or(-1, |t| t as i32))).collect();
+        m.sort();
+        Snapshot {
+            owner: g.owner.clone(),
+            armies: g.armies.clone(),
+            cavalry: g.cavalry.clone(),
+            artillery: g.artillery.clone(),
+            marshals: m.into_iter().map(|x| x.1).collect(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -863,18 +924,27 @@ mod tests {
 
     /// The event replay against the engine re-simulating the game from its seed, at every
     /// position (and the checkpointed `board_at` at many).
-    fn assert_matches_engine(r: &Replay, sim: &[(Vec<u8>, Vec<u32>)], what: &str) {
+    fn assert_matches_engine(r: &Replay, sim: &[Snapshot], what: &str) {
         assert_eq!(sim.len(), r.len() + 1, "{what}");
+        // Naval cargo is untyped (log-format.md), and which units the engine puts in an army
+        // on `raise` is not logged, so unit types after a `loaded` event can drift.
+        let loads = r.steps.iter().any(|st| st.events.iter().any(|e| s(e, "kind") == "loaded"));
         let mut b = r.board_at(0);
-        for (pos, (owner, armies)) in sim.iter().enumerate() {
+        for (pos, e) in sim.iter().enumerate() {
             if pos > 0 {
                 b.apply_step(&r.steps[pos - 1]);
             }
-            assert_eq!(&b.owner, owner, "{what} owner at {pos}");
-            assert_eq!(&b.armies, armies, "{what} armies at {pos}");
+            assert_eq!(b.owner, e.owner, "{what} owner at {pos}");
+            assert_eq!(b.armies, e.armies, "{what} armies at {pos}");
+            if !loads {
+                assert_eq!(b.cavalry, e.cavalry, "{what} cavalry at {pos}");
+                assert_eq!(b.artillery, e.artillery, "{what} artillery at {pos}");
+            }
+            assert_eq!(b.marshal_territories(), e.marshals, "{what} marshals at {pos}");
             if pos % 7 == 0 || pos == sim.len() - 1 {
                 let c = r.board_at(pos);
-                assert_eq!((&c.owner, &c.armies), (owner, armies), "{what} board_at({pos})");
+                assert_eq!((&c.owner, &c.armies), (&e.owner, &e.armies), "{what} board_at({pos})");
+                assert_eq!(c.marshal_territories(), e.marshals, "{what} board_at({pos}) marshals");
             }
         }
     }

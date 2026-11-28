@@ -1,4 +1,5 @@
-//! Writes fresh game logs from the current engine plus `reference.json`: owners and armies at
+//! Writes fresh game logs from the current engine plus `reference.json`: owners, armies, unit
+//! types (cavalry, artillery; empty without them) and marshal territories by id (-1: lost) at
 //! several positions of each log, re-simulated by the engine from the seed. The Godot check
 //! (tools/godot_check.sh, godot/tests/replay_check.gd) compares `ReplayLog` against it.
 //!   replay_fixtures OUT_DIR [REPO_ROOT]
@@ -21,11 +22,16 @@ fn main() {
         pos.retain(|&p| p <= n);
         pos.sort();
         pos.dedup();
-        let owner: Vec<_> = pos.iter().map(|&p| json!(sim[p].0)).collect();
-        let armies: Vec<_> = pos.iter().map(|&p| json!(sim[p].1)).collect();
+        let pick = |f: &dyn Fn(&replay::Snapshot) -> serde_json::Value| -> Vec<_> { pos.iter().map(|&p| f(&sim[p])).collect() };
+        let owner = pick(&|s| json!(s.owner));
+        let armies = pick(&|s| json!(s.armies));
+        let cavalry = pick(&|s| json!(s.cavalry));
+        let artillery = pick(&|s| json!(s.artillery));
+        let marshals = pick(&|s| json!(s.marshals));
         println!("{}: {} actions -> {}", f.name, n, path.display());
         logs.push(json!({"name": f.name, "file": path.to_string_lossy(), "map_file": f.map_file,
-            "steps": n, "positions": pos, "owner": owner, "armies": armies}));
+            "steps": n, "positions": pos, "owner": owner, "armies": armies,
+            "cavalry": cavalry, "artillery": artillery, "marshals": marshals}));
     }
     let r = json!({"logs": logs});
     std::fs::write(out.join("reference.json"), serde_json::to_string(&r).unwrap()).unwrap();
