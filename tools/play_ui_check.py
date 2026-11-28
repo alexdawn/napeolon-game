@@ -255,6 +255,9 @@ def play_game(c, url, seats, rules, seed, speed, rnd, shots, tag, map_file='maps
         assert not st['err'], f"rejected: {st['err']}"
         m = st['mode']
         stats['modes'][m] = stats['modes'].get(m, 0) + 1
+        # Attitudes panel (difficulty defaults to Normal): one row per living AI that plays by
+        # attitudes, per living human. Largest count seen, since the AI may win before the end.
+        stats['attitude_rows'] = max(stats.get('attitude_rows', 0), c.js("document.getElementById('attitude-panel').hidden ? 0 : document.querySelectorAll('#attitude-panel .att-row').length"))
         if st['hand'] >= 3:
             shot('hand')
         if st['notes']:
@@ -324,8 +327,7 @@ def play_game(c, url, seats, rules, seed, speed, rnd, shots, tag, map_file='maps
     shot('end')
     stats['end'] = c.js("document.getElementById('end-title').textContent")
     stats['replay'] = c.js("document.getElementById('end-replay').getAttribute('href')")
-    # Attitudes panel (difficulty defaults to Normal): one row per living AI that plays by attitudes, per living human.
-    stats['attitude_rows'] = c.js("document.getElementById('attitude-panel').hidden ? 0 : document.querySelectorAll('#attitude-panel .att-row').length")
+    stats.setdefault('attitude_rows', 0)
     return stats
 
 

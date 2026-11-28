@@ -729,7 +729,7 @@ fn attitude_games_play_log_and_replay() {
     let incidents: usize = ends.iter().map(|l| l["attitudes"]["incidents"].as_array().unwrap().len()).sum();
     assert!(incidents > 0);
     // A human stand-in has no attitudes of its own, and AIs keep β toward it in its range.
-    let log = log_game(twin_seas(), &["greedy:human=hard", "greedy:attitudes=true", "wolf:attitudes=true", "hahn"], 8);
+    let log = log_game(twin_seas(), &["greedy:human=expert", "greedy:attitudes=true", "wolf:attitudes=true", "hahn"], 8);
     for l in std::str::from_utf8(&log).unwrap().lines().filter(|l| l.contains("\"turn_end\"")) {
         let v: Value = serde_json::from_str(l).unwrap();
         let beta = &v["attitudes"]["beta"];
@@ -737,7 +737,7 @@ fn attitude_games_play_log_and_replay() {
         assert!(beta[3].as_array().unwrap().iter().all(|b| b.as_f64() == Some(0.0)));
         for i in 1..3 {
             let b = beta[i][0].as_f64().unwrap();
-            assert!((-0.4..=-0.05).contains(&b), "beta toward the hard human {b}");
+            assert!((-0.4..=-0.05).contains(&b), "beta toward the expert human {b}");
         }
     }
 }

@@ -2,6 +2,17 @@
 
 What has been built, measured and concluded, in date order. Goals, techniques and the roadmap stay in `plan.md`; its "Status and next steps" section is the current to-do list.
 
+## Standard analysis setup (since 2026-11-27, branch `difficulty`)
+
+Use this for routine experiments unless a question needs something else; the dated sections below used other setups and say so.
+
+- **Maps:** twin-seas, gen-1-42, gen-2-42, japan-provinces; 4 players.
+- **Rules:** the standard rules, `RulesConfig::standard()`: the defaults with **fixed card bonuses**. The arena and the play server use them when no rules are given, and any `--rules` JSON without `card_bonus` means fixed cards. Escalating cards stay available (`{"card_bonus":"escalating"}`), but are no longer a main mode until a mercenaries mechanic replaces them. `RulesConfig::default()` in the engine is still escalating, so stored rules, golden logs and tests keep their meaning.
+- **Field:** greedy (the simple reference: heuristics against planning), wolf (the plan-based literature baseline and the strongest heuristic), and P = `mcts:selection=puct,rollout_policy=greedy,eval=learned` (search, 500 iterations). With 4 seats the fourth is the agent under test (or a second greedy for a baseline). hahn, aggressive, passive and random stay in the code for tests and as occasional references, but are not in the default fields; aggressive's style may come back as a personality.
+- **Game counts** (duplicate format, every seat rotation): heuristic-only fields 50 deals per map (800 games with 4 distinct agents; seconds); fields with MCTS 12 deals per map (192 games, about 3–10 minutes on 15 threads) for screening, 24–48 for conclusions. Standard errors: ±0.017 on a 0.5 rate at 800 games, ±0.035 at 192.
+- **Output:** `--logs --no-trace`, logs gzipped (`pigz`), `results.csv` kept; summaries to files.
+- **Difficulty calibration** uses the same maps and rules with a greedy stand-in marked as human (`greedy:human=LEVEL`) against field H (greedy neutral, wolf neutral, greedy vengeful) and field M (P, greedy, wolf, all neutral); see docs/attitudes.md.
+
 ## Phase 1: engine, agents, arena (2026-11-21)
 
 ### Built
@@ -789,3 +800,47 @@ Full design, parameters and tables: docs/attitudes.md. Each AI keeps βᵢⱼ to
 ## Merge and cleanup (2026-11-27)
 
 Merged `human-naval`, `naval-heuristics`, `napoleonic` and `attitudes` into master; all worktrees removed and the merged branches deleted. Each worktree's `runs/` folder (git-ignored results) moved to `runs/worktrees/<name>/`, so paths quoted in the sections above as `runs/x` from those branches are now `runs/worktrees/<branch>/x` (e.g. attitudes' `runs/att/` is `runs/worktrees/attitudes/att/`). All logs there are gzipped.
+
+## Difficulty levels, fixed cards as standard, greedy's big stacks (2026-11-27, branch `difficulty`)
+
+### Greedy's big-stack bug
+
+`BattleOdds::expected_survivors` clamped both sides to the 80-army table, so a blitz with more than about 100 armies was charged nearly all its armies as losses and greedy never made it. Measured first on the clamped build (`runs/diff/bug-old-*`, fixed cards, the four usual maps; `runs/diff/stacks.py` rebuilds the board from the logs):
+
+| field (fixed cards) | games | games with a stack > 81 | median / p90 / max largest stack | greedy attack decisions with a clamped candidate |
+|---|---|---|---|---|
+| greedy vs wolf (2 + 2) | 800 | 4.5% | 39 / 71 / 11,716 | 0.82% |
+| greedy only | 800 | 7.0% | 39 / 72 / 11,458 | 0.99% |
+| greedy ×2, wolf, P | 192 | 2.6% | 39 / 68 / 9,166 | 0.57% |
+
+Big stacks are rare, as expected, but where they occur they stall the game: the 11,000-army stacks are turn-limit games, which are exactly the games where the clamp kept greedy from attacking.
+
+**Fix:** beyond the table, when the other side fits in half the table, the battle is the table's `max` battle with the extra armies added to the big side (exact while the big side keeps rolling its full dice); otherwise both sides are scaled down as `p_win` already did, and the survivors scaled back up. A test checks a 40-army table against a 240-army one within 10% of the losses. `p_win` is unchanged.
+
+Effect, paired seeds, clamped → fixed:
+
+| field | cards | games | outcome changed | turn-limit games |
+|---|---|---|---|---|
+| greedy vs wolf | fixed | 800 | 0.6% | 5 → 0 |
+| greedy only | fixed | 800 | 3.3% | 26 → 0 |
+| greedy ×2, wolf, P | fixed | 192 | 1.0% | 1 → 0 |
+| greedy vs wolf | escalating | 800 | 22.5% | 57 → 18 |
+| greedy only | escalating | 800 | 59.5% | 462 → 162 (58% → 20%) |
+
+Scores barely move (greedy vs wolf .428 → .429; P .936 → .936). Under fixed cards the fix removes every turn-limit game in these fields. No golden log changed (no battle in the golden games goes beyond the table). Wolf, the naval invasion planner and retreat odds also call `expected_survivors`, so they get the same correction.
+
+### Difficulty: four levels, MCTS mercy, fixed-card calibration
+
+Details and tables: docs/attitudes.md ("Difficulty" and "Calibration with fixed cards").
+
+- **Levels:** Easy, Normal (the default), Hard, Expert. **Hard is unbiased**: each AI treats a human exactly as another AI, with its own personality. **Expert** is the old Hard (rest −0.15, [−0.4, −0.05], leader × 1.5). Easy is now rest 0.3, [0.15, 0.6], leader × 0.5; Normal rest 0, [−0.3, 0.3], leader × 0.6 (both slower to trust, quicker to blame).
+- **MCTS mercy:** the utility term can't make MCTS spare a human (in the final duel `pᵢ + w·pⱼ` ranks moves as pᵢ does for any w < 1; scaling β ×10 for MCTS moved Easy from .10 to .13). Biased levels add a root term instead: root actions attacking the human are credited `mercy · max(0, 1 − p_h/0.9) · (1 − pᵢ) · max(0, 1 + β − leader·L_h)` less (Easy 0.5, Normal 0.9, Hard and Expert 0). The (1 − pᵢ) factor lets a dominant AI finish: a constant penalty sent 64% of games to the turn limit.
+- **Calibration** (greedy stand-in as human, fixed cards; H = greedy, wolf, greedy heuristic AIs, 800 games; M = P, greedy, wolf, 384 games): Easy .627 / .641, Normal .246 / .247, Hard .145 / .031, Expert .062 / .005 (no attitudes: .179 / .005). Open: a wolf-heavy field (H2) gives much weaker levels (Easy .26, Normal .11, Hard .14).
+
+### Fixed cards as the standard rules
+
+`RulesConfig::standard()` (the defaults with fixed cards) is what the arena (`play`, `tournament`) and the play server use when no rules are given, and `RulesConfig::from_json_standard` fills any partial rules JSON from it, so a JSON without `card_bonus` means fixed cards. The play form defaults to Fixed. `RulesConfig::default()` stays escalating: changing it would silently reinterpret every stored `--rules '{}'`, rules block and map ruleset written so far (serde fills missing fields from `Default`), and would need the golden logs and many engine tests pinned to escalating; keeping the engine default and switching the setup layer touches three call sites and no golden. `arena bench` and the arena's position sampler keep the engine default, so throughput numbers stay comparable.
+
+### Standard field
+
+greedy, wolf and P (see "Standard analysis setup" at the top). hahn, aggressive, passive and random stay for tests and occasional reference. No tracked script defined a default field (the tournament scripts live in the untracked `runs/`); the README example now uses the standard setup.
