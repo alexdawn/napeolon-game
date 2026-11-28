@@ -92,7 +92,7 @@ fn replay_and_check(log: &[u8], map: &Map) {
                             armies[u("from")] -= u("count") as i64;
                             armies[u("to")] += u("count") as i64;
                         }
-                        "army_battle" | "marshal_victory" | "marshal_level" | "marshal_lost" | "marshal_placed"
+                        "army_battle" | "marshal_victory" | "marshal_level" | "marshal_lost" | "marshal_placed" | "army_size"
                         | "reinforcements_lost" | "retreat" | "army_joined" => {}
                         "army_losses" | "pursuit" => {
                             armies[u("territory")] -= u("count") as i64;
