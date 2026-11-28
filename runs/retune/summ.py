@@ -4,7 +4,7 @@ import sys, re, math, os
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 args = [a for a in sys.argv[1:] if a != '--all']
 for name in args:
-    lines = open(f'{name}.txt').read().splitlines()
+    lines = [l for l in open(f'{name}.txt').read().splitlines() if not l.startswith('resuming')]
     head = lines[0]
     m = re.search(r'(\d+) hit the turn limit', head); tl = int(m.group(1)) if m else 0
     g = re.match(r'(\d+) games', head).group(1)

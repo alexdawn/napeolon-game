@@ -1178,3 +1178,26 @@ Agent scores (mixed, greedy / MCTS / wolf): base .470 / .473 / .572; prov+nocard
 4. Unrest: still recommended for the preset (round 4); not re-measured on the new economy beyond `all-home-unrest` (Britain .68 → .63 greedy).
 
 **Open questions:** city recruiting with 7/6 VP lengths, or not at all? Austria's collapse under the province economy: fix with its values now, or with the phase 5 pairs? Should Hanover and Switzerland (always eaten) get more than a fortress, e.g. annexation penalties or guarantees (diplomacy)? Province values are a first guess (most provinces 0): is "conquest pays only through cities" the intended feel?
+
+### Homogeneous AI fields
+
+The stand-in against 3 × P (GM) or 3 × greedy (GG), with personality sets (all neutral, vengeful, trusting, opportunist, fearful, or mixed). Full tables and discussion are in docs/attitudes.md ("Homogeneous AI fields"); 95% intervals are ±.03 (GG, 800 games) and ±.05 mid-range / ±.01–.025 near 0 or 1 (GM, 384 or 192 games). Stand-in win rate, neutral sets:
+
+| level | H (mixed heuristic) | GG | M (mixed with P) | GM |
+|---|---|---|---|---|
+| off | .271 | .250 | .078 | .010 |
+| Easy | .650 | .666 | .622 | .776 (22 of 384 turn limits) |
+| Normal | .312 | .204 | .211 | .443 (54 of 384 turn limits) |
+| Hard | .230 | .193 | .073 | .010 |
+| Expert | .163 | .069 | .021 | .005 |
+
+- **Personalities:** at Normal, GG ranges .12 (fearful, trusting) to .39 (vengeful), and GM .44 (neutral, vengeful) to .94 (fearful). At Hard every set gives .19–.22 (GG) or .00–.01 (GM).
+- **Mercy, not β, carries the levels against MCTS:** GM Easy: no attitudes .010, β only .125, β + mercy .776; Normal .010 → .016 → .443.
+- **Mercy adds up:** it was calibrated with one MCTS seat in three, so three MCTS seats make Normal easy and stall 14% of games.
+- **Fearful MCTS at Normal (.94)** comes from the mercy factor using the personality's leader pressure (0 for fearful), together with fear raising β toward a leading human.
+- **Recommendations:**
+  - make mercy field-aware (e.g. divided by the number of MCTS AIs alive);
+  - at biased levels, use the level's own leader pressure and no fear or prey toward humans;
+  - calibrate against the lineup the play server will actually use.
+
+Not done here (they change the levels' design, so they're the user's call). The learned evaluation is not refitted (see above: it looks needed).

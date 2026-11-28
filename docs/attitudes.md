@@ -88,12 +88,12 @@ Four levels. Difficulty changes how the AIs treat humans, not how well they play
 
 | level | rest | range | p_fade | leader pressure toward the human | MCTS mercy |
 |---|---|---|---|---|---|
-| Easy | 0.3 | [0.15, 0.6] | 0.9 | × 0.5 | 0.5 |
+| Easy | 0.3 | [0.15, 0.6] | 0.9 | × 0.5 | 0.55 |
 | Normal | 0 | [−0.3, 0.3] | 0.6 | × 0.6 | 0.9 |
 | Hard (unbiased) | personality | personality ([−0.3, 0.3] for neutral) | personality | × 1 | 0 |
 | Expert | −0.15 | [−0.4, −0.05] | 0.6 | × 1.5 | 0 |
 
-Expert is the old Hard. Easy and Normal were recalibrated for fixed cards (see Results); the earlier table, calibrated over both card rules, was Easy 0.5 [0.3, 0.8] with no leader pressure and Normal 0.1 [−0.15, 0.35].
+Expert is the old Hard. Easy and Normal were recalibrated for fixed cards (see Results), and Easy's mercy raised 0.5 → 0.55 after greedy's retune (2026-11-28); the earlier table, calibrated over both card rules, was Easy 0.5 [0.3, 0.8] with no leader pressure and Normal 0.1 [−0.15, 0.35].
 
 **MCTS mercy.** The utility term alone can't make MCTS spare a human. Most Easy games against MCTS end in a duel between the human and MCTS, and with two players left `pᵢ + w·pⱼ = pᵢ(1 − w) + w` ranks moves exactly as pᵢ does for any w < 1 (and "friendship ends with two players left" sets w = 0 anyway). Scaling β toward humans for MCTS seats (×4, ×10) moved the stand-in from .10 to .13 at Easy. So a biased level adds a root term instead: an MCTS seat's root actions that attack the human (attack, blitz, landing, march) are credited
 
@@ -221,6 +221,71 @@ Standard errors: ±.017 (H, H2), ±.025 (M at 384 games), ±.013 near 0.03 at 19
 - **What moved:** Easy's old values gave .81 in H with fixed cards (the first calibration averaged both card rules, and fixed cards were the generous half), Normal's .43. The leader term is the strongest lever: Easy now has leader pressure × 0.5 (× 0 gave .73–.81 for every range tried), and Normal rest 0 with the full [−0.3, 0.3] range and leader × 0.6 (× 1, i.e. Hard, gives .145; × 0.5 gives .241).
 - **MCTS needed the mercy term.** Without it the levels barely moved the stand-in against MCTS (Easy .10–.13 even with β scaled ×10 for MCTS; Normal .005). 70% of Easy games ended in a duel the stand-in lost to MCTS. With mercy m the response is steep: Easy m = 0.3 / 0.45 / 0.6 / 1 gave .23 / .53 / .77 / .85; Normal m = 0.3 / 0.6 / 1 / 1.5 gave .04 / .06 / .29 / .59 (192 games each). Normal needs a larger m because its β sits near 0 or below (κ_harm × 1.5) and the heuristic AIs don't spare the human.
 - **Field dependence (open):** in the wolf-heavy H2 the levels are much weaker (Easy .26, Normal .11, below Hard's .14). Wolf's attitude term is small by design (a blitz gains (attack_mult − 1) · P(win) · 0.1), a balancer has leader pressure 1.5, and at Hard a trusting AI stays warmer to the human than Normal's fixed range allows. Easy with no leader pressure reaches .44 in H2. Making the biased levels offsets from each AI's personality (instead of fixed ranges), or giving wolf a stronger attitude response, would reduce this; neither is done.
+
+### Recalibration with the new greedy (2026-11-28, branch `retune`)
+
+Greedy's defaults became `compact_weight=1, attack_threshold=0.7` (docs/notes.md, "Greedy retune"). Fields H and M exactly as above, same game counts. The stand-in is the new greedy too. Runs: `runs/retune/cal.sh`, `sweep.sh`; one-line summaries in `runs/retune/cal-summary.txt`.
+
+| level | H | H score | M | M placement score |
+|---|---|---|---|---|
+| off (no attitudes) | .271 | .507 | .078 | .418 |
+| Easy | .650 | .856 | .487 → **.622** (mercy 0.55) | .818 → .865 |
+| Normal | .312 | .576 | .211 | .636 |
+| Hard (unbiased) | .230 | .522 | .073 | .495 |
+| Expert | .163 | .420 | .021 | .335 |
+
+Standard errors as before (±.016 in H, ±.025 in M at 384 games). Turn limits: none in H; 6–8 of 384 for Easy and Normal in M.
+
+- **Every level moved up in H by about as much as "off" (.179 → .271).** The stand-in got stronger, not the AIs kinder: with no attitudes it now beats a fair share, because wolf is the weakest seat in H. The order of levels holds: Easy > Normal > off > Hard > Expert.
+- **Easy's MCTS mercy 0.5 → 0.55** (M .487 → .622; 0.6 gives .703, the response is still steep). H doesn't change, because mercy only acts on MCTS seats.
+- **Normal kept.** H .312 is above the .25 target, but the heuristic knobs can't bring it to .25 without putting Normal below "off" and next to Hard: `h_leader` 0.8 / 1 gives .273 / .276, `h_rest=-0.1` .302, both .295, `h_max=0.2` .316. M .211 is 1.7 se under .25 (mercy 1.0 gives .242). If an absolute .25 in H matters more than Normal being kinder than "off", `h_leader=1` is the knob.
+- MCTS lost ground in M: P scores .872 "off" (it was .960). See docs/notes.md.
+
+### Homogeneous AI fields (2026-11-28, branch `retune`)
+
+How much do the levels depend on the mix of AIs? The stand-in (`greedy:human=LEVEL`) against three copies of one AI kind: **GM** = 3 × P (`mcts:selection=puct,rollout_policy=greedy,eval=learned`), **GG** = 3 × greedy. Personality sets: all neutral, all vengeful, all trusting, all opportunist, all fearful, and mixed (vengeful, trusting, opportunist). Standard setup (four maps, 4 players, fixed cards). Runs: `runs/retune/homog.sh`; `runs/retune/table.py` builds these tables (`hom-table.md`).
+
+Game counts: GG 800 per cell. GM 384 for the neutral Easy and Normal cells, the Easy mercy-off cell and the Normal personality cells; 192 for off, Hard, Expert and Normal mercy-off (win rates near 0). GM skips opportunist: in GG it is within noise of neutral. **The intervals are 95%**: ±.03 in GG; in GM ±.05 for rates near .5 at 384 games (±.04 would need about 600) and ±.01–.025 near 0 or 1.
+
+Cells: win rate ± 95% CI / placement score / turn-limit games.
+
+**GG (3 × greedy):**
+
+
+
+**GM (3 × P):**
+
+| AI personalities | off | Easy | Normal | Hard | Expert |
+|---|---|---|---|---|---|
+| neutral | 0.010 ±0.014 / 0.25 / 0 | 0.776 ±0.042 / 0.94 / 22 | 0.443 ±0.050 / 0.83 / 54 | 0.010 ±0.014 / 0.37 / 0 | 0.005 ±0.010 / 0.15 / 0 |
+| vengeful |  | — | 0.440 ±0.050 / 0.83 / 47 | 0.010 ±0.014 / 0.34 / 0 | — |
+| trusting |  | — | 0.510 ±0.050 / 0.85 / 42 | 0.000 ±0.000 / 0.36 / 0 | — |
+| fearful |  | — | 0.938 ±0.024 / 0.99 / 13 | 0.010 ±0.014 / 0.28 / 0 | — |
+| mixed |  | — | 0.565 ±0.050 / 0.85 / 28 | 0.010 ±0.014 / 0.33 / 0 | — |
+| neutral, mercy off | | 0.125 ±0.033 / 0.62 / 0 | 0.016 ±0.018 / 0.30 / 0 | | |
+
+Distance from the mixed-field calibration (stand-in win rate, homogeneous minus mixed; neutral sets):
+
+| level | GG − H | GM − M |
+|---|---|---|
+| off | .250 − .271 = −.02 | .010 − .078 = −.07 |
+| Easy | .666 − .650 = +.02 | .776 − .622 = **+.15** |
+| Normal | .204 − .312 = **−.11** | .443 − .211 = **+.23** |
+| Hard | .193 − .230 = −.04 | .010 − .073 = −.06 |
+| Expert | .069 − .163 = **−.09** | .005 − .021 = −.02 |
+
+**Findings:**
+- **All-greedy is close to H at off and Easy**, but the biased levels are harsher there: Normal .20, Expert .07. In H, wolf's weak attitude response and its weaker play leave the stand-in more. All-greedy Normal (.20) is nearer the .25 target than H's .31.
+- **Personality matters a lot at the biased levels and hardly at Hard.** GG Normal ranges from .12 (all fearful or trusting) to .39 (all vengeful); Easy from .52 to .79; Expert from .02 to .19. At Hard (unbiased) every set gives .19–.22. Vengeful AIs feud with each other and leave the human alone; trusting and fearful AIs make peace with each other, so the human takes more of the pressure. The mixed set behaves like neutral at every level.
+- **All-MCTS is much more extreme in both directions.** With no mercy (off, Hard, Expert) the stand-in almost never wins (.00–.01), whatever the personalities: three searchers leave nothing. With mercy, it wins far more than in M: Easy .78, Normal .44. Mercy was calibrated in M, where one of three AIs is MCTS. With three MCTS seats the reluctance adds up, and Normal turns into an easy level.
+- **Mercy stalls games in all-MCTS fields:** 22 of 384 Easy games and 54 of 384 Normal games (14%) hit the turn limit, against 0–1% elsewhere. Three AIs that don't want to attack the human fight each other to a standstill.
+- **All-fearful MCTS at Normal is nearly a free win (.94).** The mercy factor `1 + β − leader·L_h` uses the AI's own leader pressure (scaled by the level). Fearful's is 0, so a leading human is never braked, and fear *raises* β toward a stronger player. Together, the more the human leads, the more the fearful MCTS spares it. In GG the same personality is the hardest set (.12), because there's no mercy term and fearful greedies appease each other. The personalities that brake the mercy (neutral, vengeful 0.5) give .44, trusting .51, mixed .57.
+- **Mercy versus treatment (β).** In GM at Easy: no attitudes .010, β only (mercy off, `h_mcts=0`) .125, β plus mercy .776. At Normal: .010 → .016 → .443. Against MCTS, mercy does nearly all the work. β adds about .1 at Easy and nothing at Normal, as the "MCTS mercy" analysis predicted. Against heuristics (GG, no mercy), β alone gives the whole range (.07 to .67).
+
+**Recommendations:**
+- **Mercy should depend on the field.** As it stands, a level means very different things against one MCTS (M: Normal .21) and three (GM: .44). Options: divide each seat's mercy by the number of MCTS AIs still in the game, or calibrate the play server's default lineup and accept the spread. Which lineup the play server uses by default should decide this.
+- **Biased levels shouldn't inherit the personality's leader pressure and fear toward a human.** Use the level's leader pressure directly (e.g. 0.6 × neutral's 0.5, not × the personality's), and drop fear and prey toward humans at biased levels, or cap their effect. That removes the fearful outlier and narrows the spread across personalities. Hard keeps the personality's values, as it should.
+- **Don't retune the levels against a single field.** H, M, GG and GM disagree by up to .23. Report the spread, and tune against the lineups people will actually meet.
 
 ### Issues found
 
