@@ -443,6 +443,17 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
 - measure Europe without cards (game length, balance);
 - design events as a separate small system.
 
+**After round 5a (user, 2026-11-28):**
+- **Border gore:** set aside; it is a side effect of expansion. City recruiting stays an option, off.
+- **Greedy:** no further tuning for its own sake. It matters as MCTS's rollout and prior policy, and as the cheap reference agent. Fix it only where it plays new rules badly (e.g. city recruiting, logistics).
+- **Austria:** wait for phase 5b's mechanics, then the balance pairs.
+- **Switzerland:** falling to France is historical. Still add a mountain/fortress defence bonus, so taking it is a trade-off rather than an obvious move. Do this in the balance round.
+- **Province values:** almost nowhere in Europe should be worth 0. Scale values up: ordinary provinces at least 1, rich ones and capitals proportionally more, with unit costs and other income terms scaled to match, so totals stay comparable. Do this in the balance round, after 5b merges.
+- **Difficulty is frozen until real human playtests:**
+  - The user is happy with Easy and Normal, mercy stacking across MCTS seats, Hard and Expert being brutal ("they get what's described"), and the fearful quirk (few agents will get that personality).
+  - No more calibration until the rest of the rules are in and there are playtests.
+  - The learned evaluation refit also waits until the rules settle, since its features depend on the rules.
+
 **Economy and recruitment (user, 2026-11-28; queued for phase 5):**
 - **Drop the region bonuses in the Europe game.** `europe-naval` still has Risk-style bonuses (France 6, Rhine 5, Prussia and Poland 5, Italy 5, ...) on top of territories ÷ 3. Make them a rule option: off in the preset, bonuses kept on the map file for the classic rules.
   - Consider income per territory, as Axis & Allies' IPC values do: cities and rich provinces worth more, set in the scenario data. Victory cities and trade already carry part of this.
