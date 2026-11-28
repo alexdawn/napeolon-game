@@ -8,7 +8,7 @@
 // snapshot (positions between turn ends come from events, unit counts may lag).
 
 export const ARMY_ICON = '⚔';
-export const ARMY_EVENT_KINDS = new Set(['army_moved', 'army_battle', 'marshal_victory', 'marshal_level', 'marshal_lost', 'marshal_placed']);
+export const ARMY_EVENT_KINDS = new Set(['army_moved', 'army_battle', 'marshal_victory', 'marshal_level', 'marshal_lost', 'marshal_placed', 'army_size']);
 
 function num(x) {
   const n = Number(x);
@@ -57,6 +57,14 @@ export function applyArmyEvent(state, ev) {
     case 'marshal_placed':
       if (m) { m.territory = ev.territory; m.units = num(ev.units); m.cavalry = 0; m.artillery = 0; }
       else state.marshals.set(ev.marshal, { id: ev.marshal, owner: ev.player, territory: ev.territory, units: num(ev.units), cavalry: 0, artillery: 0, movement: 1, supply: 0, wins: 0, pending: 0 });
+      break;
+    case 'army_size':
+      // An army's size after musters, losses, attrition or boarding (logs from 2026-11-28 on).
+      if (m) {
+        m.units = num(ev.units);
+        if (Array.isArray(ev.kinds)) { m.cavalry = num(ev.kinds[1]); m.artillery = num(ev.kinds[2]); }
+        else { m.cavalry = Math.min(m.cavalry || 0, m.units); m.artillery = Math.min(m.artillery || 0, m.units - m.cavalry); }
+      }
       break;
     case 'marshal_lost':
       if (m) { m.territory = null; m.units = 0; m.cavalry = 0; m.artillery = 0; m.pending = 0; }

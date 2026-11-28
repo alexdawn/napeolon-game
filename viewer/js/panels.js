@@ -232,6 +232,7 @@ export function eventText(e, namer) {
     case 'marshal_level': return `${player(e.player)}'s marshal ${e.marshal} rose to ${e.skill} ${e.level}`;
     case 'marshal_lost': return `${player(e.player)}'s marshal ${e.marshal} was ${e.fate ?? 'lost'} at ${terr(e.territory)}`;
     case 'marshal_placed': return `${player(e.player)}'s marshal ${e.marshal} took the field at ${terr(e.territory)} with ${e.units}`;
+    case 'army_size': return `${player(e.player)}'s army ${e.marshal} now has ${e.units}`;
     case 'army_losses': return `${player(e.player)}'s army ${e.marshal} lost ${e.count} on ${terr(e.territory)} (joined the battle)`;
     case 'pursuit': return `${player(e.player)} lost ${e.count} retreating from ${terr(e.territory)}${e.pursuit ? ` (${e.pursuit} to pursuit)` : ''}`;
     case 'army_joined': return `${player(e.player)}'s army ${e.marshal} joined the battle at ${terr(e.to)} with ${e.count} from ${terr(e.from)}`;

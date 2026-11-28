@@ -1260,6 +1260,26 @@ impl GameState {
         sink: &mut S,
     ) -> Result<(), IllegalAction> {
         self.check(&action)?;
+        // Replays: armies whose size changed (musters, losses, attrition, boarding, ...) are
+        // reported after the action as `army_size`, when someone listens.
+        let before: Option<Vec<(u32, u32, u32)>> = (sink.enabled() && !self.marshals.is_empty())
+            .then(|| self.marshals.iter().map(|m| (m.units, m.cavalry, m.artillery)).collect());
+        self.apply_checked(action, dice, sink);
+        if let Some(before) = before {
+            let typed = self.units_on();
+            for (i, m) in self.marshals.iter().enumerate() {
+                let now = (m.units, m.cavalry, m.artillery);
+                if before.get(i).is_some_and(|&b| b != now) && m.territory.is_some() {
+                    let (player, marshal, units) = (m.owner, m.id, m.units);
+                    let kinds = typed.then(|| [m.units - m.cavalry - m.artillery, m.cavalry, m.artillery]);
+                    sink.emit(|| Event::ArmySize { player, marshal, units, kinds });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_checked<D: Dice + ?Sized, S: EventSink>(&mut self, action: Action, dice: &mut D, sink: &mut S) {
         let p = self.current;
         match (self.phase, action) {
             (Phase::SetupPlace, Action::Place { territory, count }) => {
@@ -1410,13 +1430,19 @@ impl GameState {
                 self.settle_pool(sink);
             }
             (_, Action::Load { ship, from, count }) => {
+                let k0 = self.kinds_at(from);
                 self.armies[from as usize] -= count;
                 self.fix_units(from);
+                let units = self.units_on().then(|| {
+                    let mut k = k0;
+                    units::sub(&mut k, &self.kinds_at(from));
+                    k
+                });
                 let turn = self.turn;
                 let sh = self.ship_mut(ship);
                 sh.cargo += count;
                 sh.loaded_turn = turn;
-                sink.emit(|| Event::Loaded { player: p, ship, from, count });
+                sink.emit(|| Event::Loaded { player: p, ship, from, count, units });
             }
             (_, Action::MoveShip { ship, to }) => {
                 let sh = self.ship_mut(ship);
@@ -1474,7 +1500,6 @@ impl GameState {
             }
             _ => unreachable!("check() accepted {action:?} in {:?}", self.phase),
         }
-        Ok(())
     }
 
     fn trade<S: EventSink>(&mut self, idx: [u8; 3], sink: &mut S) {

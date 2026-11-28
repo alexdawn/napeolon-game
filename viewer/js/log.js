@@ -278,7 +278,7 @@ export function applyEvent(state, ev, warn = defaultWarn) {
       if (inRange(state, ev.to)) state.armies[ev.to] += num(ev.count);
       applyArmyEvent(state, ev);
       break;
-    case 'army_battle': case 'marshal_victory': case 'marshal_level': case 'marshal_lost': case 'marshal_placed':
+    case 'army_battle': case 'marshal_victory': case 'marshal_level': case 'marshal_lost': case 'marshal_placed': case 'army_size':
       applyArmyEvent(state, ev);
       break;
     case 'reinforcements_lost': case 'retreat': case 'army_joined':

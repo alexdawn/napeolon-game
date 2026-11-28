@@ -152,6 +152,7 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `marshal_victory` | `player`, `marshal` | none (a level to spend) |
 | `marshal_level` | `player`, `marshal`, `skill` (`movement`/`supply`), `level` | none |
 | `marshal_lost` | `player`, `marshal`, `territory`, optional `fate` (`captured`/`killed`, battle ruleset) | none (its units were already lost in the battle or with the territory) |
+| `army_size` | `player`, `marshal`, `units`, `kinds?` | none to totals: after an action (last in its events), an army on the map whose size changed by something other than a march (mustered units, battle losses, attrition, boarding a ship, joins and splits) now has `units` units; `kinds` (unit types) is its composition. Logs from 2026-11-28 (round 5a) on; older readers ignore it |
 | `marshal_placed` | `player`, `marshal`, `territory`, `units` | none (a returning marshal, with an empty army; or the initial placement after a placement setup) |
 | `army_joined` | `player`, `marshal`, `from`, `to`, `count` | none (battle ruleset: an army committed `count` units from `from` to the battle at `to`; the attacker's by `join_battle`, the defender's by its standing rule when the battle starts) |
 | `army_losses` | `player`, `marshal`, `territory`, `count` | `armies[territory] -= count` (battle ruleset: losses of an army that joined a battle from its own territory) |
@@ -174,6 +175,7 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `moved` | `units` | off `from`, onto `to` |
 | `army_moved` | `units` | off `from`, onto `to`; also the army's whole composition after the move |
 | `army_losses`, `pursuit`, `attrition` | `by_unit` | off `territory` |
+| `loaded` | `units` (logs from 2026-11-28 on) | off `from` (the cargo itself stays an untyped count) |
 
 With unit types on, these events always carry their typed field. The `marshals` snapshot gives each army's `cavalry` and `artillery` (left out when 0; the rest of `units` is infantry), and `turn_end` adds `units`: each player's units by type. `battle.rolls` counts the combat phases fought (opening salvo, ranged, melee). Naval cargo stays untyped (units loaded become plain counts and land as infantry); the Napoleonic rulesets are not meant for naval maps yet.
 
@@ -246,7 +248,7 @@ Games on a map with sea zones (see `docs/rules-naval.md`) write `"version": 2, "
 | kind | fields | state change |
 |---|---|---|
 | `ship_built` | `player`, `ship`, `ship_kind`, `zone` | new ship, empty, in `zone` |
-| `loaded` | `player`, `ship`, `from`, `count` | `armies[from] -= count`; cargo `+= count` |
+| `loaded` | `player`, `ship`, `from`, `count`, `units?` | `armies[from] -= count`; cargo `+= count` |
 | `ship_moved` | `player`, `ship`, `from`, `to` (seas) | ship's zone = `to` |
 | `naval_battle` | `zone`, `attacker`, `defender`, `attacker_losses`, `defender_losses`, `rounds` | none (summary; each lost ship has a `ship_sunk`) |
 | `ship_sunk` | `ship`, `owner`, `zone`, `cargo` | ship and its cargo removed |
