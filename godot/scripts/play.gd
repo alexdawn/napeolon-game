@@ -492,6 +492,7 @@ func _rebuild_prompt() -> void:
 	error_label.text = ""
 	if not can_act():
 		view.badges.set_rings({})
+		view.ships.set_rings({})
 		if finished:
 			prompt_title.text = "Game over"
 			prompt_hint.text = ""
