@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs the Easy/Normal homogeneous MCTS cells after the fixed ones, with the retuned binary (bin2).
+# Runs the MCTS homogeneous cells with the retuned binary (bin2: Easy mercy 0.55; otherwise
+# identical to bin). Finished cells are skipped; an interrupted one resumes.
 cd /home/alex/projects/strategy-game-retune
-while pgrep -f "homog.sh mcts-fixed" >/dev/null; do sleep 30; done
-BIN=bin2 ./runs/retune/homog.sh mcts-tuned
+BIN=bin2 ./runs/retune/homog.sh mcts

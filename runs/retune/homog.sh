@@ -19,14 +19,13 @@ greedy|all)
   for ps in neutral vengeful trusting opportunist fearful mixed; do
     for lv in easy normal hard expert; do run hom-GG-$ps-$lv $DG --agent greedy:human=$lv $(field GG $ps); done
   done ;;&
-mcts-fixed|mcts|all)   # levels the retune doesn't touch (off, Hard, Expert); win rates near 0, so 192 games
+mcts|all)   # in priority order (off, Hard, Expert and the nomercy Normal cell: 192 games)
   run hom-GM-off $((DM/2)) --agent $OFF --agent $P --agent $P --agent $P
   run hom-GM-neutral-hard $((DM/2)) --agent greedy:human=hard $(field GM neutral)
-  run hom-GM-neutral-expert $((DM/2)) --agent greedy:human=expert $(field GM neutral)
-  for ps in vengeful trusting fearful mixed; do run hom-GM-$ps-hard $((DM/2)) --agent greedy:human=hard $(field GM $ps); done ;;&
-mcts-tuned|mcts|all)   # Easy and Normal (run after the retune)
   for lv in normal easy; do run hom-GM-neutral-$lv $DM --agent greedy:human=$lv $(field GM neutral); done
   run hom-GM-neutral-easy-nomercy $DM --agent greedy:human=easy,h_mcts=0 $(field GM neutral)
-  run hom-GM-neutral-normal-nomercy $((DM/2)) --agent greedy:human=normal,h_mcts=0 $(field GM neutral)
-  for ps in vengeful trusting fearful mixed; do run hom-GM-$ps-normal $DM --agent greedy:human=normal $(field GM $ps); done ;;
+  for ps in vengeful trusting fearful mixed; do run hom-GM-$ps-normal $DM --agent greedy:human=normal $(field GM $ps); done
+  for ps in vengeful trusting fearful mixed; do run hom-GM-$ps-hard $((DM/2)) --agent greedy:human=hard $(field GM $ps); done
+  run hom-GM-neutral-expert $((DM/2)) --agent greedy:human=expert $(field GM neutral)
+  run hom-GM-neutral-normal-nomercy $((DM/2)) --agent greedy:human=normal,h_mcts=0 $(field GM neutral) ;;
 esac

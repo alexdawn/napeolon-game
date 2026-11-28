@@ -1007,3 +1007,43 @@ Both branches merged into master. The rules parsers were combined: `RulesConfig:
 **Run tests with overflow checks.** Agents ran `cargo test --release`, which wraps integer overflow silently, so an `armies - 1` underflow on a just-conquered territory (owned, 0 armies, during Occupy) in greedy's naval/invasion code, the sea map and wolf went unnoticed (debug builds panicked; fixed with `saturating_sub`, goldens unchanged). Use:
 
     CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true CARGO_TARGET_DIR=target-ovf cargo test --release --workspace
+
+## Greedy retune, recalibration, homogeneous AI fields (2026-11-28, branch `retune`)
+
+Standard setup throughout (four maps, 4 players, fixed cards, duplicate format). Scripts in `runs/retune/` (`sanity.sh`, `cal.sh`, `sweep.sh`, `homog.sh`, `pcheck.sh`; `summ.py` makes the one-line summaries in `*-summary.txt`); logs gzipped.
+
+### Greedy's new defaults
+
+`compact_weight=1, attack_threshold=0.7` (was 0 and 0.6), as recommended in "Greedy on Europe". This changes every default greedy seat and MCTS's greedy rollouts and priors (`MctsAgent` builds its greedy from `GreedyConfig::default()`).
+
+- **Logs keep their meaning.** Greedy's `config()` writes the effective config, but skipped `compact_weight` when it was 0, so an old log without it would now read as 1. `compact_weight` is now always written, and docs/log-format.md says that a greedy config without it means 0. `attack_threshold` was always written. Nothing reads configs back into agents, and a spec string (`greedy`) always means the current defaults. The MCTS config doesn't name its rollout greedy, so an MCTS log from before today means rollouts by the old greedy; noted in docs/log-format.md.
+- **Old greedy is reproducible:** `greedy:compact_weight=0,attack_threshold=0.6`. The new test `old_greedy_defaults_reproduce_old_logs` checks that it gives master 4c29a9e's logs exactly, every line after the header, in two lineups.
+- **Golden hashes retaken** (`greedy_log_matches_golden`, `attitudes_off_logs_match_golden`). The scripted naval human test (`naval_one_human_vs_ais`) moved from seed 4 to seed 5: with seed 4 the scripted human was out before it ever loaded a ship.
+
+Sanity check (2 against 2, 800 games each, team placement score ± 0.012):
+
+| pairing | new greedy | other side | turn limits |
+|---|---|---|---|
+| new greedy vs old greedy | **.619** | .381 | 0 |
+| new greedy vs wolf | **.507** | .493 | 0 |
+| old greedy vs wolf | .417 | .583 | 0 |
+
+This confirms the Europe-branch finding on the standard maps: about .60 head to head (.58–.63 there), and about even with wolf (old greedy lost .42 to .58).
+
+**MCTS is relatively weaker now.** In the "off" mixed field (stand-in, P, greedy, wolf), P's score fell from .960 (179 of 192 wins) to .872 (154 of 192). Part of it is P itself: against the *old* greedy and wolf (`pcheck.sh`, same field as before) it now scores .917 (167 wins), so the new rollout/prior policy costs it about .04, and the stronger greedies take the rest. The learned evaluation was fitted on positions and outcomes from old-greedy play and rollouts, so **a refit looks needed** (not done here; next step).
+
+### Difficulty recalibration
+
+Fields H and M exactly as in "Difficulty levels, fixed cards as standard" (`runs/retune/cal.sh`). Full table in docs/attitudes.md ("Recalibration with the new greedy"). Stand-in win rate, old → new:
+
+| level | H | M |
+|---|---|---|
+| off | .179 → .271 | .005 → .078 |
+| Easy | .627 → .650 | .641 → .487 (**.622** with mercy 0.55) |
+| Normal | .246 → .312 | .247 → .211 |
+| Hard | .145 → .230 | .031 → .073 |
+| Expert | .062 → .163 | .005 → .021 |
+
+- **The stand-in itself got stronger:** it is a new greedy too, and in H it now beats a fair share with no attitudes at all (.271), because wolf is now the weakest seat. Every level moved up in H by about as much as "off" did, less at Easy.
+- **Changed: Easy's MCTS mercy 0.5 → 0.55** (M .487 → .622; 0.6 gives .703). Mercy only acts on MCTS seats, so H is unchanged.
+- **Kept: Normal.** H .312 is above .25, but pushing it down would put Normal below "off" (.271) and next to Hard (.230): `h_leader` 0.8 or 1 gives .273 / .276, `h_rest=-0.1` .302, both .295, `h_max=0.2` .316. The H value is high because the stand-in is stronger, not because Normal got kinder. M .211 is 1.7 se below .25; mercy 1.0 would give .242. If an absolute .25 in H matters more than the order of levels, `h_leader=1` is the knob.
