@@ -749,3 +749,52 @@ fn random_games_with_the_new_economy_finish() {
         assert!(s.is_over());
     }
 }
+
+/// Replays: marshal army sizes follow from the events alone (`army_moved`, `army_size`,
+/// `marshal_placed`, `marshal_lost`), and `loaded` says which unit types boarded.
+#[test]
+fn army_sizes_and_loaded_types_replay_from_events() {
+    for seed in 0..4 {
+        let mut s = economy(|r| r.scenario_rules.city_recruiting = seed % 2 == 0);
+        let mut dice = RngDice::for_game(seed);
+        let mut rng = Rng::new(seed + 21);
+        let mut size: Vec<u32> = s.marshals.iter().map(|m| m.units).collect();
+        let mut loads = 0;
+        for _ in 0..30_000 {
+            if s.is_over() {
+                break;
+            }
+            let legal = s.legal_actions();
+            let a = legal[rng.below(legal.len() as u32) as usize];
+            let before: Vec<Kinds> = (0..s.owner.len() as TerritoryId).map(|t| s.kinds_at(t)).collect();
+            let mut ev = Vec::new();
+            s.apply(a, &mut dice, &mut ev).unwrap();
+            for e in &ev {
+                match *e {
+                    Event::ArmyMoved { marshal, count, .. } => size[marshal as usize] = count,
+                    Event::ArmySize { marshal, units, kinds, .. } => {
+                        size[marshal as usize] = units;
+                        assert_eq!(kinds.map(|k| k.iter().sum::<u32>()), Some(units));
+                    }
+                    Event::MarshalPlaced { marshal, units, .. } => size[marshal as usize] = units,
+                    Event::MarshalLost { marshal, .. } => size[marshal as usize] = 0,
+                    Event::Loaded { from, count, units, .. } => {
+                        let k = units.expect("typed");
+                        assert_eq!(k.iter().sum::<u32>(), count);
+                        let mut want = before[from as usize];
+                        units::sub(&mut want, &s.kinds_at(from));
+                        assert_eq!(k, want);
+                        loads += 1;
+                    }
+                    _ => {}
+                }
+            }
+            for m in &s.marshals {
+                if m.territory.is_some() {
+                    assert_eq!(size[m.id as usize], m.units, "marshal {} after {a:?}: {ev:?}", m.id);
+                }
+            }
+        }
+        assert!(loads > 0 && s.is_over());
+    }
+}
