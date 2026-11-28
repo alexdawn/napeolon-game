@@ -1,0 +1,766 @@
+//! Game log replay (`docs/log-format.md`), independent of Godot: the model behind `ReplayLog`.
+//!
+//! The board is rebuilt by applying each action's logged **events** in order, starting from the
+//! `setup` line, and is checked against every `turn_end` line (the per-seat territory, army and
+//! card counts). Events, not re-simulation: a replay needs neither the rules nor the RNG seed,
+//! which is the shape live play needs too (a client applies the redacted events it is sent and
+//! never sees the seed; `docs/godot-plan.md`, "Keeping network multiplayer possible").
+//! [`resimulate`] re-runs a log through the engine with the seed instead; it exists for tests
+//! and the reference tool (`replay_ref`), never for the client.
+//!
+//! Positions: `0` is the state at `setup`; position `k` (1..=steps) is the state after the
+//! `k`-th action line. A checkpoint is kept every [`CHECKPOINT`] positions, so any position is
+//! at most `CHECKPOINT - 1` actions away.
+//!
+//! Event kinds this engine version doesn't know (logs from other branches) are skipped for the
+//! board, with a warning, and still shown in the log text.
+
+use engine::{Event, GameState, Map, RngDice, RulesConfig};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub const CHECKPOINT: usize = 32;
+const MAX_WARNINGS: usize = 20;
+
+#[derive(Clone, Debug)]
+pub struct PlayerInfo {
+    pub seat: u8,
+    pub name: String,
+    pub agent: String,
+}
+
+/// A scenario nation (Europe logs' `setup.nations`): name and CSS colour per seat.
+#[derive(Clone, Debug)]
+pub struct Nation {
+    pub name: String,
+    pub colour: String,
+    pub minor: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ShipState {
+    pub id: u32,
+    pub owner: u8,
+    pub kind: String,
+    pub zone: u16,
+    pub cargo: u32,
+}
+
+/// The board at one position. Unit types (`cavalry`, `artillery`) are empty without them;
+/// infantry is `armies - cavalry - artillery`. Marshals are the log's snapshot objects (setup
+/// and `turn_end`), with `territory` and `units` followed through the events in between.
+#[derive(Clone, Debug)]
+pub struct Board {
+    pub owner: Vec<u8>,
+    pub armies: Vec<u32>,
+    pub cavalry: Vec<u32>,
+    pub artillery: Vec<u32>,
+    pub ships: Vec<ShipState>,
+    pub marshals: Vec<Value>,
+    pub cards: Vec<u32>,
+    pub alive: Vec<bool>,
+    pub current: u8,
+    pub turn: u32,
+    pub round: u32,
+    pub game_over: bool,
+}
+
+/// Per-seat totals, as `turn_end` writes them (armies include cargo aboard own ships).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Totals {
+    pub territories: Vec<u32>,
+    pub armies: Vec<u32>,
+    pub cards: Vec<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TurnEnd {
+    pub turn: u32,
+    pub territories: Option<Vec<u32>>,
+    pub armies: Option<Vec<u32>>,
+    pub cards: Option<Vec<u32>>,
+    pub marshals: Option<Vec<Value>>,
+}
+
+/// One action line.
+#[derive(Clone, Debug)]
+pub struct Step {
+    pub seq: u64,
+    pub turn: u32,
+    pub round: u32,
+    pub player: u8,
+    pub phase: String,
+    pub action: Value,
+    pub events: Vec<Value>,
+    parsed: Vec<Option<Event>>,
+    /// The decision's one-line summary, if the agent gave one (never the full trace).
+    pub summary: String,
+    pub text: String,
+    pub turn_end: Option<TurnEnd>,
+    /// Territories whose owner or army count this action changed, sorted.
+    pub changed: Vec<u16>,
+}
+
+pub struct Replay {
+    pub version: u32,
+    pub ruleset: String,
+    pub map_id: String,
+    pub map_file: String,
+    /// The map the log was resolved against (filesystem path).
+    pub map_path: PathBuf,
+    pub map: Arc<Map>,
+    pub players: Vec<PlayerInfo>,
+    pub nations: Vec<Nation>,
+    /// `header.rules` as written (rules carry no seed; the seed is not kept at all).
+    pub rules: Value,
+    pub marshal_names: Vec<String>,
+    pub steps: Vec<Step>,
+    pub result: Option<Value>,
+    pub warnings: Vec<String>,
+    /// `turn_end` lines checked against the rebuilt board, and how many disagreed.
+    pub turn_ends_checked: usize,
+    pub turn_ends_mismatched: usize,
+    checkpoints: Vec<Board>,
+}
+
+fn u(v: &Value, k: &str) -> Option<u64> {
+    v.get(k).and_then(Value::as_u64)
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+fn vec_u32(v: &Value, k: &str) -> Option<Vec<u32>> {
+    v.get(k)?.as_array()?.iter().map(|x| x.as_u64().map(|n| n as u32)).collect()
+}
+
+/// Find the map a log names: `map_file` as given (absolute or relative to the current
+/// directory), under `root`, or under any ancestor of the log's directory (logs live in the
+/// repository, whose root `map_file` is relative to).
+pub fn resolve_map(map_file: &str, log_path: &Path, root: Option<&Path>) -> Option<PathBuf> {
+    let rel = Path::new(map_file);
+    if rel.is_absolute() {
+        return rel.is_file().then(|| rel.to_path_buf());
+    }
+    let mut tries: Vec<PathBuf> = Vec::new();
+    if let Some(r) = root {
+        tries.push(r.join(rel));
+    }
+    let log_dir = std::fs::canonicalize(log_path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let mut d = log_dir.as_deref();
+    while let Some(dir) = d {
+        tries.push(dir.join(rel));
+        d = dir.parent();
+    }
+    tries.push(rel.to_path_buf());
+    tries.into_iter().find(|p| p.is_file())
+}
+
+impl Board {
+    fn from_setup(setup: &Value, n: usize, np: usize, warn: &mut Vec<String>) -> Result<Board, String> {
+        let owner: Vec<u8> = vec_u32(setup, "owner").ok_or("setup without owner")?.into_iter().map(|x| x as u8).collect();
+        let armies = vec_u32(setup, "armies").ok_or("setup without armies")?;
+        if owner.len() != n || armies.len() != n {
+            return Err(format!("setup has {} territories, the map {n}", owner.len()));
+        }
+        if let Some(&o) = owner.iter().find(|&&o| o as usize >= np) {
+            return Err(format!("setup owner {o} is not a seat (players: {np})"));
+        }
+        let typed = setup.get("cavalry").is_some();
+        let cavalry = if typed { vec_u32(setup, "cavalry").unwrap_or_else(|| vec![0; n]) } else { Vec::new() };
+        let artillery = if typed { vec_u32(setup, "artillery").unwrap_or_else(|| vec![0; n]) } else { Vec::new() };
+        let mut ships = Vec::new();
+        for sh in setup.get("ships").and_then(Value::as_array).into_iter().flatten() {
+            ships.push(ShipState {
+                id: u(sh, "id").unwrap_or(0) as u32,
+                owner: u(sh, "owner").unwrap_or(0) as u8,
+                kind: if s(sh, "kind") == "fleet" { "fleet".into() } else { "transport".into() },
+                zone: u(sh, "zone").unwrap_or(0) as u16,
+                cargo: u(sh, "cargo").unwrap_or(0) as u32,
+            });
+        }
+        let marshals = setup.get("marshals").and_then(Value::as_array).cloned().unwrap_or_default();
+        if typed && (vec_u32(setup, "cavalry").map_or(0, |v| v.len()) != n) {
+            warn.push("setup cavalry/artillery arrays have the wrong length".into());
+        }
+        Ok(Board {
+            owner,
+            armies,
+            cavalry,
+            artillery,
+            ships,
+            marshals,
+            cards: vec![0; np],
+            alive: vec![true; np],
+            current: u(setup, "current").unwrap_or(0) as u8,
+            turn: 1,
+            round: 1,
+            game_over: false,
+        })
+    }
+
+    pub fn totals(&self) -> Totals {
+        let np = self.alive.len();
+        let mut territories = vec![0; np];
+        let mut armies = vec![0; np];
+        for (t, &o) in self.owner.iter().enumerate() {
+            if (o as usize) < np {
+                territories[o as usize] += 1;
+                armies[o as usize] += self.armies[t];
+            }
+        }
+        for sh in &self.ships {
+            if (sh.owner as usize) < np {
+                armies[sh.owner as usize] += sh.cargo;
+            }
+        }
+        Totals { territories, armies, cards: self.cards.clone() }
+    }
+
+    fn marshal_mut(&mut self, id: u8) -> Option<&mut Value> {
+        self.marshals.iter_mut().find(|m| u(m, "id") == Some(id as u64))
+    }
+
+    /// Apply one event (`docs/log-format.md`, "To rebuild the board"). Out-of-range ids and
+    /// counts that would go negative are clamped rather than panicking (a divergent log is
+    /// then reported by the next `turn_end` check).
+    fn apply(&mut self, e: &Event) {
+        let n = self.owner.len();
+        let np = self.alive.len();
+        let ok = |t: u16| (t as usize) < n;
+        let sub = |a: &mut u32, b: u32| *a = a.saturating_sub(b);
+        // Unit types first (the typed part of an event; infantry is the rest of the totals).
+        if !self.cavalry.is_empty() {
+            let mut change = |t: u16, k: &engine::Kinds, sign: i64| {
+                if (t as usize) < self.cavalry.len() {
+                    let t = t as usize;
+                    self.cavalry[t] = (self.cavalry[t] as i64 + sign * k[1] as i64).max(0) as u32;
+                    self.artillery[t] = (self.artillery[t] as i64 + sign * k[2] as i64).max(0) as u32;
+                }
+            };
+            match e {
+                Event::Placed { territory, count, unit: Some(un), .. } => {
+                    let mut k = [0; 3];
+                    k[un.index()] = *count;
+                    change(*territory, &k, 1);
+                }
+                Event::Battle { from, to, by_unit: Some(b), .. } => {
+                    change(*from, &b.attacker, -1);
+                    change(*to, &b.defender, -1);
+                }
+                Event::Moved { from, to, units: Some(k), .. } | Event::ArmyMoved { from, to, units: Some(k), .. } => {
+                    change(*from, k, -1);
+                    change(*to, k, 1);
+                }
+                Event::ArmyLosses { territory, by_unit: Some(k), .. }
+                | Event::Pursuit { territory, by_unit: Some(k), .. }
+                | Event::Attrition { territory, by_unit: Some(k), .. } => change(*territory, k, -1),
+                _ => {}
+            }
+        }
+        match e {
+            Event::Placed { territory, count, .. } if ok(*territory) => self.armies[*territory as usize] += count,
+            Event::Battle { from, to, attacker_losses, defender_losses, .. } if ok(*from) && ok(*to) => {
+                sub(&mut self.armies[*from as usize], *attacker_losses);
+                sub(&mut self.armies[*to as usize], *defender_losses);
+            }
+            Event::Conquered { player, to, .. } if ok(*to) => self.owner[*to as usize] = *player,
+            Event::Moved { from, to, count, .. } if ok(*from) && ok(*to) => {
+                sub(&mut self.armies[*from as usize], *count);
+                self.armies[*to as usize] += count;
+            }
+            Event::ArmyMoved { marshal, from, to, count, .. } if ok(*from) && ok(*to) => {
+                sub(&mut self.armies[*from as usize], *count);
+                self.armies[*to as usize] += count;
+                if let Some(m) = self.marshal_mut(*marshal) {
+                    m["territory"] = Value::from(*to);
+                }
+            }
+            Event::ArmyLosses { territory, count, .. }
+            | Event::Pursuit { territory, count, .. }
+            | Event::Attrition { territory, count, .. }
+                if ok(*territory) =>
+            {
+                sub(&mut self.armies[*territory as usize], *count)
+            }
+            Event::MarshalLost { marshal, .. } => {
+                if let Some(m) = self.marshal_mut(*marshal) {
+                    m["territory"] = Value::Null;
+                    m["units"] = Value::from(0);
+                }
+            }
+            Event::MarshalPlaced { marshal, territory, units, .. } => {
+                if let Some(m) = self.marshal_mut(*marshal) {
+                    m["territory"] = Value::from(*territory);
+                    m["units"] = Value::from(*units);
+                }
+            }
+            Event::CardsTraded { player, cards, .. } if (*player as usize) < np => {
+                sub(&mut self.cards[*player as usize], cards.len() as u32)
+            }
+            Event::CardDrawn { player, .. } if (*player as usize) < np => self.cards[*player as usize] += 1,
+            Event::Eliminated { player, by, .. } if (*player as usize) < np && (*by as usize) < np => {
+                self.alive[*player as usize] = false;
+                let c = std::mem::take(&mut self.cards[*player as usize]);
+                self.cards[*by as usize] += c;
+            }
+            Event::TurnStarted { player, turn, round, .. } => {
+                self.current = *player;
+                self.turn = *turn;
+                self.round = *round;
+            }
+            Event::GameOver { .. } => self.game_over = true,
+            Event::ShipBuilt { player, ship, ship_kind, zone } => self.ships.push(ShipState {
+                id: *ship,
+                owner: *player,
+                kind: if matches!(ship_kind, engine::ShipKind::Fleet) { "fleet".into() } else { "transport".into() },
+                zone: *zone,
+                cargo: 0,
+            }),
+            Event::Loaded { ship, from, count, .. } if ok(*from) => {
+                sub(&mut self.armies[*from as usize], *count);
+                if let Some(sh) = self.ships.iter_mut().find(|x| x.id == *ship) {
+                    sh.cargo += count;
+                }
+            }
+            Event::ShipMoved { ship, to, .. } => {
+                if let Some(sh) = self.ships.iter_mut().find(|x| x.id == *ship) {
+                    sh.zone = *to;
+                }
+            }
+            Event::ShipSunk { ship, .. } => self.ships.retain(|x| x.id != *ship),
+            Event::Unloaded { ship, to, count, .. } if ok(*to) => {
+                if let Some(sh) = self.ships.iter_mut().find(|x| x.id == *ship) {
+                    sh.cargo = 0;
+                }
+                self.armies[*to as usize] += count;
+            }
+            Event::Landed { player, ship, to, count, attacker_losses, defender_losses, conquered, .. } if ok(*to) => {
+                if let Some(sh) = self.ships.iter_mut().find(|x| x.id == *ship) {
+                    sh.cargo = 0;
+                }
+                sub(&mut self.armies[*to as usize], *defender_losses);
+                if *conquered {
+                    self.owner[*to as usize] = *player;
+                    self.armies[*to as usize] = count.saturating_sub(*attacker_losses);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_step(&mut self, st: &Step) {
+        for e in st.parsed.iter().flatten() {
+            self.apply(e);
+        }
+        if let Some(m) = st.turn_end.as_ref().and_then(|te| te.marshals.as_ref()) {
+            self.marshals = m.clone();
+        }
+    }
+}
+
+impl Replay {
+    /// Read a log file (`.jsonl` or gzipped) and resolve its map (see [`resolve_map`]; an
+    /// explicit `map_path` wins).
+    pub fn open(log_path: &Path, map_path: Option<&Path>, root: Option<&Path>) -> Result<Replay, String> {
+        let text = arena::read_log(log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
+        let header = first_line(&text)?;
+        let map_file = s(&header, "map_file").to_string();
+        let map_path = match map_path {
+            Some(p) => p.to_path_buf(),
+            None => resolve_map(&map_file, log_path, root)
+                .ok_or_else(|| format!("map {map_file:?} not found (looked near the log and under the root)"))?,
+        };
+        Replay::parse(&text, &map_path)
+    }
+
+    pub fn parse(text: &str, map_path: &Path) -> Result<Replay, String> {
+        let map = Arc::new(Map::load(map_path).map_err(|e| format!("{}: {e}", map_path.display()))?);
+        let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+        let parse = |l: &str| serde_json::from_str::<Value>(l).map_err(|e| format!("bad JSON line: {e}"));
+        let header = parse(lines.next().ok_or("empty log")?)?;
+        if s(&header, "type") != "header" {
+            return Err("the first line is not a header".into());
+        }
+        let players: Vec<PlayerInfo> = header
+            .get("players")
+            .and_then(Value::as_array)
+            .ok_or("header without players")?
+            .iter()
+            .enumerate()
+            .map(|(i, p)| PlayerInfo {
+                seat: u(p, "seat").unwrap_or(i as u64) as u8,
+                name: p.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("Seat {i}")),
+                agent: s(p, "agent").to_string(),
+            })
+            .collect();
+        let np = players.len();
+        if np == 0 {
+            return Err("header has no players".into());
+        }
+        let n = map.num_territories();
+        let mut warnings = Vec::new();
+        if s(&header, "map_id") != map.def.id && !s(&header, "map_id").is_empty() {
+            warnings.push(format!("log map_id {:?} but the map is {:?}", s(&header, "map_id"), map.def.id));
+        }
+
+        let setup = parse(lines.next().ok_or("no setup line")?)?;
+        if s(&setup, "type") != "setup" {
+            return Err("the second line is not a setup".into());
+        }
+        let board = Board::from_setup(&setup, n, np, &mut warnings)?;
+        let nations = setup
+            .get("nations")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .map(|x| Nation {
+                        name: s(x, "name").to_string(),
+                        colour: s(x, "colour").to_string(),
+                        minor: x.get("minor").and_then(Value::as_bool).unwrap_or(false),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let marshal_names = setup
+            .get("marshal_names")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect())
+            .unwrap_or_default();
+
+        let mut r = Replay {
+            version: u(&header, "version").unwrap_or(1) as u32,
+            ruleset: s(&header, "ruleset").to_string(),
+            map_id: s(&header, "map_id").to_string(),
+            map_file: s(&header, "map_file").to_string(),
+            map_path: map_path.to_path_buf(),
+            map: map.clone(),
+            players,
+            nations,
+            rules: header.get("rules").cloned().unwrap_or(Value::Null),
+            marshal_names,
+            steps: Vec::new(),
+            result: None,
+            warnings,
+            turn_ends_checked: 0,
+            turn_ends_mismatched: 0,
+            checkpoints: vec![board.clone()],
+        };
+
+        let mut unknown: BTreeSet<String> = BTreeSet::new();
+        let mut cur = board;
+        for (lineno, l) in lines.enumerate() {
+            let v = match parse(l) {
+                Ok(v) => v,
+                Err(e) => {
+                    r.warn(format!("line {}: {e}", lineno + 3));
+                    continue;
+                }
+            };
+            match s(&v, "type") {
+                "action" => {
+                    let events: Vec<Value> = v.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
+                    let parsed: Vec<Option<Event>> = events
+                        .iter()
+                        .map(|e| {
+                            serde_json::from_value::<Event>(e.clone())
+                                .map_err(|_| unknown.insert(s(e, "kind").to_string()))
+                                .ok()
+                        })
+                        .collect();
+                    let summary = v
+                        .get("decision")
+                        .and_then(|d| d.get("summary"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let mut st = Step {
+                        seq: u(&v, "seq").unwrap_or(r.steps.len() as u64),
+                        turn: u(&v, "turn").unwrap_or(0) as u32,
+                        round: u(&v, "round").unwrap_or(0) as u32,
+                        player: u(&v, "player").unwrap_or(0) as u8,
+                        phase: s(&v, "phase").to_string(),
+                        action: v.get("action").cloned().unwrap_or(Value::Null),
+                        events,
+                        parsed,
+                        summary,
+                        text: String::new(),
+                        turn_end: None,
+                        changed: Vec::new(),
+                    };
+                    st.text = crate::describe::describe(&st, &r);
+                    let before = (cur.owner.clone(), cur.armies.clone());
+                    cur.apply_step(&st);
+                    st.changed = (0..n)
+                        .filter(|&t| before.0[t] != cur.owner[t] || before.1[t] != cur.armies[t])
+                        .map(|t| t as u16)
+                        .collect();
+                    r.steps.push(st);
+                    if r.steps.len() % CHECKPOINT == 0 {
+                        r.checkpoints.push(cur.clone());
+                    }
+                }
+                "turn_end" => {
+                    let te = TurnEnd {
+                        turn: u(&v, "turn").unwrap_or(0) as u32,
+                        territories: vec_u32(&v, "territories"),
+                        armies: vec_u32(&v, "armies"),
+                        cards: vec_u32(&v, "cards"),
+                        marshals: v.get("marshals").and_then(Value::as_array).cloned(),
+                    };
+                    let Some(last) = r.steps.len().checked_sub(1) else {
+                        r.warn("turn_end before any action".into());
+                        continue;
+                    };
+                    // The snapshot belongs to the action just applied (position `steps`).
+                    if let Some(m) = &te.marshals {
+                        cur.marshals = m.clone();
+                        if r.steps.len() % CHECKPOINT == 0 {
+                            *r.checkpoints.last_mut().unwrap() = cur.clone();
+                        }
+                    }
+                    let tot = cur.totals();
+                    r.turn_ends_checked += 1;
+                    let bad = |want: &Option<Vec<u32>>, have: &Vec<u32>| want.as_ref().is_some_and(|w| w != have);
+                    if bad(&te.territories, &tot.territories) || bad(&te.armies, &tot.armies) || bad(&te.cards, &tot.cards) {
+                        r.turn_ends_mismatched += 1;
+                        let msg = format!(
+                            "turn {} (position {}): rebuilt board disagrees with turn_end (territories {:?} vs {:?}, armies {:?} vs {:?})",
+                            te.turn,
+                            r.steps.len(),
+                            tot.territories,
+                            te.territories.as_deref().unwrap_or(&[]),
+                            tot.armies,
+                            te.armies.as_deref().unwrap_or(&[])
+                        );
+                        r.warn(msg);
+                    }
+                    r.steps[last].turn_end = Some(te);
+                }
+                "result" => r.result = Some(v),
+                "header" | "setup" => r.warn(format!("line {}: a second {} line", lineno + 3, s(&v, "type"))),
+                _ => {}
+            }
+        }
+        for k in unknown {
+            r.warnings.insert(0, format!("event kind {k:?} is not known to this engine version; ignored for the board"));
+        }
+        if r.result.is_none() {
+            r.warn("no result line (unfinished game?)".into());
+        }
+        Ok(r)
+    }
+
+    fn warn(&mut self, m: String) {
+        if self.warnings.len() < MAX_WARNINGS {
+            self.warnings.push(m);
+        } else if self.warnings.len() == MAX_WARNINGS {
+            self.warnings.push("further warnings omitted".into());
+        }
+    }
+
+    /// Number of positions minus one: positions are `0..=len()`.
+    pub fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    pub fn num_players(&self) -> usize {
+        self.players.len()
+    }
+
+    /// The board at `pos` (clamped to `0..=len()`): the nearest checkpoint plus at most
+    /// `CHECKPOINT - 1` actions.
+    pub fn board_at(&self, pos: usize) -> Board {
+        let pos = pos.min(self.steps.len());
+        let k = pos / CHECKPOINT;
+        let mut b = self.checkpoints[k].clone();
+        for st in &self.steps[k * CHECKPOINT..pos] {
+            b.apply_step(st);
+        }
+        b
+    }
+
+    /// Positions where a turn starts: `p` such that action `p + 1` is the first of its turn
+    /// (setup placements, turn 0, count as one turn).
+    pub fn turn_starts(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut last: Option<u32> = None;
+        for (i, st) in self.steps.iter().enumerate() {
+            if last != Some(st.turn) {
+                out.push(i);
+                last = Some(st.turn);
+            }
+        }
+        out
+    }
+
+    pub fn player_name(&self, p: u64) -> String {
+        self.players.get(p as usize).map(|x| x.name.clone()).unwrap_or_else(|| format!("Seat {p}"))
+    }
+}
+
+fn first_line(text: &str) -> Result<Value, String> {
+    let l = text.lines().find(|l| !l.trim().is_empty()).ok_or("empty log")?;
+    serde_json::from_str(l).map_err(|e| format!("bad header: {e}"))
+}
+
+/// Owners and armies per territory after each position, re-simulated by the engine from the
+/// header's seed and rules (`GameState::apply` with `RngDice::for_game(seed)`), as
+/// `arena::play_match` played it. For tests and the reference tool only: it needs the seed,
+/// which a client must never see. Fails if an action is illegal or its events differ from the
+/// logged ones.
+pub fn resimulate(text: &str, map_path: &Path) -> Result<Vec<(Vec<u8>, Vec<u32>)>, String> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let header: Value = serde_json::from_str(lines.next().ok_or("empty log")?).map_err(|e| e.to_string())?;
+    let seed = u(&header, "seed").ok_or("no seed")?;
+    let rules: RulesConfig = serde_json::from_value(header.get("rules").cloned().ok_or("no rules")?).map_err(|e| format!("rules: {e}"))?;
+    let np = header.get("players").and_then(Value::as_array).ok_or("no players")?.len() as u8;
+    let map = Arc::new(Map::load(map_path).map_err(|e| e.to_string())?);
+    let mut state = GameState::new(map, Arc::new(rules), np, seed);
+    let mut dice = RngDice::for_game(seed);
+    let setup: Value = serde_json::from_str(lines.next().ok_or("no setup")?).map_err(|e| e.to_string())?;
+    if vec_u32(&setup, "owner").map(|v| v.into_iter().map(|x| x as u8).collect::<Vec<_>>()) != Some(state.owner.clone())
+        || vec_u32(&setup, "armies") != Some(state.armies.clone())
+    {
+        return Err("setup differs from the engine's deal".into());
+    }
+    let mut out = vec![(state.owner.clone(), state.armies.clone())];
+    let mut events = Vec::new();
+    for l in lines {
+        let v: Value = serde_json::from_str(l).map_err(|e| e.to_string())?;
+        if s(&v, "type") != "action" {
+            continue;
+        }
+        let a: engine::Action = serde_json::from_value(v["action"].clone()).map_err(|e| format!("action: {e}"))?;
+        events.clear();
+        state.apply(a, &mut dice, &mut events).map_err(|e| format!("seq {}: {e:?}", u(&v, "seq").unwrap_or(0)))?;
+        let logged: Vec<Event> = serde_json::from_value(v["events"].clone()).map_err(|e| format!("events: {e}"))?;
+        if logged != events {
+            return Err(format!("seq {}: engine events differ from the log", u(&v, "seq").unwrap_or(0)));
+        }
+        out.push((state.owner.clone(), state.armies.clone()));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    }
+
+    fn samples() -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(root().join("viewer/samples"))
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| arena::is_log_file(p))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The event replay against the engine re-simulating the game from its seed, at every
+    /// position (and the checkpointed `board_at` at many).
+    fn assert_matches_engine(r: &Replay, sim: &[(Vec<u8>, Vec<u32>)], what: &str) {
+        assert_eq!(sim.len(), r.len() + 1, "{what}");
+        let mut b = r.board_at(0);
+        for (pos, (owner, armies)) in sim.iter().enumerate() {
+            if pos > 0 {
+                b.apply_step(&r.steps[pos - 1]);
+            }
+            assert_eq!(&b.owner, owner, "{what} owner at {pos}");
+            assert_eq!(&b.armies, armies, "{what} armies at {pos}");
+            if pos % 7 == 0 || pos == sim.len() - 1 {
+                let c = r.board_at(pos);
+                assert_eq!((&c.owner, &c.armies), (owner, armies), "{what} board_at({pos})");
+            }
+        }
+    }
+
+    /// Every sample log replays from its events and agrees with every turn_end line. Samples
+    /// from older engine versions may no longer re-simulate (rules changed since); those that
+    /// do must match the engine at every position.
+    #[test]
+    fn samples_replay() {
+        let samples = samples();
+        assert!(samples.len() >= 5);
+        let mut simulated = 0;
+        for p in samples {
+            let r = Replay::open(&p, None, Some(&root())).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            assert!(r.turn_ends_checked > 0, "{}", p.display());
+            assert_eq!(r.turn_ends_mismatched, 0, "{}: {:?}", p.display(), r.warnings);
+            if let Ok(sim) = resimulate(&arena::read_log(&p).unwrap(), &r.map_path) {
+                assert_matches_engine(&r, &sim, &p.display().to_string());
+                simulated += 1;
+            }
+        }
+        assert!(simulated >= 1);
+    }
+
+    /// Fresh games from the current engine (classic, naval, Napoleonic, Napoleonic on the
+    /// Europe map) re-simulate exactly and the event replay matches them everywhere.
+    #[test]
+    fn fresh_games_match_the_engine() {
+        let dir = std::env::temp_dir().join(format!("replay-fixtures-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in crate::fixtures::FIXTURES {
+            let text = f.play(&root()).unwrap();
+            let path = f.write(&text, &dir).unwrap();
+            let r = Replay::open(&path, None, Some(&root())).unwrap();
+            assert_eq!(r.turn_ends_mismatched, 0, "{}: {:?}", f.name, r.warnings);
+            assert!(r.warnings.is_empty(), "{}: {:?}", f.name, r.warnings);
+            let sim = resimulate(&text, &r.map_path).unwrap_or_else(|e| panic!("{}: {e}", f.name));
+            assert_matches_engine(&r, &sim, f.name);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn turn_starts_and_changes() {
+        let p = root().join("viewer/samples/sample-game.jsonl");
+        let r = Replay::open(&p, None, Some(&root())).unwrap();
+        let ts = r.turn_starts();
+        assert_eq!(ts[0], 0);
+        assert!(ts.windows(2).all(|w| w[0] < w[1]));
+        for &t in &ts[1..] {
+            assert_ne!(r.steps[t].turn, r.steps[t - 1].turn);
+        }
+        // Changed territories are exactly those that differ between neighbouring positions.
+        for pos in [1, 10, 50, r.len()] {
+            let (a, b) = (r.board_at(pos - 1), r.board_at(pos));
+            let want: Vec<u16> = (0..a.owner.len()).filter(|&t| a.owner[t] != b.owner[t] || a.armies[t] != b.armies[t]).map(|t| t as u16).collect();
+            assert_eq!(r.steps[pos - 1].changed, want);
+        }
+        assert!(r.steps.iter().all(|s| !s.text.is_empty()));
+        assert!(r.result.is_some());
+    }
+
+    #[test]
+    fn gzip_and_unknown_events() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("replay-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = std::fs::read_to_string(root().join("viewer/samples/sample-game.jsonl")).unwrap();
+        // An unknown event kind is skipped with a warning; the board is unchanged by it.
+        let edited = src.replacen("\"events\":[", "\"events\":[{\"kind\":\"from_the_future\",\"x\":1},", 1);
+        let gz = dir.join("g.jsonl.gz");
+        let mut enc = flate2::write::GzEncoder::new(std::fs::File::create(&gz).unwrap(), flate2::Compression::fast());
+        enc.write_all(edited.as_bytes()).unwrap();
+        enc.finish().unwrap();
+        let r = Replay::open(&gz, None, Some(&root())).unwrap();
+        assert!(r.warnings[0].contains("from_the_future"), "{:?}", r.warnings);
+        assert_eq!(r.turn_ends_mismatched, 0);
+        let plain = Replay::open(&root().join("viewer/samples/sample-game.jsonl"), None, Some(&root())).unwrap();
+        assert_eq!(r.board_at(r.len()).armies, plain.board_at(plain.len()).armies);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

@@ -11,6 +11,11 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 engine = { path = "../engine" }
+# read_log (plain or gzipped logs).
+arena = { path = "../arena" }
+# Fixture games (fixtures.rs, the replay_fixtures binary).
+ai = { path = "../ai" }
+flate2 = "1"
 serde.workspace = true
 serde_json.workspace = true
 earcut = "=0.4.12"
