@@ -236,7 +236,7 @@ fn main() {
                 turn_limited
             );
             // score: turn-limit games ranked by adjudication; draw: turn-limit games as a draw
-            // among the survivors; decisive: conquest games only (count in brackets).
+            // among the survivors; decisive: conquest and sudden-death games only (count in brackets).
             println!(
                 "{:<40} {:>6} {:>6} {:>8} {:>7} {:>10} {:>7} {:>7} {:>8} {:>6}",
                 "agent", "games", "wins", "score", "±se", "ms/game", "draw", "±se", "decisive", "(n)"

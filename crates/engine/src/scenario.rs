@@ -27,6 +27,13 @@ pub struct ScenarioDef {
     /// up (2: one army per two home territories).
     #[serde(default = "two")]
     pub minor_income_per: u32,
+    /// Colonial trade zones (the off-map Americas): sea name to income. In play only with
+    /// `scenario_rules.colonies`; the controller needs a port anywhere, not on the zone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub colonies: BTreeMap<String, u32>,
+    /// Victory cities: territory name to city name, 1 VP each (`scenario_rules.victory_vp`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub victory_cities: BTreeMap<String, String>,
 }
 
 fn two() -> u32 {
@@ -73,6 +80,9 @@ pub struct ShipStart {
     pub sea: String,
     #[serde(default = "one")]
     pub count: u32,
+    /// With colonies in play, the ship starts in this colonial sea instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colonial_sea: Option<String>,
 }
 
 fn one() -> u32 {
@@ -110,6 +120,8 @@ pub struct Scenario {
     pub marshals: Vec<(PlayerId, TerritoryId, u32)>,
     pub marshal_names: Vec<String>,
     pub ships: Vec<(PlayerId, ShipKind, SeaId)>,
+    /// Parallel to `ships`: the colonial sea the ship starts in when colonies are in play.
+    pub ship_colonial: Vec<Option<SeaId>>,
     /// Per seat.
     pub minor: Vec<bool>,
     pub home: Vec<Vec<TerritoryId>>,
@@ -119,6 +131,10 @@ pub struct Scenario {
     pub goal_ratio: Vec<f64>,
     pub goal_max_extra: Vec<u32>,
     pub trade: Vec<(SeaId, u32)>,
+    pub colonies: Vec<(SeaId, u32)>,
+    /// Victory-city territories (sorted) and their city names (parallel).
+    pub vp_cities: Vec<TerritoryId>,
+    pub vp_names: Vec<String>,
     pub minor_income_per: u32,
 }
 
@@ -152,7 +168,7 @@ impl Scenario {
         }
         let mut owner = vec![PlayerId::MAX; n];
         let mut armies = vec![0u32; n];
-        let (mut marshals, mut marshal_names, mut ships) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut marshals, mut marshal_names, mut ships, mut ship_colonial) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut home, mut goal_targets, mut goal_ratio, mut goal_max_extra) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (p, nat) in def.nations.iter().enumerate() {
             let p = p as PlayerId;
@@ -184,8 +200,14 @@ impl Scenario {
             }
             for sh in &nat.ships {
                 let z = sid(&sh.sea)?;
+                let col = match &sh.colonial_sea {
+                    Some(c) if def.colonies.contains_key(c) => Some(sid(c)?),
+                    Some(c) => return Err(format!("'{c}' is not a colony")),
+                    None => None,
+                };
                 for _ in 0..sh.count {
                     ships.push((p, sh.kind, z));
+                    ship_colonial.push(col);
                 }
             }
             match &nat.goal {
@@ -216,6 +238,13 @@ impl Scenario {
             }
         }
         let trade = def.trade_zones.iter().map(|(k, &v)| Ok((sid(k)?, v))).collect::<Result<Vec<_>, String>>()?;
+        let colonies = def.colonies.iter().map(|(k, &v)| Ok((sid(k)?, v))).collect::<Result<Vec<_>, String>>()?;
+        if let Some(&(z, _)) = colonies.iter().find(|c| trade.iter().any(|t| t.0 == c.0)) {
+            return Err(format!("'{}' is both a trade zone and a colony", map.sea_name(z)));
+        }
+        let mut vp: Vec<(TerritoryId, String)> =
+            def.victory_cities.iter().map(|(k, v)| Ok((tid(k)?, v.clone()))).collect::<Result<Vec<_>, String>>()?;
+        vp.sort();
         Ok(Scenario {
             key: key.to_string(),
             def: def.clone(),
@@ -224,6 +253,7 @@ impl Scenario {
             marshals,
             marshal_names,
             ships,
+            ship_colonial,
             minor: def.nations.iter().map(|x| x.minor).collect(),
             home,
             reform: def.nations.iter().map(|x| x.reform).collect(),
@@ -231,6 +261,9 @@ impl Scenario {
             goal_ratio,
             goal_max_extra,
             trade,
+            colonies,
+            vp_cities: vp.iter().map(|x| x.0).collect(),
+            vp_names: vp.into_iter().map(|x| x.1).collect(),
             minor_income_per: def.minor_income_per.max(1),
         })
     }

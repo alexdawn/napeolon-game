@@ -218,7 +218,16 @@ pub fn scenario_setup(setup: &mut Value, state: &GameState, sc: &engine::scenari
             .collect::<Vec<_>>());
     }
     if !sc.trade.is_empty() {
-        setup["trade_zones"] = json!(sc.trade.iter().map(|&(z, v)| json!({"zone": z, "amount": v})).collect::<Vec<_>>());
+        setup["trade_zones"] = json!(state.trade_zones().iter().map(|&(z, v)| json!({"zone": z, "amount": v})).collect::<Vec<_>>());
+    }
+    if !state.vp_cities().is_empty() {
+        setup["victory_cities"] = json!(sc
+            .vp_cities
+            .iter()
+            .zip(&sc.vp_names)
+            .map(|(&t, n)| json!({"territory": t, "city": n}))
+            .collect::<Vec<_>>());
+        setup["victory_vp"] = json!(state.rules.scenario_rules.victory_vp);
     }
 }
 
@@ -503,6 +512,7 @@ pub fn write_results_csv(path: &Path, spec: &TournamentSpec, rows: &[SeatResult]
         let reason = match o.result.reason {
             engine::EndReason::Conquest => "conquest",
             engine::EndReason::TurnLimit => "turn_limit",
+            engine::EndReason::Victory => "victory",
         };
         writeln!(
             w,
@@ -528,10 +538,10 @@ pub fn write_results_csv(path: &Path, spec: &TournamentSpec, rows: &[SeatResult]
     w.flush()
 }
 
-/// Per-agent summary: games, wins (by conquest), mean score (1 for first place down to 0 for
+/// Per-agent summary: games, wins (by conquest or sudden death), mean score (1 for first place down to 0 for
 /// last) with a standard error, and two variants that don't trust turn-limit adjudication:
 /// `draw_score` scores a turn-limit game as a draw among its survivors (each gets the mean of
-/// the places they span), and `decisive_score` uses conquest games only.
+/// the places they span), and `decisive_score` uses decided games only (conquest or victory).
 pub struct AgentSummary {
     pub label: String,
     pub games: usize,
@@ -553,7 +563,7 @@ fn place_score(placement: usize, n: f64) -> f64 {
 /// Score with turn-limit games as a draw among the survivors.
 fn draw_score(r: &SeatResult, n: f64) -> f64 {
     let o = &r.outcome;
-    if o.result.reason == engine::EndReason::Conquest {
+    if o.result.reason != engine::EndReason::TurnLimit {
         return place_score(r.placement, n);
     }
     // Major seats only (a scenario's minor seats come after them and aren't placed).
@@ -587,7 +597,7 @@ pub fn summarise(spec: &TournamentSpec, rows: &[SeatResult]) -> Vec<AgentSummary
             let (draw_mean, draw_se) = mean_se(&draws);
             let decisive: Vec<f64> = mine
                 .iter()
-                .filter(|r| r.outcome.result.reason == engine::EndReason::Conquest)
+                .filter(|r| r.outcome.result.reason != engine::EndReason::TurnLimit)
                 .map(|r| place_score(r.placement, n))
                 .collect();
             AgentSummary {

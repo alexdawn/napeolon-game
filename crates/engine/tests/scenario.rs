@@ -122,7 +122,7 @@ fn reform_removes_the_penalty() {
     assert!(s.legal_actions().contains(&Action::Reform));
     let mut ev = Vec::new();
     s.apply(Action::Reform, &mut dice, &mut ev).unwrap();
-    assert!(ev.contains(&Event::Reformed { player: russia, cost: 6 }));
+    assert!(ev.contains(&Event::Reformed { player: russia, cost: 6, failed: false }));
     assert!(s.reformed[russia as usize]);
     assert_eq!(s.pool, 0);
     assert_eq!(s.phase, Phase::Attack);
@@ -176,4 +176,143 @@ fn presets_parse() {
     assert!(RulesConfig::parse_arg("nope").is_err());
     let r = RulesConfig::parse_arg(r#"{"max_rounds": 9}"#).unwrap();
     assert_eq!(r.setup, engine::rules::SetupMode::DealAndRandomPlace);
+}
+
+fn game_with(f: impl Fn(&mut RulesConfig)) -> GameState {
+    let map = europe();
+    let n = map.scenario(Some("1805")).unwrap().seats() as u8;
+    let mut r = RulesConfig::preset("napoleonic-europe").unwrap();
+    f(&mut r);
+    GameState::new(map, Arc::new(r), n, 1)
+}
+
+fn give(s: &mut GameState, name: &str, p: PlayerId) {
+    let t = tid(s, name);
+    let old = s.owner[t as usize];
+    s.territory_count[old as usize] -= 1;
+    s.territory_count[p as usize] += 1;
+    s.owner[t as usize] = p;
+}
+
+/// Ends turns (placing everything on the first territory offered) until `stop` holds.
+fn pass_until(s: &mut GameState, dice: &mut RngDice, stop: impl Fn(&GameState) -> bool) {
+    while !stop(s) && s.result.is_none() {
+        let legal = s.legal_actions();
+        let a = legal
+            .iter()
+            .copied()
+            .find(|a| matches!(a, Action::Place { count, .. } if *count == s.pool))
+            .or_else(|| legal.iter().copied().find(|a| matches!(a, Action::EndAttack | Action::EndTurn)))
+            .unwrap_or(legal[0]);
+        s.apply(a, dice, &mut ()).unwrap();
+    }
+}
+
+#[test]
+fn victory_cities_count_and_sudden_death_wins() {
+    let mut s = new_game();
+    assert_eq!(s.rules.scenario_rules.victory_vp, 9);
+    assert_eq!(s.vp_cities().len(), 16);
+    assert_eq!(s.vp_total(), 16);
+    let vp: Vec<u32> = ["France", "Britain", "Austria", "Prussia", "Russia", "Spain", "Ottomans"].iter().map(|n| s.vp(seat(&s, n))).collect();
+    assert_eq!(vp, vec![3, 1, 1, 2, 2, 2, 1]);
+    let france = seat(&s, "France");
+    for t in ["Papal States", "Naples", "Bavaria", "Denmark", "Warsaw"] {
+        give(&mut s, t, france);
+    }
+    assert_eq!(s.vp(france), 8);
+    let mut dice = RngDice::for_game(2);
+    pass_until(&mut s, &mut dice, |s| s.current == 3);
+    give(&mut s, "Brandenburg", france);
+    assert_eq!(s.vp(france), 9);
+    // Not mid-round: only at the end of the round.
+    assert!(s.result.is_none());
+    pass_until(&mut s, &mut dice, |_| false);
+    let r = s.result.clone().unwrap();
+    assert_eq!((r.reason, r.winner, r.placements[0], r.rounds), (EndReason::Victory, Some(france), france, 2));
+    assert_eq!(r.placements.len(), 7);
+}
+
+#[test]
+fn turn_limit_places_by_vp_first() {
+    let mut s = game_with(|r| r.max_rounds = 1);
+    let austria = seat(&s, "Austria");
+    for t in ["Papal States", "Naples", "Bavaria"] {
+        give(&mut s, t, austria);
+    }
+    let mut dice = RngDice::for_game(4);
+    pass_until(&mut s, &mut dice, |_| false);
+    let r = s.result.clone().unwrap();
+    assert_eq!(r.reason, EndReason::TurnLimit);
+    // Austria holds 4 VP, more than anyone, though France has more territories.
+    assert_eq!(r.placements[0], austria);
+    let vps: Vec<u32> = r.placements.iter().map(|&p| s.vp(p)).collect();
+    assert!(vps.windows(2).all(|w| w[0] >= w[1]), "{vps:?}");
+    // Off: placements by territories as before.
+    let s2 = game_with(|r| r.scenario_rules.victory_vp = 0);
+    assert_eq!(s2.vp(austria), 0);
+    assert!(s2.vp_cities().is_empty());
+}
+
+#[test]
+fn trade_vp_counts_trade_zones() {
+    let s = game_with(|r| r.scenario_rules.trade_vp = 1);
+    assert_eq!(s.vp(seat(&s, "Britain")), 4);
+    assert_eq!(s.vp(seat(&s, "Spain")), 3);
+    assert_eq!(s.vp_total(), 20);
+}
+
+#[test]
+fn colonies_pay_any_port_and_move_britains_fleet() {
+    let off = new_game();
+    let wi = sid(&off, "West Indies");
+    let atlantic = sid(&off, "North Atlantic");
+    let britain = seat(&off, "Britain");
+    assert!(off.ships.iter().all(|x| x.zone != wi));
+    assert_eq!(off.trade_income(britain), 3);
+    let mut s = game_with(|r| r.scenario_rules.colonies = true);
+    assert_eq!(s.ships.len(), off.ships.len());
+    assert!(s.ships.iter().any(|x| x.owner == britain && x.zone == wi));
+    assert!(s.ships.iter().all(|x| x.zone != atlantic));
+    // Channel and North Sea (1 each) plus the West Indies (2), no coast needed.
+    assert_eq!(s.trade_income(britain), 4);
+    assert_eq!(s.trade_zones().len(), 5);
+    // A Spanish raider alone there takes it; with both, nobody.
+    let spain = seat(&s, "Spain");
+    let id = s.next_ship_id;
+    s.next_ship_id += 1;
+    s.ships.push(Ship { id, owner: spain, kind: ShipKind::Fleet, zone: wi, cargo: 0, moves_left: 0, moved: false, loaded_turn: 0 });
+    assert_eq!(s.trade_income(britain), 2);
+    s.ships.retain(|x| !(x.owner == britain && x.zone == wi));
+    assert_eq!(s.trade_income(spain), 1 + 2);
+}
+
+#[test]
+fn risky_reform_can_fail_and_costs_scale() {
+    let s = game_with(|r| r.scenario_rules.reform_cost_factor = 2.0);
+    assert_eq!(s.reform_open(seat(&s, "Russia")).unwrap().cost, 12);
+    assert_eq!(s.reform_open(seat(&s, "Ottomans")).unwrap().cost, 8);
+    let mut fails = 0;
+    for seed in 0..40 {
+        let mut s = game_with(|r| r.scenario_rules.reform_success = 0.5);
+        let russia = seat(&s, "Russia");
+        let mut dice = RngDice::for_game(seed);
+        pass_until(&mut s, &mut dice, |s| s.current == russia);
+        let mut ev = Vec::new();
+        s.apply(Action::Reform, &mut dice, &mut ev).unwrap();
+        assert_eq!(s.pool, 0);
+        let failed = ev.iter().any(|e| matches!(e, Event::Reformed { failed: true, .. }));
+        assert_eq!(s.reformed[russia as usize], !failed);
+        assert_eq!(s.reform_open(russia).is_some(), failed, "a failed reform can be tried again");
+        fails += failed as u32;
+    }
+    assert!((8..=32).contains(&fails), "{fails} of 40 failed");
+    // Certain failure.
+    let mut s = game_with(|r| r.scenario_rules.reform_success = 0.0);
+    let russia = seat(&s, "Russia");
+    let mut dice = RngDice::for_game(1);
+    pass_until(&mut s, &mut dice, |s| s.current == russia);
+    s.apply(Action::Reform, &mut dice, &mut ()).unwrap();
+    assert!(!s.reformed[russia as usize]);
+    assert_eq!(s.reinforcement(russia), 6);
 }

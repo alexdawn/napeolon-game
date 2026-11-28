@@ -178,7 +178,7 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
             s.round = *round;
         }
         Event::GameOver { .. } | Event::NavalBattle { .. } | Event::TradeIncome { .. } => {}
-        Event::Reformed { player, .. } => s.reformed[*player as usize] = true,
+        Event::Reformed { player, failed, .. } => s.reformed[*player as usize] = !*failed,
         // Naval ruleset: ships are rebuilt too, since cargo counts as armies in turn_end.
         Event::ShipBuilt { player, ship, ship_kind, zone } => s.ships.push(Ship {
             id: *ship,

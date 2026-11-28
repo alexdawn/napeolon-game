@@ -355,10 +355,63 @@ impl GameState {
 
     /// Trade zones `p` gains income from now: it controls the zone and owns a territory on
     /// its coast. (Income is computed at the start of the turn, so that's when it counts.)
+    /// Colonial zones (in play with `scenario_rules.colonies`) need a port anywhere instead.
     pub fn trade_zones_of(&self, p: PlayerId) -> impl Iterator<Item = (SeaId, u32)> + '_ {
-        self.scenario.iter().flat_map(|sc| sc.trade.iter().copied()).filter(move |&(z, _)| {
+        let colonies = self.rules.scenario_rules.colonies;
+        let normal = self.scenario.iter().flat_map(|sc| sc.trade.iter().copied()).filter(move |&(z, _)| {
             self.zone_controller(z) == Some(p) && self.map.sea_coasts(z).iter().any(|&t| self.owner[t as usize] == p)
-        })
+        });
+        let colonial = self
+            .scenario
+            .iter()
+            .filter(move |_| colonies)
+            .flat_map(|sc| sc.colonies.iter().copied())
+            .filter(move |&(z, _)| self.zone_controller(z) == Some(p) && self.has_port(p));
+        normal.chain(colonial)
+    }
+
+    /// Every trade zone in play (trade zones, plus colonies when they are on): (sea, income).
+    pub fn trade_zones(&self) -> Vec<(SeaId, u32)> {
+        let Some(sc) = &self.scenario else { return Vec::new() };
+        let mut v = sc.trade.clone();
+        if self.rules.scenario_rules.colonies {
+            v.extend(sc.colonies.iter().copied());
+        }
+        v
+    }
+
+    /// Does `p` own a coastal territory?
+    pub fn has_port(&self, p: PlayerId) -> bool {
+        self.map.territory_ids().any(|t| self.owner[t as usize] == p && !self.map.coast_seas(t).is_empty())
+    }
+
+    /// Victory cities in play (`scenario_rules.victory_vp` > 0): the scenario's city territories.
+    pub fn vp_cities(&self) -> &[TerritoryId] {
+        match &self.scenario {
+            Some(sc) if self.rules.scenario_rules.victory_vp > 0 => &sc.vp_cities,
+            _ => &[],
+        }
+    }
+
+    /// Victory points `p` holds: its victory cities, plus `trade_vp` per trade zone it gains
+    /// income from. 0 when victory cities are off.
+    pub fn vp(&self, p: PlayerId) -> u32 {
+        let r = &self.rules.scenario_rules;
+        if r.victory_vp == 0 || self.scenario.is_none() {
+            return 0;
+        }
+        let cities = self.vp_cities().iter().filter(|&&t| self.owner[t as usize] == p).count() as u32;
+        let trade = if r.trade_vp > 0 { r.trade_vp * self.trade_zones_of(p).count() as u32 } else { 0 };
+        cities + trade
+    }
+
+    /// All VP in play (cities plus trade zones times `trade_vp`).
+    pub fn vp_total(&self) -> u32 {
+        let r = &self.rules.scenario_rules;
+        if r.victory_vp == 0 || self.scenario.is_none() {
+            return 0;
+        }
+        self.vp_cities().len() as u32 + r.trade_vp * self.trade_zones().len() as u32
     }
 
     pub fn trade_income(&self, p: PlayerId) -> u32 {
@@ -366,9 +419,13 @@ impl GameState {
     }
 
     /// The reform `p` can still make (penalty, cost), if any.
+    /// The cost is scaled by `scenario_rules.reform_cost_factor`.
     pub fn reform_open(&self, p: PlayerId) -> Option<crate::scenario::ReformDef> {
         let sc = self.scenario.as_ref()?;
-        sc.reform[p as usize].filter(|_| !self.reformed[p as usize])
+        let f = self.rules.scenario_rules.reform_cost_factor;
+        sc.reform[p as usize]
+            .filter(|_| !self.reformed[p as usize])
+            .map(|r| crate::scenario::ReformDef { cost: ((r.cost as f64 * f).round() as u32).max(1), ..r })
     }
 
     /// Scenario setup: marshals (marshal ruleset) and ships (maps with seas) from the scenario.
@@ -394,7 +451,12 @@ impl GameState {
             }
         }
         if self.map.has_seas() {
-            for &(p, kind, zone) in &sc.ships {
+            let colonies = self.rules.scenario_rules.colonies;
+            for (i, &(p, kind, zone)) in sc.ships.iter().enumerate() {
+                let zone = match sc.ship_colonial[i] {
+                    Some(c) if colonies => c,
+                    _ => zone,
+                };
                 let id = self.next_ship_id;
                 self.next_ship_id += 1;
                 self.ships.push(Ship { id, owner: p, kind, zone, cargo: 0, moves_left: 0, moved: false, loaded_turn: 0 });
@@ -1129,8 +1191,12 @@ impl GameState {
             (_, Action::Reform) => {
                 let cost = self.reform_open(p).expect("checked").cost;
                 self.pool -= cost;
-                self.reformed[p as usize] = true;
-                sink.emit(|| Event::Reformed { player: p, cost });
+                let chance = self.rules.scenario_rules.reform_success;
+                // Risky reform: a roll on the dice (no roll at all when certain, so default
+                // games draw the same dice as before).
+                let failed = chance < 1.0 && (dice.below(1_000_000) as f64) >= chance * 1_000_000.0;
+                self.reformed[p as usize] = !failed;
+                sink.emit(|| Event::Reformed { player: p, cost, failed });
                 if self.pool == 0 {
                     self.phase = Phase::Attack;
                 }
@@ -1578,6 +1644,10 @@ impl GameState {
                 }
             }
             self.round += 1;
+            if let Some(w) = self.sudden_death() {
+                self.finish_victory(w, sink);
+                return;
+            }
         }
         if self.round > self.rules.max_rounds {
             self.finish(EndReason::TurnLimit, sink);
@@ -2072,7 +2142,11 @@ impl GameState {
 
     fn lose_marshal_as<S: EventSink>(&mut self, id: MarshalId, fate: Option<Fate>, sink: &mut S) {
         let base = self.rules.marshals.return_turns.max(1);
-        let away = if fate == Some(Fate::Killed) { base.saturating_mul(2) } else { base };
+        let away = match fate {
+            Some(Fate::Killed) if self.rules.marshals.dead_stay_dead => u8::MAX,
+            Some(Fate::Killed) => base.saturating_mul(2),
+            _ => base,
+        };
         let m = &mut self.marshals[id as usize];
         let Some(t) = m.territory.take() else { return };
         m.set_kinds(&[0; 3]);
@@ -2348,11 +2422,31 @@ impl GameState {
         (Self::sum_kinds(&b.attacker_units), d)
     }
 
+    /// A marshal's level for `marshals.battle_dice`: skill levels gained (spent or pending).
+    pub fn marshal_level(&self, id: MarshalId) -> u32 {
+        let m = &self.marshals[id as usize];
+        m.movement.saturating_sub(1) as u32 + m.supply as u32 + m.pending as u32
+    }
+
+    /// Extra melee dice of the current battle's sides (`marshals.battle_dice` per level of the
+    /// attacking lead marshal and of the defending marshal).
+    pub fn battle_bonus_dice(&self) -> (u32, u32) {
+        let k = self.rules.marshals.battle_dice;
+        let Some(b) = self.battle.as_ref().filter(|_| k > 0) else { return (0, 0) };
+        let a = b.attackers.first().map_or(0, |x| self.marshal_level(x.0));
+        let d = b.defending_marshal.map_or(0, |m| self.marshal_level(m));
+        (k * a, k * d)
+    }
+
     /// The attacker's chance of winning the current battle fought to the end (typed estimate
-    /// with unit types, the Risk odds table otherwise).
+    /// with unit types, the Risk odds table otherwise). Marshal bonus dice count as that many
+    /// extra infantry (an estimate).
     pub fn battle_p_win(&self) -> f64 {
         if self.units_on() {
-            let (a, d) = self.battle_kinds();
+            let (mut a, mut d) = self.battle_kinds();
+            let (ba, bd) = self.battle_bonus_dice();
+            a[0] += ba;
+            d[0] += bd;
             let salvo = self.battle.as_ref().is_some_and(|b| b.rounds == 0);
             units::p_win(&a, &d, salvo)
         } else {
@@ -2524,7 +2618,10 @@ impl GameState {
             let (ha, hd) = if ranged {
                 (units::ranged_hits(&a, true, dice), units::ranged_hits(&d, false, dice))
             } else {
-                (units::melee_hits(&a, true, dice), units::melee_hits(&d, false, dice))
+                let (ba, bd) = self.battle_bonus_dice();
+                let ha = units::melee_hits(&a, true, dice) + units::roll(dice, ba, 2);
+                let hd = units::melee_hits(&d, false, dice) + units::roll(dice, bd, 2);
+                (ha.min(units::total(&d)), hd.min(units::total(&a)))
             };
             let ha = units::cap_mutual(ha, hd, units::total(&a), units::total(&d));
             let b = self.battle.as_ref().unwrap();
@@ -2930,13 +3027,42 @@ impl GameState {
         self.end_battle_defended(b, dice, sink);
     }
 
+    /// Victory cities: the major power with the most VP among those holding at least
+    /// `victory_vp` (ties by territories, armies, seat), if any.
+    fn sudden_death(&self) -> Option<PlayerId> {
+        let need = self.rules.scenario_rules.victory_vp;
+        if need == 0 || self.scenario.is_none() {
+            return None;
+        }
+        let stats = self.stats();
+        (0..self.num_players)
+            .filter(|&q| self.alive[q as usize] && !self.is_minor(q) && self.vp(q) >= need)
+            .min_by_key(|&q| {
+                (std::cmp::Reverse(self.vp(q)), std::cmp::Reverse(stats.territories[q as usize]), std::cmp::Reverse(stats.armies[q as usize]), q)
+            })
+    }
+
+    fn finish_victory<S: EventSink>(&mut self, w: PlayerId, sink: &mut S) {
+        self.finish(EndReason::Victory, sink);
+        let r = self.result.as_mut().unwrap();
+        // `finish` orders by VP first, so the winner leads unless a tie broke differently.
+        r.placements.retain(|&q| q != w);
+        r.placements.insert(0, w);
+        r.winner = Some(w);
+    }
+
     fn finish<S: EventSink>(&mut self, reason: EndReason, sink: &mut S) {
         let stats = self.stats();
-        // Minor powers are left out of the placements.
+        // Minor powers are left out of the placements. With victory cities, VP come first.
         let mut alive: Vec<PlayerId> =
             (0..self.num_players).filter(|&q| self.alive[q as usize] && !self.is_minor(q)).collect();
         alive.sort_by_key(|&q| {
-            (std::cmp::Reverse(stats.territories[q as usize]), std::cmp::Reverse(stats.armies[q as usize]), q)
+            (
+                std::cmp::Reverse(self.vp(q)),
+                std::cmp::Reverse(stats.territories[q as usize]),
+                std::cmp::Reverse(stats.armies[q as usize]),
+                q,
+            )
         });
         let winner = if reason == EndReason::Conquest { Some(alive[0]) } else { None };
         let mut placements = alive;

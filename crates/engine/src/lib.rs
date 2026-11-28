@@ -24,5 +24,5 @@ pub use map::{Map, MapDef, SeaId, TerritoryId};
 pub use marshal::{ArmyBattle, Fate, Marshal, MarshalId, Skill};
 pub use naval::{NavalOdds, Ship, ShipId, ShipKind};
 pub use rng::Rng;
-pub use rules::RulesConfig;
+pub use rules::{RulesConfig, ScenarioRules};
 pub use units::{Kinds, UnitKind};

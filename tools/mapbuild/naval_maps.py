@@ -330,6 +330,9 @@ EUROPE_SEAS = [
     ("Aegean Sea", 765, 900, ["Greece", "Macedonia", "Rumelia", "Anatolia"]),
     ("Black Sea", 830, 735, ["Rumelia", "Moldavia", "Crimea and the Steppe", "Anatolia"]),
     ("Baltic Sea", 565, 405, ["Denmark", "Sweden", "Brandenburg", "Pomerania and Posen", "East Prussia", "Lithuania", "Livonia", "Finland", "Ingria"]),
+    # Off-map box for the Americas (docs/europe.md, "The Americas"): no coasts, reached from
+    # the Atlantic seas. Last, so the other seas keep their ids.
+    ("West Indies", 35, 650, []),
 ]
 EUROPE_SEA_ADJ = [
     ("North Atlantic", "Irish Sea"), ("North Atlantic", "North Sea"), ("North Atlantic", "English Channel"),
@@ -338,6 +341,7 @@ EUROPE_SEA_ADJ = [
     ("Iberian Atlantic", "Western Mediterranean"), ("Western Mediterranean", "Tyrrhenian Sea"),
     ("Western Mediterranean", "Ionian Sea"), ("Tyrrhenian Sea", "Ionian Sea"), ("Adriatic Sea", "Ionian Sea"),
     ("Ionian Sea", "Aegean Sea"), ("Aegean Sea", "Black Sea"), ("North Sea", "Baltic Sea"),
+    ("West Indies", "North Atlantic"), ("West Indies", "Iberian Atlantic"),
 ]
 # Land links over long water that ships now take over (short straits stay).
 EUROPE_DROP = [
@@ -353,7 +357,14 @@ def _nation(name, colour, territories, marshals=(), ships=(), **extra):
     if marshals:
         d["marshals"] = [{"name": n, "at": t, "army": a} for n, t, a in marshals]
     if ships:
-        d["ships"] = [{"kind": k, "sea": z, "count": c} if c > 1 else {"kind": k, "sea": z} for k, z, c in ships]
+        d["ships"] = []
+        for k, z, c, *col in ships:
+            sh = {"kind": k, "sea": z}
+            if c > 1:
+                sh["count"] = c
+            if col:
+                sh["colonial_sea"] = col[0]
+            d["ships"].append(sh)
     d.update(extra)
     return d
 
@@ -369,6 +380,16 @@ EUROPE_1805 = {
     "name": "Europe 1805",
     "minor_income_per": 2,
     "trade_zones": {"English Channel": 1, "North Sea": 1, "North Atlantic": 1, "Iberian Atlantic": 1},
+    # Colonial trade (rule `scenario_rules.colonies`): the off-map West Indies pays its
+    # controller if it has any port.
+    "colonies": {"West Indies": 2},
+    # Victory cities (docs/europe.md, section 3): territory -> city, 1 VP each.
+    "victory_cities": {
+        "Île-de-France and Picardy": "Paris", "Southern England": "London", "Austria": "Vienna",
+        "Brandenburg": "Berlin", "Ingria": "St Petersburg", "Muscovy": "Moscow", "New Castile": "Madrid",
+        "Portugal": "Lisbon", "Holland": "Amsterdam", "Lombardy-Venetia": "Milan", "Papal States": "Rome",
+        "Naples": "Naples", "Warsaw": "Warsaw", "Bavaria": "Munich", "Denmark": "Copenhagen",
+        "Rumelia": "Constantinople"},
     "nations": [
         _nation("France", "#2c4f9e", {
             "Île-de-France and Picardy": 11, "Brabant and Flanders": 9, "Lombardy-Venetia": 8, "Aquitaine": 1,
@@ -381,7 +402,7 @@ EUROPE_1805 = {
             "Southern England": 7, "Northern England": 5, "Scotland": 2, "Ireland": 1, "Wales": 1},
             marshals=[("Wellington", "Southern England", 5), ("Moore", "Northern England", 4)],
             ships=[("fleet", "English Channel", 2), ("transport", "English Channel", 2), ("fleet", "North Sea", 1),
-                   ("fleet", "North Atlantic", 1)]),
+                   ("fleet", "North Atlantic", 1, "West Indies")]),
         _nation("Austria", "#d8b04a", {
             "Austria": 9, "Bohemia": 9, "Illyria": 6, "Hungary": 4, "Transylvania": 2},
             marshals=[("Archduke Charles", "Austria", 7), ("Mack", "Bohemia", 7), ("Archduke John", "Illyria", 5)]),

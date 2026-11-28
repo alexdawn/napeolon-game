@@ -174,6 +174,26 @@ function setupShips(list) {
 }
 
 /**
+ * Victory cities from a scenario log's setup line: Map territory id -> city name, or null
+ * when the game has none.
+ */
+export function victoryCities(log) {
+  const v = log && log.setup && log.setup.victory_cities;
+  if (!Array.isArray(v) || !v.length) return null;
+  return new Map(v.filter((c) => Number.isInteger(c.territory)).map((c) => [c.territory, String(c.city ?? '')]));
+}
+
+/** VP held per seat in `state` (cities only; trade-zone VP aren't counted here). */
+export function vpCounts(state, cities, nSeats) {
+  const out = new Array(nSeats).fill(0);
+  for (const id of cities?.keys() || []) {
+    const o = state.owner[id];
+    if (o >= 0 && o < nSeats) out[o]++;
+  }
+  return out;
+}
+
+/**
  * Scenario nations per seat from the setup line ([{name, colour, minor?}]), or null for logs
  * without a scenario.
  */
@@ -450,7 +470,9 @@ export function describeAction(line, namer) {
     case 'fortify_units': body = `${who} fortifies ${terr(a.to)} with ${kindsText(a.units)} from ${terr(a.from)}`; break;
     case 'reform': {
       const r = evs.find((e) => e.kind === 'reformed');
-      body = `${who} reforms${r ? ` for ${r.cost} points` : ''}, ending its income penalty`;
+      body = r && r.failed
+        ? `${who} tries to reform for ${r.cost} points, but the reform fails`
+        : `${who} reforms${r ? ` for ${r.cost} points` : ''}, ending its income penalty`;
       break;
     }
     default: body = describeNavalBody(line, namer) ?? `${who} ${VERBS[a.kind] ?? String(a.kind ?? 'does something')}`;

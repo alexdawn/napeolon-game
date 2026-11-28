@@ -1,5 +1,5 @@
 // Entry point: loading (URL params, file pickers, drag-and-drop) and wiring the views together.
-import { parseLog, Replay, seatCount, makeNamer, nationsOf, indexMap, describeAction } from './log.js';
+import { parseLog, Replay, seatCount, makeNamer, nationsOf, indexMap, describeAction, victoryCities } from './log.js';
 import { MapView, fallbackMap } from './map.js';
 import { LineChart } from './chart.js';
 import { Timeline } from './timeline.js';
@@ -325,7 +325,10 @@ function start(initialPos) {
   ui.app.hidden = false;
   mapView.setMap(map, app.namer, shapeInfo);
   mapView.header = log.header; // marshal ruleset: rules for army trains in tooltips
+  const cities = victoryCities(log); // scenario logs: victory cities (star, label, VP count)
+  mapView.setVictoryCities(cities);
   playerLegend.setPlayers(h, app.nSeats, app.namer);
+  playerLegend.setVictoryCities(cities);
   attitudePanel.setPlayers(h, app.nSeats, app.namer, { color: seatColor });
   regionLegend.setMap(map);
   chart.setData(log.turnEnds, app.nSeats, app.namer);

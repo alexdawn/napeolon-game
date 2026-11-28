@@ -199,7 +199,14 @@ pub enum Event {
         previous_owner: PlayerId,
     },
     /// Scenario: a reform was bought (`Action::Reform`).
-    Reformed { player: PlayerId, cost: u32 },
+    /// `failed`: a risky reform (`scenario_rules.reform_success`) that didn't take; the points
+    /// are spent and the penalty stays.
+    Reformed {
+        player: PlayerId,
+        cost: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        failed: bool,
+    },
     /// Scenario: at the start of `player`'s turn, it controls trade zone `zone` and gains
     /// `amount` (already part of the turn's `reinforcements`).
     TradeIncome { player: PlayerId, zone: SeaId, amount: u32 },
@@ -210,6 +217,8 @@ pub enum Event {
 pub enum EndReason {
     Conquest,
     TurnLimit,
+    /// Victory cities: a major power held `scenario_rules.victory_vp` VP at the end of a round.
+    Victory,
 }
 
 /// Receives events from `GameState::apply`. Use `()` to discard them, which compiles to

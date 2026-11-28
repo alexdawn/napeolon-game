@@ -1,5 +1,5 @@
 // Side panels: action log (virtualised list), decision panel, legends, result banner.
-import { describeAction, describeActionObject, actionCategory, totals } from './log.js';
+import { describeAction, describeActionObject, actionCategory, totals, vpCounts } from './log.js';
 import { seatColor, regionColor } from './colors.js';
 import { shipCountsBySeat, navalEventText, SHIP_ICON } from './naval.js';
 
@@ -397,12 +397,16 @@ export class PlayerLegend {
     }
   }
 
+  /** Victory cities (Map territory id -> city) to count VP per seat, or null. */
+  setVictoryCities(cities) { this.cities = cities; }
+
   update(state, nSeats, currentSeat) {
     const t = totals(state, nSeats); // armies include cargo aboard ships
     const sh = shipCountsBySeat(state, nSeats);
+    const vp = this.cities ? vpCounts(state, this.cities, nSeats) : null;
     this.rows.forEach(({ row, st }, s) => {
       const ships = [sh.fleets[s] ? `${SHIP_ICON.fleet}${sh.fleets[s]}` : '', sh.transports[s] ? `${SHIP_ICON.transport}${sh.transports[s]}` : ''].filter(Boolean).join(' ');
-      st.textContent = `${t.territories[s]} terr · ${t.armies[s]} armies${state.cards[s] ? ` · ${state.cards[s]} cards` : ''}${ships ? ` · ${ships}` : ''}`;
+      st.textContent = `${vp ? `★${vp[s]} VP · ` : ''}${t.territories[s]} terr · ${t.armies[s]} armies${state.cards[s] ? ` · ${state.cards[s]} cards` : ''}${ships ? ` · ${ships}` : ''}`;
       row.classList.toggle('out', state.alive[s] === false);
       row.classList.toggle('active', s === currentSeat);
     });
@@ -442,7 +446,8 @@ export class RegionLegend {
 
 export function resultText(result, namer) {
   if (!result) return null;
-  const reason = result.reason === 'conquest' ? 'Conquest' : result.reason === 'turn_limit' ? 'Turn limit' : String(result.reason ?? 'Game over');
+  const reason = result.reason === 'conquest' ? 'Conquest' : result.reason === 'turn_limit' ? 'Turn limit'
+    : result.reason === 'victory' ? 'Victory cities' : String(result.reason ?? 'Game over');
   const head = result.winner != null ? `${namer.player(result.winner)} wins` : 'No winner';
   return { head, reason, detail: `${reason} after ${result.turns ?? '?'} turns, ${result.rounds ?? '?'} rounds` };
 }
