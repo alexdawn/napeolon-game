@@ -1,6 +1,6 @@
 # Plan: a Godot front end for the Rust engine and agents
 
-Status: accepted; M0 (except the `play` split) and M1 built on branch `godot` (2026-11-27), see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
+Status: accepted; M0 (except the `play` split), M1 (2026-11-27) and M2 (2026-11-28) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
 
 Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, then (2) plays every ruleset the engine has (classic, naval, Napoleonic, later the Europe scenario) with humans and AI seats. The Rust crates stay the only implementation of the rules and the agents. The arena keeps running headless from the same crates.
 
@@ -29,6 +29,28 @@ Findings:
 - `japan-provinces.shapes.json` has many shared borders whose vertices don't match exactly, so the coast/border analysis splits them into many short runs (2,646 `Line2D`s vs 439 for GB) and some inland borders draw as coast. The web viewer does the same; it is a data issue for the map builder, not a renderer one.
 - 2D MSAA isn't supported on GL Compatibility (Godot warns), so lines are antialiased per draw call instead.
 - Godot 4.6.3: upgrading is a binary swap (same `api-4-6` feature) plus new export templates (about 1 GB) for M7. Not downloaded yet.
+
+### M2 (branch `godot`, 2026-11-28)
+
+Built and checked:
+- **`ReplayLog`** (RefCounted, `crates/godot/src/replay_log.rs` over the Godot-free `replay.rs`): `ReplayLog.open(log_path, repo_root)` reads `.jsonl` or `.jsonl.gz` (`arena::read_log`) and finds the map (`map_file` under the root, or above the log's directory). API, shaped for the future `GameSession`: `header()` (version, ruleset, players, scenario `nations`, marshal names, rules, result; **no seed**), `step_count()`, `line(k)` (seq, turn, round, player, phase, one-line `text`, the agent's one-line `summary`, `action` and `events` as log JSON; never the full decision trace), `texts()`, `line_players()`, `state(pos)` (owner, armies, cavalry and artillery, ships, marshals, current, turn, round, alive, per-seat territories, armies and card counts, game_over), `owners_at`/`armies_at`, `changed(pos)`, `turn_starts()`, `turn_at(pos)`, `get_warnings()`, `turn_ends_checked()`/`turn_ends_mismatched()`. Positions are `0..=step_count()` (0 is the setup); a checkpoint every 32 positions makes any seek at most 31 event applications.
+- **Replay viewer** (`godot/scenes/replay.tscn`, `scripts/replay.gd`): owner colours (scenario nation colours when the setup line has `nations`, as the web viewer does), army count badges ringed when the last action changed them, a players table (territories, armies, cards; the seat to move marked, the eliminated faded), the action log (an `ItemList` with seat swatches, click to jump), the current line and the agent's summary, and a timeline: slider, start/end, step, previous/next turn, play/pause with four speeds, keys. Open with a file dialog, drag and drop, or `-- --log FILE`. Pan and zoom moved into `MapCamera`, shared with the map browser. The action text is a Rust port of the web viewer's `describeAction` (`describe.rs`).
+- **Checks.** `cargo test -p strategy-godot`: every sample log replays with all its `turn_end` lines matching; the engine re-simulates the samples it still can and the fresh fixture games (classic, naval, Napoleonic rules, Napoleonic rules on the Europe map) and the event replay matches it at every position; gzip and unknown event kinds. `tools/godot_check.sh` now also runs `godot/tests/replay_check.gd`: the `replay_fixtures` binary plays the four fixture games and writes the engine's owners and armies at 11 positions each; `ReplayLog` and the replay scene (badge numbers, polygon colours, slider, log selection) must match at all of them, plus stepping, turn jumps, clamping, playback pacing, no `seed` anywhere in what GDScript receives, and every sample log opening cleanly. 238 + 89 checks pass.
+
+Decisions:
+- **The replay applies the logged events; it does not re-simulate from the seed.** That needs no seed and no rules, it is the shape live play must have anyway (a client applies redacted events; "Keeping network multiplayer possible"), and it also replays logs the current engine can no longer re-simulate: only 3 of the 8 samples still re-simulate (the four naval samples were played under older naval phase rules and hit an illegal action partway; `sample-game.jsonl` has an old `rules` format), yet all 8 replay from their events with every `turn_end` matching. Re-simulation (`replay::resimulate`) is kept as the test oracle only, outside the GDExtension API. This replaces the plan's "re-run through `GameState::apply`" for the viewer; it is the same event model `arena features` already uses.
+- **Unknown event kinds are skipped for the board, with a warning, and still shown in the text.** The Europe branch's `europe-1805-s5.jsonl` (15 seats, nation colours, `trade_income` and `reformed` events this branch doesn't know) opens with 89/89 `turn_end` checks passing.
+- `crates/godot` now depends on `arena` (for `read_log` and `play_match`) and `ai` (fixture games), as section 2 planned. Still not a default member.
+- The position label shows the board's turn (after an `end_turn`, the next player's turn).
+
+Findings:
+- **Debug-build overflows in `ai`:** `s.armies[t] - 1` underflows on a territory with 0 armies in `greedy_invasion.rs:394`, `greedy_naval.rs:175` and `wolf.rs:154/169`. Debug `cargo test` (without `--release`) fails 12 tests in `ai`, `arena` and `play` because of it, on this branch and before M2; `cargo test --release --workspace` (the README's command) wraps silently and passes, but the wrapped value may skew those agents' choices in release play. The naval fixture therefore plays greedy with `invasions=false`. Not fixed here (it changes agent behaviour, so it belongs on master with a rerun of the affected results).
+- Seeking is instant on the longest logs tried (2,758 actions on the archipelago map, 2,328 on the Europe fixture); building the `ItemList` of a few thousand lines is the slowest part of opening a log and is still well under a second.
+
+Open questions (M2):
+- For scenario logs, should the log text and players table use the nation names ("France") rather than the seat labels ("greedy#0")? The table shows both now; the text uses the seat labels as the web viewer does.
+- Pacing is one delay per action at every speed. Should conquests, battles and turn starts hold longer (as the play page does), or wait for the M3 trail animations?
+- No recent-files list or `runs/` browser yet (the file dialog starts in `viewer/samples`). Worth adding in M3?
 
 Not done yet (deferred on purpose):
 - **The `play` split** (session code apart from its HTTP server) waits until the `difficulty` branch, which edits `crates/play`, has merged. It belongs to the start of M4, together with `GameSession`, which must stay a session interface (see "Keeping network multiplayer possible").

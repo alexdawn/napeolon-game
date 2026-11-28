@@ -12,7 +12,8 @@ GODOT=~/Downloads/Godot_v4.6.1-stable_linux.x86_64
 $GODOT --path godot --import         # once per fresh checkout (registers the extension)
 $GODOT --path godot                  # run the map browser
 $GODOT --path godot -e               # or open the editor
-tools/godot_check.sh                 # headless smoke test: every map in maps/
+$GODOT --path godot -- --log viewer/samples/sample-game.jsonl   # the replay viewer (M2)
+tools/godot_check.sh                 # headless checks: every map (M1), replays vs the engine (M2)
 ```
 
 `tools/godot_build.sh --release` builds the optimised library instead. Both scripts honour
@@ -25,16 +26,38 @@ Command-line options for the map browser (after `--`):
 $GODOT --path godot -- --map us-states --screenshot /tmp/us.png
 ```
 
+Replay viewer options (after `--`): `--log FILE` (`.jsonl` or `.jsonl.gz`; relative to the shell's
+directory), `--pos N`, `--root DIR` (repository root the log's `map_file` is relative to; default
+the parent of `godot/`), `--screenshot FILE.png`. Without `--log` the map browser starts; `R` or
+the "Replays" button opens the viewer on `viewer/samples/sample-game.jsonl`.
+
+```sh
+$GODOT --path godot -- --log runs/showcase/some-game.jsonl.gz --pos 400 --screenshot /tmp/r.png
+```
+
 ## Controls
 
-Wheel or pinch to zoom, drag (any button) to pan, `F` to fit. Hover for a territory's name,
-region and neighbours; click to select (the id goes to the status bar and stdout).
+Map browser: wheel or pinch to zoom, drag (any button) to pan, `F` to fit. Hover for a
+territory's name, region and neighbours; click to select (the id goes to the status bar and stdout).
+
+Replay viewer: same pan and zoom. `Left`/`Right` step, `Shift+Left`/`Shift+Right` previous/next
+turn, `Space` play/pause, `Home`/`End`, `O` open a log (or drop a file on the window), `F` fit.
+The slider scrubs, the speed menu paces playback (1 s, 0.4 s, 0.12 s, 0.03 s per action), and
+clicking a line in the action log jumps there. Hover a territory for its owner and armies (with
+the unit mix when the game has unit types).
 
 ## Layout
 
-- `scripts/main.gd`: map picker, camera, input, tooltip, screenshots.
+- `scripts/main.gd`: map picker, input, tooltip, screenshots.
+- `scripts/map_camera.gd` (`MapCamera`): pan, zoom, fit to the area the UI leaves free.
+- `scripts/replay.gd` (`scenes/replay.tscn`): the replay viewer. All state comes from
+  `ReplayLog` (Rust): `state(pos)` per position, `texts()` for the log, `turn_starts()`.
+- `scripts/badge_layer.gd`: army count badges (`_draw()`, constant screen size).
 - `scripts/map_view.gd` (`MapView`): builds the map nodes from `MapData`: a `Polygon2D` per
   filled piece (holes already cut by Rust), `Line2D` outlines, coasts and region borders, labels.
 - `scripts/link_layer.gd`: `_draw()` for edges, nodes (maps without shapes), sea zones and links.
-- `tests/smoke.gd`: the headless test run by `tools/godot_check.sh`.
+- `tests/smoke.gd`, `tests/replay_check.gd`: the headless tests run by `tools/godot_check.sh`.
+  The replay check needs `REPLAY_FIXTURES`: the script plays fresh games with the current engine
+  (`cargo run -p strategy-godot --bin replay_fixtures -- DIR`), which also writes the engine's
+  re-simulated owners and armies at several positions to `DIR/reference.json`.
 - `strategy.gdextension`: points at `bin/libstrategy_godot.so` (not committed).
