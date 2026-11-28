@@ -94,6 +94,14 @@ fn board_view(r: &Replay, pos: usize, b: &Board) -> VarDictionary {
     put(&mut d, "territories", ints(&t.territories).to_variant());
     put(&mut d, "army_totals", ints(&t.armies).to_variant());
     put(&mut d, "cards", ints(&t.cards).to_variant());
+    put(&mut d, "vp", ints(&b.vp(&r.victory_cities)).to_variant());
+    put(&mut d, "income", ints(&b.income).to_variant());
+    put(&mut d, "trade", ints(&b.trade).to_variant());
+    let mut reformed = VarArray::new();
+    for &x in &b.reformed {
+        reformed.push(&x.to_variant());
+    }
+    put(&mut d, "reformed", reformed.to_variant());
     put(&mut d, "game_over", (b.game_over || (pos == r.len() && r.result.is_some())).to_variant());
     d
 }
@@ -158,9 +166,13 @@ impl ReplayLog {
         self.r().map_or(0, |r| r.turn_ends_mismatched as i32)
     }
 
-    /// `{version, ruleset, map_id, map_file, players: [{seat, name, agent}], nations: [{name,
-    /// colour, minor}] (empty without a scenario), marshal_names, rules, result (null while
-    /// unfinished)}`. The seed is deliberately left out.
+    /// `{version, ruleset, map_id, map_file, players: [{seat, name, agent, label, short, spec,
+    /// personality, difficulty, minor}], nations: [{name, colour, minor}] (empty without a
+    /// scenario), marshal_names, scenario (name or ""), victory_cities: [{territory, city}],
+    /// victory_vp (0: none), trade_zones: [{zone, amount}], rules, result (null while
+    /// unfinished)}`. `label` is the players-table name ("France (vengeful)", "Player 2 — greedy"),
+    /// `short` the action-text name, `spec` the full agent spec for a tooltip. The seed is
+    /// deliberately left out.
     #[func]
     fn header(&self) -> VarDictionary {
         let mut d = VarDictionary::new();
@@ -175,6 +187,12 @@ impl ReplayLog {
             put(&mut x, "seat", (p.seat as i64).to_variant());
             put(&mut x, "name", gs(&p.name));
             put(&mut x, "agent", gs(&p.agent));
+            put(&mut x, "label", gs(&p.label));
+            put(&mut x, "short", gs(&p.short));
+            put(&mut x, "spec", gs(&p.spec()));
+            put(&mut x, "personality", gs(&p.personality));
+            put(&mut x, "difficulty", gs(&p.difficulty));
+            put(&mut x, "minor", p.minor.to_variant());
             players.push(&x.to_variant());
         }
         put(&mut d, "players", players.to_variant());
@@ -189,6 +207,24 @@ impl ReplayLog {
         put(&mut d, "nations", nations.to_variant());
         let names: PackedStringArray = r.marshal_names.iter().map(|s| GString::from(s.as_str())).collect();
         put(&mut d, "marshal_names", names.to_variant());
+        put(&mut d, "scenario", gs(&r.scenario_name));
+        let mut cities = VarArray::new();
+        for (t, c) in &r.victory_cities {
+            let mut x = VarDictionary::new();
+            put(&mut x, "territory", (*t as i64).to_variant());
+            put(&mut x, "city", gs(c));
+            cities.push(&x.to_variant());
+        }
+        put(&mut d, "victory_cities", cities.to_variant());
+        put(&mut d, "victory_vp", (r.victory_vp as i64).to_variant());
+        let mut zones = VarArray::new();
+        for (z, a) in &r.trade_zones {
+            let mut x = VarDictionary::new();
+            put(&mut x, "zone", (*z as i64).to_variant());
+            put(&mut x, "amount", (*a as i64).to_variant());
+            zones.push(&x.to_variant());
+        }
+        put(&mut d, "trade_zones", zones.to_variant());
         put(&mut d, "rules", json_to_variant(&r.rules));
         put(&mut d, "result", r.result.as_ref().map(json_to_variant).unwrap_or_default());
         d
@@ -230,6 +266,13 @@ impl ReplayLog {
         self.r().iter().flat_map(|r| r.steps.iter()).map(|s| GString::from(s.text.as_str())).collect()
     }
 
+    /// Every line's playback pacing class, `line_paces()[k - 1]` for line k: `marshal_battle`,
+    /// `conquest`, `battle` (nothing taken), `move` or `other`.
+    #[func]
+    fn line_paces(&self) -> PackedStringArray {
+        self.r().iter().flat_map(|r| r.steps.iter()).map(|s| GString::from(s.pace.name())).collect()
+    }
+
     /// Every line's acting seat, `line_players()[k - 1]` for line k.
     #[func]
     fn line_players(&self) -> PackedInt32Array {
@@ -239,7 +282,9 @@ impl ReplayLog {
     /// The drawable state at a position: `{position, owner, armies, cavalry, artillery (empty
     /// without unit types), ships: [{id, owner, kind, zone, cargo}], marshals (the log's objects),
     /// current, turn, round, alive, territories, army_totals, cards (per seat: counts only),
-    /// game_over}`.
+    /// vp (victory cities owned; zeros without them), income (per seat from the latest
+    /// turn_end, empty before it), trade (trade income at the seat's latest turn start),
+    /// reformed (per seat), game_over}`.
     #[func]
     fn state(&self, pos: i64) -> VarDictionary {
         let Some(r) = self.r() else { return VarDictionary::new() };

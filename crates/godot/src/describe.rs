@@ -51,6 +51,11 @@ impl Namer<'_> {
     fn player(&self, v: &Value, k: &str) -> String {
         num(v, k).map(|p| self.0.player_name(p)).unwrap_or_else(|| "?".into())
     }
+    /// The victory city on territory `v[k]`, if it is one.
+    fn city(&self, v: &Value, k: &str) -> Option<String> {
+        let t = num(v, k)?;
+        self.0.victory_cities.iter().find(|(c, _)| *c as u64 == t).map(|(_, name)| name.clone())
+    }
     fn marshal(&self, v: &Value, k: &str) -> String {
         match num(v, k) {
             Some(m) => match self.0.marshal_names.get(m as usize) {
@@ -99,6 +104,13 @@ pub fn describe(st: &Step, r: &Replay) -> String {
             nm.terr(a, "territory")
         ),
         "end_attack" => format!("{who} ends attacks"),
+        "reform" => match find("reformed") {
+            Some(e) if e.get("failed").and_then(Value::as_bool) == Some(true) => {
+                format!("{who} attempts a reform ({} points)", n_or_q(e, "cost"))
+            }
+            Some(e) => format!("{who} reforms ({} points)", n_or_q(e, "cost")),
+            None => format!("{who} reforms"),
+        },
         "end_turn" => format!("{who} ends turn"),
         "march_army" => {
             let to = nm.terr(a, "to");
@@ -148,7 +160,22 @@ pub fn describe(st: &Step, r: &Replay) -> String {
     for e in evs {
         match e.get("kind").and_then(Value::as_str).unwrap_or("") {
             "battle" => extras.push(format!("lost {}, killed {}", num(e, "attacker_losses").unwrap_or(0), num(e, "defender_losses").unwrap_or(0))),
-            "conquered" if !matches!(kind, "occupy" | "occupy_units") => extras.push("conquered".into()),
+            "conquered" => {
+                if !matches!(kind, "occupy" | "occupy_units") {
+                    extras.push("conquered".into());
+                }
+                if let Some(city) = nm.city(e, "to") {
+                    extras.push(format!("took {city} (VP)"));
+                }
+            }
+            "reformed" if e.get("failed").and_then(Value::as_bool) == Some(true) => extras.push("the reform failed".into()),
+            "trade_income" => extras.push(format!(
+                "{} +{} trade from {}",
+                nm.player(e, "player"),
+                n_or_q(e, "amount"),
+                nm.sea(e, "zone")
+            )),
+            "reinforcements_lost" => extras.push(format!("{} reinforcements lost", n_or_q(e, "count"))),
             "eliminated" => extras.push(format!("eliminated {}", nm.player(e, "player"))),
             "placed" if e.get("source").and_then(Value::as_str) == Some("card_bonus") => {
                 extras.push(format!("+{} card bonus on {}", num(e, "count").unwrap_or(0), nm.terr(e, "territory")))
@@ -167,7 +194,10 @@ pub fn describe(st: &Step, r: &Replay) -> String {
             "landed" => {
                 let (al, dl) = (num(e, "attacker_losses").unwrap_or(0), num(e, "defender_losses").unwrap_or(0));
                 if e.get("conquered").and_then(Value::as_bool) == Some(true) {
-                    extras.push(format!("lost {al}, killed {dl}, conquered ({} move in)", num(e, "count").unwrap_or(0).saturating_sub(al)))
+                    extras.push(format!("lost {al}, killed {dl}, conquered ({} move in)", num(e, "count").unwrap_or(0).saturating_sub(al)));
+                    if let Some(city) = nm.city(e, "to") {
+                        extras.push(format!("took {city} (VP)"));
+                    }
                 } else {
                     extras.push(format!("repelled: lost {al}, killed {dl}"))
                 }
