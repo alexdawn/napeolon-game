@@ -1,0 +1,262 @@
+## Headless play check (M4): the new-game screen builds valid requests; a scripted human plays
+## whole games against AIs through the play scene's own click and button handlers; the board
+## the scene draws matches the session; nothing seed-like reaches GDScript; the log lands in the
+## runs directory and opens in the replay viewer with the same final board; hot seat shows the
+## cover before each human's turn and holds the AI moves until Start; abandoning stops the game.
+## Run: tools/godot_check.sh
+extends SceneTree
+
+var failures := 0
+var checks := 0
+var runs_dir := ""
+
+
+func check(ok: bool, what: String) -> void:
+	checks += 1
+	if not ok:
+		failures += 1
+		printerr("FAIL: ", what)
+
+
+func has_seed(v: Variant) -> bool:
+	if v is Dictionary:
+		for k in v:
+			if str(k) == "seed" or has_seed(v[k]):
+				return true
+	elif v is Array:
+		for x in v:
+			if has_seed(x):
+				return true
+	return false
+
+
+## One frame of the play scene, without waiting for the renderer.
+func tick(scene: Node, dt := 1.0) -> void:
+	scene.poll_once()
+	if scene._board:
+		scene.advance(dt)
+		scene._update_prompt_ui()
+
+
+## A scripted human: acts through the scene's handlers. Returns false when it couldn't act.
+func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) -> bool:
+	var p: Dictionary = scene.prompt
+	var phase := str(p.phase)
+	var tr = p.get("trade")
+	if tr != null and (tr.get("forced", false) or p.get("place") == null) and not (tr.sets as Array).is_empty():
+		return scene.act({"kind": "trade_cards", "cards": Array(tr.sets[0].cards)}) == ""
+	match phase:
+		"setup_place", "reinforce", "place_after_trade", "forced_trade":
+			var pl = p.get("place")
+			if pl == null:
+				return false
+			var ts: Array = pl.territories
+			var before: int = scene.steps
+			scene.click_territory(int(ts[rng.randi() % ts.size()]), rng.randf() < 0.3)
+			return scene.prompt == null or scene.steps != before
+		"attack":
+			var turn := int(p.turn)
+			var n: int = attacks.get(turn, 0)
+			var opts: Array = p.get("attack", [])
+			if n >= 4 or opts.is_empty():
+				scene.end_phase()
+				return true
+			attacks[turn] = n + 1
+			var a: Dictionary = opts[rng.randi() % opts.size()]
+			scene.click_territory(int(a.from))
+			scene.click_territory(int((a.to as Array)[rng.randi() % (a.to as Array).size()]))
+			if rng.randf() < 0.5:
+				scene.confirm()  # blitz
+			else:
+				var row: Node = scene.prompt_box.get_child(0)
+				(row.get_child(0) as Button).pressed.emit()  # 1 die
+			return true
+		"occupy":
+			scene.confirm()
+			return true
+		"fortify":
+			var opts: Array = p.get("fortify", [])
+			if not opts.is_empty() and rng.randf() < 0.5:
+				var f: Dictionary = opts[0]
+				scene.click_territory(int(f.from))
+				scene.click_territory(int((f.to as Array)[0]))
+				scene.confirm()
+			else:
+				scene.end_phase()
+			return true
+	return false
+
+
+## Run the scene until the game ends (or a step limit); returns the number of human actions.
+func drive(scene: Node, seed: int, max_frames := 200000) -> int:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed
+	var attacks := {}
+	var acted := 0
+	var frames := 0
+	while frames < max_frames:
+		frames += 1
+		tick(scene)
+		if scene.cover.visible:
+			scene.start_turn()
+			continue
+		if scene.finished and scene.shown == scene.steps:
+			break
+		if scene.can_act():
+			if human_move(scene, rng, attacks):
+				acted += 1
+		else:
+			OS.delay_msec(1)
+	return acted
+
+
+func _initialize() -> void:
+	if not ClassDB.class_exists("GameSession"):
+		printerr("FAIL: GameSession class missing (tools/godot_build.sh)")
+		quit(1)
+		return
+	var repo := ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
+	runs_dir = OS.get_environment("PLAY_RUNS")
+	if runs_dir == "":
+		runs_dir = OS.get_cache_dir().path_join("godot-play-check")
+	DirAccess.make_dir_recursive_absolute(runs_dir)
+
+	# 1. New-game screen.
+	var opts := GameSession.options(repo)
+	check((opts.maps as Array).size() >= 5 and (opts.presets as Array).size() >= 5, "options list maps and presets")
+	var europe := {}
+	for m in opts.maps:
+		if not (m.scenarios as Array).is_empty():
+			europe = m
+	check(not europe.is_empty() and int(europe.scenarios[0].majors) >= 2, "a scenario map is offered (%s)" % europe.get("name", "?"))
+	check(GameSession.validate_spec("greedy") == "" and GameSession.validate_spec("nonsense:x=1") != "", "spec validation")
+	check(GameSession.validate_rules({"max_rounds": 10}) == "" and GameSession.validate_rules({"bogus": 1}) != "", "rules validation")
+	var ng: Node = load("res://scenes/new_game.tscn").instantiate()
+	root.add_child(ng)
+	await process_frame
+	check(ng.seat_rows.size() == 3 and ng.start_btn.disabled == false, "new-game defaults are valid")
+	var req: Dictionary = ng.request()
+	check(req.map.ends_with(".json") and (req.seats as Array).size() == 3 and req.seats[0].type == "human" and req.seats[1].type == "ai",
+		"new-game request %s" % req)
+	ng.seat_rows[1].spec_edit.text = "nonsense:x=1"
+	ng.seat_rows[1].spec_edit.text_changed.emit("nonsense:x=1")
+	check(ng.start_btn.disabled and ng.error_label.text.contains("Seat 2"), "a bad spec disables Start")
+	ng.seat_rows[1].spec_edit.text = "greedy"
+	ng.seat_rows[1].spec_edit.text_changed.emit("greedy")
+	check(not ng.start_btn.disabled, "a fixed spec enables Start")
+	for i in ng.maps.size():
+		if ng.maps[i].file == europe.file:
+			ng.map_pick.select(i)
+			ng._map_changed(i)
+	check(ng.seat_rows.size() == int(europe.scenarios[0].majors) and not ng.seat_count.editable
+		and str(ng.request().rules.preset).begins_with("napoleonic"), "scenario map: a seat per major power, preset rules")
+	ng.queue_free()
+	await process_frame
+
+	# 2. One human against greedy and MCTS (fast), played through the scene.
+	var scene: Node = load("res://scenes/play.tscn").instantiate()
+	root.add_child(scene)
+	await process_frame
+	scene.set_speed(scene.SPEEDS.size() - 1)
+	var err: String = scene.start({"map": "maps/twin-seas.json", "seed": 11, "rules": {"max_rounds": 12},
+		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}, {"type": "ai", "spec": "mcts:time_ms=20"}]}, runs_dir)
+	check(err == "", "game starts: %s" % err)
+	var acted := drive(scene, 1)
+	var s: GameSession = scene.session
+	check(scene.finished and scene.shown == s.step_count() and acted > 10, "solo game finished (%d human actions, %d lines, error '%s')" % [acted, s.step_count(), scene.game_error])
+	check(scene.game_error == "", "no game error: %s" % scene.game_error)
+	check(not has_seed(s.header()) and not has_seed(s.line(1)) and not has_seed(s.state(0)) and not has_seed(s.poll()), "no seed reaches GDScript")
+	var hd := s.header()
+	check(hd.players[0].agent == "human" and str(hd.players[0].label).contains("Ann"), "human seat labelled")
+	# The scene's board is the session's.
+	var st := s.state(s.step_count())
+	check(scene.view.badges.counts == st.armies and scene.log_list.item_count == s.step_count(), "scene shows the final board and every line")
+	check(scene.result_box.visible and scene.result_label.text.contains("Log:"), "result shown: %s" % scene.result_label.text)
+	# The log file replays in the viewer with the same final board, and has the seed on disk.
+	var log_path: String = scene._log_path()
+	check(log_path.begins_with(runs_dir) and FileAccess.file_exists(log_path), "log written to the runs dir: %s" % log_path)
+	var rl := ReplayLog.open(log_path, repo)
+	check(rl.is_ok() and rl.step_count() == s.step_count() and rl.turn_ends_mismatched() == 0, "the log replays: %s" % rl.get_error())
+	check(rl.state(rl.step_count()).owner == st.owner and rl.state(rl.step_count()).armies == st.armies, "viewer and play agree on the final board")
+	check(FileAccess.get_file_as_string(log_path).contains("\"seed\":11"), "the log on disk keeps the seed")
+	# Odds are monotone and sane.
+	var o1 := GameSession.attack_odds(10, 2)
+	var o2 := GameSession.attack_odds(2, 10)
+	check(float(o1.p_win) > 0.9 and float(o2.p_win) < 0.1 and float(o1.att_left) <= 10.0, "attack odds")
+
+	# 3. Hot seat: two humans and an AI. The cover comes before each human turn (not in setup),
+	# the next human's prompt is not actionable under it, and AI moves wait for Start.
+	scene.set_speed(1)
+	err = scene.start({"map": "maps/twin-seas.json", "seed": 12, "rules": {"max_rounds": 6},
+		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}, {"type": "human", "name": "Bea"}]}, runs_dir)
+	check(err == "", "hot-seat game starts: %s" % err)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	var covers := 0
+	var cover_ok := true
+	var held_ok := true
+	var setup_cover := false
+	var attacks := {}
+	var frames := 0
+	var last_cover_seat := -1
+	while frames < 200000:
+		frames += 1
+		tick(scene, 0.05)
+		if scene.cover.visible:
+			covers += 1
+			var seat: int = scene.cover_btn.get_meta("seat")
+			cover_ok = cover_ok and not scene.can_act() and not scene.hand_box.visible and seat != last_cover_seat
+			if scene.prompt != null and str(scene.prompt.phase) == "setup_place":
+				setup_cover = true
+			# Under the cover, lines are held: nothing new is shown.
+			var before: int = scene.shown
+			for i in 3:
+				tick(scene, 5.0)
+			held_ok = held_ok and scene.shown == before
+			last_cover_seat = seat
+			scene.start_turn()
+			continue
+		if scene.finished and scene.shown == scene.steps:
+			break
+		if scene.can_act():
+			if int(scene.prompt.seat) != last_cover_seat and str(scene.prompt.phase) != "setup_place":
+				cover_ok = false
+			human_move(scene, rng, attacks)
+		else:
+			OS.delay_msec(1)
+	check(scene.finished, "hot-seat game finished (%s)" % scene.game_error)
+	check(covers >= 4 and cover_ok and not setup_cover, "a cover before each human turn (%d covers, alternating, none in setup)" % covers)
+	check(held_ok, "AI moves are held while the cover is up")
+
+	# 4. Abandon: the game thread stops, the session says so, the log stays.
+	err = scene.start({"map": "maps/twin-seas.json", "seed": 13,
+		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}]}, runs_dir)
+	check(err == "", "third game starts")
+	for i in 2000:
+		tick(scene)
+		if scene.can_act():
+			break
+		OS.delay_msec(1)
+	check(scene.can_act(), "human prompted")
+	var rejected: String = scene.act({"kind": "attack", "from": 0, "to": 1, "dice": 3})
+	check(rejected != "" and scene.error_label.text == rejected, "an illegal action is rejected and shown: %s" % rejected)
+	var abandoned: GameSession = scene.session
+	scene.abandon()
+	var stopped := false
+	for i in 3000:
+		var r := abandoned.poll()
+		if r.finished:
+			stopped = r.error == "abandoned"
+			break
+		OS.delay_msec(1)
+	check(stopped, "abandon stops the game thread")
+	check(abandoned.submit({"kind": "end_turn"}, -1) != "", "no actions after abandoning")
+	var bad := GameSession.start({"map": "maps/nope.json", "seats": []}, repo, runs_dir)
+	check(not bad.is_ok() and bad.get_error() != "", "a bad request is an error: %s" % bad.get_error())
+	var bad2 := GameSession.start({"map": "maps/twin-seas.json", "seats": [{"type": "ai", "spec": "bogus"}, {"type": "ai", "spec": "greedy"}]}, repo, runs_dir)
+	check(not bad2.is_ok() and bad2.get_error().contains("seat 1"), "a bad seat is an error: %s" % bad2.get_error())
+	scene.queue_free()
+	await process_frame
+
+	print("%d checks, %d failures" % [checks, failures])
+	quit(1 if failures else 0)

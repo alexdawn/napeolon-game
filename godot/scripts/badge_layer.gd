@@ -23,6 +23,8 @@ var changed := {}  # territory -> true
 var cavalry := PackedInt32Array()  # empty without unit types
 var artillery := PackedInt32Array()
 var marshals := {}  # territory -> {"names": PackedStringArray, "colour": Color}
+## Play: rings around badges, territory -> Color (sources, targets, the selection).
+var rings := {}
 var offset_px := Vector2.ZERO  # from the label point, in screen pixels
 var zoom := 1.0
 
@@ -46,6 +48,11 @@ func clear() -> void:
 
 ## Cavalry and artillery per territory (infantry is the rest of the count); empty arrays hide
 ## the unit bars.
+func set_rings(r: Dictionary) -> void:
+	rings = r
+	queue_redraw()
+
+
 func set_units(cav: PackedInt32Array, art: PackedInt32Array) -> void:
 	cavalry = cav
 	artillery = art
@@ -93,6 +100,8 @@ func _draw() -> void:
 		draw_set_transform(badge_position(t), 0.0, inv)
 		var col: Color = colours[t] if t < colours.size() else Color.GRAY
 		draw_circle(Vector2.ZERO, r, col)
+		if rings.has(t):
+			draw_arc(Vector2.ZERO, r + 4.0, 0, TAU, 32, rings[t], 3.0, true)
 		if changed.has(t):
 			draw_arc(Vector2.ZERO, r + 1.5, 0, TAU, 32, CHANGED, 3.0, true)
 		else:

@@ -5,6 +5,7 @@
 extends Node2D
 
 const RecentLogsScript := preload("res://scripts/recent_logs.gd")
+const PlayScript := preload("res://scripts/play.gd")
 const ReplayScript := preload("res://scripts/replay.gd")
 
 var maps_dir := ""
@@ -26,6 +27,26 @@ func _ready() -> void:
 		# No camera exists in this mode: input that arrives before the switch is ignored.
 		set_process_unhandled_input(false)
 		get_tree().change_scene_to_file.call_deferred("res://scenes/replay.tscn")
+		return
+	if args.has("play"):
+		# Quick start: -- --play maps/twin-seas.json [--ai greedy,mcts] [--humans N] [--seed S]
+		var seats := []
+		for i in maxi(1, int(args.get("humans", "1"))):
+			seats.append({"type": "human", "name": "Player %d" % (i + 1)})
+		for spec in str(args.get("ai", "greedy,greedy")).split(",", false):
+			seats.append({"type": "ai", "spec": spec})
+		var req := {"map": args["play"], "seats": seats}
+		if args.has("rules"):
+			req["rules"] = JSON.parse_string(args["rules"])
+		if str(args.get("seed", "")).is_valid_int():
+			req["seed"] = int(args["seed"])
+		PlayScript.pending_request = req
+		set_process_unhandled_input(false)
+		get_tree().change_scene_to_file.call_deferred("res://scenes/play.tscn")
+		return
+	if args.has("new-game"):
+		set_process_unhandled_input(false)
+		get_tree().change_scene_to_file.call_deferred("res://scenes/new_game.tscn")
 		return
 	maps_dir = args.get("maps", ProjectSettings.globalize_path("res://").path_join("../maps").simplify_path())
 	map_paths = MapData.list_maps(maps_dir)
@@ -100,6 +121,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		fit()
 	elif event is InputEventKey and event.pressed and event.keycode == KEY_R:
 		get_tree().change_scene_to_file("res://scenes/replay.tscn")
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_N:
+		get_tree().change_scene_to_file("res://scenes/new_game.tscn")
 
 
 ## Switch to the replay viewer on a log file.
@@ -192,6 +215,10 @@ func _build_ui() -> void:
 	fit_btn.text = "Fit (F)"
 	fit_btn.pressed.connect(fit)
 	row.add_child(fit_btn)
+	var play_btn := Button.new()
+	play_btn.text = "New game (N)"
+	play_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/new_game.tscn"))
+	row.add_child(play_btn)
 	var replay_btn := Button.new()
 	replay_btn.text = "Replays (R)"
 	replay_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/replay.tscn"))
