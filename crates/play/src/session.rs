@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -120,6 +121,9 @@ struct Shared {
 struct Hub {
     shared: Mutex<Shared>,
     cond: Condvar,
+    /// Set by `Session::abandon` (or dropping the session): the game thread stops at its next
+    /// log line or human prompt.
+    abandoned: AtomicBool,
 }
 
 impl Hub {
@@ -216,6 +220,9 @@ struct Tee {
 
 impl Write for Tee {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.hub.abandoned.load(Ordering::Relaxed) {
+            return Err(io::Error::other("abandoned"));
+        }
         self.buf.extend_from_slice(data);
         while let Some(i) = self.buf.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = self.buf.drain(..=i).collect();
@@ -262,8 +269,8 @@ impl Snapshot {
 pub struct Session {
     pub id: String,
     hub: Arc<Hub>,
-    /// Action channel per human seat.
-    humans: HashMap<PlayerId, Sender<Submit>>,
+    /// Action channel per human seat (emptied by `abandon`, which unblocks waiting seats).
+    humans: Mutex<HashMap<PlayerId, Sender<Submit>>>,
     /// Display name per seat (human name or AI label).
     pub names: Vec<String>,
     pub human_seats: Vec<PlayerId>,
@@ -313,7 +320,7 @@ impl Session {
             engine::rng::mix(t.as_nanos() as u64, 0x9E37) % 1_000_000_000
         });
         req.attitudes.difficulty().map_err(|e| SetupError::new(Some("difficulty".into()), e))?;
-        let hub = Arc::new(Hub { shared: Mutex::new(Shared::default()), cond: Condvar::new() });
+        let hub = Arc::new(Hub { shared: Mutex::new(Shared::default()), cond: Condvar::new(), abandoned: AtomicBool::new(false) });
         let mut agents: Vec<Box<dyn Agent>> = Vec::new();
         let mut labels = Vec::new();
         let mut humans = HashMap::new();
@@ -360,6 +367,7 @@ impl Session {
         });
         let spec = MatchSpec { map: Arc::new(map), map_file: Some(map_file.clone()), rules: Arc::new(rules), seed };
         let mut human_seats: Vec<PlayerId> = humans.keys().copied().collect();
+        let humans = Mutex::new(humans);
         human_seats.sort_unstable();
         let names = labels.clone();
         let thread_hub = hub.clone();
@@ -372,6 +380,7 @@ impl Session {
                 }));
                 let error = match result {
                     Ok(Ok(_)) => None,
+                    Ok(Err(_)) if thread_hub.abandoned.load(Ordering::Relaxed) => Some("abandoned".to_string()),
                     Ok(Err(e)) => Some(e.to_string()),
                     Err(p) if p.is::<Abandoned>() => Some("abandoned".to_string()),
                     Err(p) => Some(format!(
@@ -408,7 +417,7 @@ impl Session {
         if prompt_id.is_some_and(|x| x != cur_id) {
             return Err("that prompt is out of date".into());
         }
-        let tx = self.humans.get(&cur_seat).ok_or("not a human seat")?;
+        let tx = self.humans.lock().unwrap().get(&cur_seat).cloned().ok_or("not a human seat")?;
         let (rtx, rrx) = channel();
         tx.send(Submit { action, reply: rtx }).map_err(|_| "the game has stopped".to_string())?;
         rrx.recv().map_err(|_| "the game has stopped".to_string())?
@@ -446,6 +455,23 @@ impl Session {
 
     pub fn is_finished(&self) -> bool {
         self.hub.shared.lock().unwrap().finished
+    }
+
+    /// Stop the game: the game thread ends at its next log line or human prompt (an AI that is
+    /// thinking finishes its move first). Idempotent; dropping the session does the same.
+    pub fn abandon(&self) {
+        self.hub.abandoned.store(true, Ordering::Relaxed);
+        self.humans.lock().unwrap().clear();
+    }
+
+    pub fn is_abandoned(&self) -> bool {
+        self.hub.abandoned.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.abandon();
     }
 }
 

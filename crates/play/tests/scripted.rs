@@ -406,3 +406,37 @@ fn scenario_rules_on_top_of_a_preset() {
     assert!(r.scenario_rules.unrest);
     assert!(play::session::parse_rules(Some(&json!({"preset": "napoleonic-europe", "scenario_rules": {"lenght": "total"}}))).is_err());
 }
+
+/// Abandoning stops the game thread: at a human prompt at once, and in an AI-only stretch at
+/// the next log line. The session then reports "abandoned" and takes no actions.
+#[test]
+fn abandon_stops_the_game() {
+    let root = root();
+    // Waiting on a human prompt.
+    let req = NewGame { map: "maps/gen-1-42.json".into(), seats: vec![human("Ann"), ai("greedy")], seed: Some(5), rules: None, attitudes: Default::default() };
+    let s = Session::start("ab1".into(), &root, &req, None).unwrap();
+    let snap = s.snapshot(0, Some(Duration::from_secs(20)));
+    assert!(snap.prompt.is_some());
+    s.abandon();
+    let t0 = std::time::Instant::now();
+    while !s.is_finished() && t0.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let snap = s.snapshot(0, None);
+    assert!(snap.finished && snap.error.as_deref() == Some("abandoned"), "{:?}", snap.error);
+    assert!(s.submit(Action::EndTurn, None, None).is_err());
+    // AIs only: the thread stops at its next line instead of playing on.
+    let req = NewGame { map: "maps/gen-1-42.json".into(), seats: vec![ai("greedy"), ai("greedy"), ai("greedy")], seed: Some(6), rules: Some(json!({"max_rounds": 400})), attitudes: Default::default() };
+    let s = Session::start("ab2".into(), &root, &req, None).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    s.abandon();
+    let t0 = std::time::Instant::now();
+    while !s.is_finished() && t0.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let snap = s.snapshot(0, None);
+    assert!(snap.finished, "the AI game stopped");
+    let n = snap.total;
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(s.snapshot(0, None).total, n, "no lines after abandoning");
+}
