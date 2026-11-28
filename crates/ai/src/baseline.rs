@@ -48,7 +48,7 @@ impl Agent for PassiveAgent {
             Phase::Fortify => Action::EndTurn,
             _ => legal[0],
         };
-        Decision::new(a)
+        Decision::new(crate::util::legalize_placement(s, a, legal))
     }
 }
 
@@ -138,6 +138,6 @@ impl Agent for AggressiveAgent {
             }
             _ => legal[0],
         };
-        Decision::new(a)
+        Decision::new(crate::util::legalize_placement(s, a, legal))
     }
 }

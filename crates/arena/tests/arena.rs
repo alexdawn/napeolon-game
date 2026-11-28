@@ -821,3 +821,40 @@ fn scenario_tournament_rotates_majors_and_adds_minors() {
     assert_eq!(key(&run_tournament(&spec, &jobs).unwrap()), key(&rows));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Round 5a economy options (`docs/europe.md`, "Economy"): every agent kind, MCTS with each
+/// rollout policy included, plays legal moves under city-only recruiting (double cost away
+/// from home), province income, no cards and fortress capitals, and the log names the cities.
+#[test]
+fn every_agent_plays_the_economy_options() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/europe-naval.json");
+    let map = Arc::new(Map::load(std::path::Path::new(path)).unwrap());
+    let dir = std::env::temp_dir().join(format!("arena-economy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let rules = r#"{"preset": "napoleonic-europe", "max_rounds": 8, "region_bonuses": false, "card_bonus": "none",
+        "scenario_rules": {"province_income": true, "city_recruiting": true, "minor_turtle": true, "minor_fortress": 3, "unrest": true}}"#;
+    let spec = TournamentSpec {
+        maps: vec![NamedMap { file: path.into(), map }],
+        agents: ["greedy", "wolf", "hahn", "aggressive", "passive", "mcts:iterations=8,rollout_policy=greedy", "mcts:iterations=8"]
+            .iter()
+            .map(|s| AgentSpec::parse(s).unwrap())
+            .collect(),
+        players: 7,
+        deals: 1,
+        seed: 9,
+        rules: Arc::new(RulesConfig::parse_arg(rules).unwrap()),
+        log_dir: Some(dir.clone()),
+        trace: false,
+        resume: false,
+    };
+    let jobs: Vec<_> = schedule(&spec).into_iter().take(2).collect();
+    let rows = run_tournament(&spec, &jobs).unwrap();
+    assert_eq!(rows.len(), 2 * 7);
+    let (log, _) = job_paths(&spec, &dir, &jobs[0]);
+    let text = std::fs::read_to_string(&log).unwrap();
+    let setup: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(setup["cities"].as_array().unwrap().len(), 16 + 22);
+    assert!(setup["province_values"].as_array().is_some_and(|v| !v.is_empty()));
+    assert!(!text.contains("\"card_drawn\""));
+    let _ = std::fs::remove_dir_all(&dir);
+}

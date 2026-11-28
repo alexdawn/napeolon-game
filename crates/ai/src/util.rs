@@ -152,7 +152,7 @@ pub fn legalize_placement(s: &GameState, a: Action, legal: &[Action]) -> Action 
     let fixed = match a {
         Action::Place { territory, count } => s.nearest_recruit_site(p, territory).and_then(|t| {
             let cap = s.place_cap(t);
-            (cap > 0).then_some(Action::Place { territory: t, count: count.clamp(1, cap) })
+            (cap > 0).then(|| Action::Place { territory: t, count: count.clamp(1, cap) })
         }),
         Action::Raise { territory, unit, .. } => s
             .nearest_recruit_site(p, territory)
