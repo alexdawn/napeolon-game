@@ -244,6 +244,7 @@ fn trade_gain(s: &GameState, idx: [u8; 3]) -> u32 {
     let value = match s.rules.card_bonus {
         CardBonus::Escalating => cards::escalating_value(s.trades),
         CardBonus::Fixed => cards::set_value_fixed(set).unwrap_or(0),
+        CardBonus::None => 0,
     };
     let owned = set.iter().filter_map(|c| c.territory).any(|t| s.owner[t as usize] == p);
     value + if owned { s.rules.card_territory_bonus } else { 0 }
@@ -345,8 +346,11 @@ impl MctsAgent {
             let keep = match a {
                 Action::TradeCards { .. } => Some(a) == trade,
                 Action::Place { territory, count } => {
-                    let full = s.phase == Phase::SetupPlace || count == s.pool;
-                    full && is_border(s, territory)
+                    // City-only recruiting: every city (they are few), with all the pool
+                    // buys there.
+                    let city = s.city_recruiting() && s.phase != Phase::SetupPlace;
+                    let full = s.phase == Phase::SetupPlace || count == s.pool || (city && count == s.place_cap(territory));
+                    full && (city || is_border(s, territory))
                 }
                 Action::Attack { .. } => false,
                 Action::Blitz { from, to } => {
@@ -379,7 +383,8 @@ impl MctsAgent {
         // Forage limits: also offer greedy's split placement (part of the pool, decided again
         // with the rest) on each border territory.
         if s.rules.forage.enabled && matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) && trade.is_none() {
-            for t in s.owned_by(s.current).filter(|&t| is_border(s, t)) {
+            let city = s.city_recruiting();
+            for t in s.owned_by(s.current).filter(|&t| if city { s.place_cap(t) > 0 } else { is_border(s, t) }) {
                 let count = self.greedy.place_count(s, t, s.pool);
                 if count < s.pool && count > 0 {
                     let a = Action::Place { territory: t, count };

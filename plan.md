@@ -386,7 +386,7 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
   - **To the majors, all minors count as one** non-scoring side: MCTS, the learned evaluation, attitudes, results scoring and seat rotation treat them together. MCTS models every minor with the fixed policy, without branching on them.
   - Results and statistics must mark minor seats, so they're excluded from scoring and per-seat comparisons.
   - Later: alliances and diplomacy with the minors.
-- **Greedy:** after all branches are merged, make the compactness fix the default (`compact_weight=1`, `attack_threshold=0.7`) together with the big-stack fix. Then regenerate the golden logs, redo the difficulty calibration, and refit the learned evaluation.
+- **Greedy:** after all branches are merged, make the compactness fix the default (`compact_weight=1`, `attack_threshold=0.7`) together with the big-stack fix. Then regenerate the golden logs, redo the difficulty calibration, and refit the learned evaluation. (Done on branch `retune`, 2026-11-28, except the refit; docs/notes.md.)
 
 **Update (2026-11-28, third round, answers to the phase 1 measurements):** a strong Britain is historical, so add a distraction (the Americas) rather than weaken it; make battles more decisive (stronger marshals, dead marshals stay dead) and measure with victory cities; keep invasions of Britain; minors stay fragile until diplomacy; agents must value trade (greedy job, eval feature, maybe trade VP); reform costlier or risky. Capitals count 1 VP. Implemented as rule options in phase 3 (`docs/europe.md`, "Phase 3 decisions"; measurements and recommendations in `docs/notes.md`, "Europe 1805: phase 3").
 
@@ -443,6 +443,17 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
 - measure Europe without cards (game length, balance);
 - design events as a separate small system.
 
+**After round 5a (user, 2026-11-28):**
+- **Border gore:** set aside; it is a side effect of expansion. City recruiting stays an option, off.
+- **Greedy:** no further tuning for its own sake. It matters as MCTS's rollout and prior policy, and as the cheap reference agent. Fix it only where it plays new rules badly (e.g. city recruiting, logistics).
+- **Austria:** wait for phase 5b's mechanics, then the balance pairs.
+- **Switzerland:** falling to France is historical. Still add a mountain/fortress defence bonus, so taking it is a trade-off rather than an obvious move. Do this in the balance round.
+- **Province values:** almost nowhere in Europe should be worth 0. Scale values up: ordinary provinces at least 1, rich ones and capitals proportionally more, with unit costs and other income terms scaled to match, so totals stay comparable. Do this in the balance round, after 5b merges.
+- **Difficulty is frozen until real human playtests:**
+  - The user is happy with Easy and Normal, mercy stacking across MCTS seats, Hard and Expert being brutal ("they get what's described"), and the fearful quirk (few agents will get that personality).
+  - No more calibration until the rest of the rules are in and there are playtests.
+  - The learned evaluation refit also waits until the rules settle, since its features depend on the rules.
+
 **Economy and recruitment (user, 2026-11-28; queued for phase 5):**
 - **Drop the region bonuses in the Europe game.** `europe-naval` still has Risk-style bonuses (France 6, Rhine 5, Prussia and Poland 5, Italy 5, ...) on top of territories ÷ 3. Make them a rule option: off in the preset, bonuses kept on the map file for the classic rules.
   - Consider income per territory, as Axis & Allies' IPC values do: cities and rich provinces worth more, set in the scenario data. Victory cities and trade already carry part of this.
@@ -471,6 +482,8 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
   - Minors recruit in their capital at the home price, so city-only recruiting does not hurt them.
   - Later: annexation penalties and diplomacy with the minors (already planned).
 - Engine follow-ups for the replay (from Godot M2): log the unit types when armies board a ship, and marshal army sizes when they change, so replays stay exact.
+
+**Round 5a (2026-11-28, built):** every item above is a rule option (`docs/europe.md`, "Economy (round 5a)"; measurements in `docs/notes.md`, "Europe 1805: round 5a (economy)"). In the preset now: no region bonuses, province income with the home bonus, no cards, minor turtle with fortress capitals (+3). City-only recruiting (double cost away) stays off pending a decision: it needs the middle length at 7 VP. Greedy `trade_weight` is 1. Replay events `loaded.units` and `army_size` are in.
 
 Difficulty calibration and the learned evaluation assume cards, so redo both for Europe once this lands. The standard Risk-style maps keep fixed cards until mercenaries or events replace them.
 

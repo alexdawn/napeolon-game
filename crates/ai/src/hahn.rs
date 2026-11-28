@@ -309,6 +309,6 @@ impl Agent for HahnAgent {
             Phase::Fortify => self.reinforce(s, legal),
             _ => legal[0],
         };
-        Decision::new(a)
+        Decision::new(crate::util::legalize_placement(s, a, legal))
     }
 }

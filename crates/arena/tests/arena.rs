@@ -92,7 +92,7 @@ fn replay_and_check(log: &[u8], map: &Map) {
                             armies[u("from")] -= u("count") as i64;
                             armies[u("to")] += u("count") as i64;
                         }
-                        "army_battle" | "marshal_victory" | "marshal_level" | "marshal_lost" | "marshal_placed"
+                        "army_battle" | "marshal_victory" | "marshal_level" | "marshal_lost" | "marshal_placed" | "army_size"
                         | "reinforcements_lost" | "retreat" | "army_joined" => {}
                         "army_losses" | "pursuit" => {
                             armies[u("territory")] -= u("count") as i64;
@@ -262,14 +262,15 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
-/// `greedy` must keep behaving exactly as before its policy-API refactor: this hash was taken
-/// from the log (with traces) written before the refactor.
+/// Pins greedy's log (with traces). Originally taken before greedy's policy-API refactor;
+/// retaken on 2026-11-28 when the defaults became `compact_weight=1, attack_threshold=0.7`
+/// (`old_greedy_defaults_reproduce_old_logs` checks the old defaults still play as before).
 #[test]
 fn greedy_log_matches_golden() {
     let log = log_game(twin_seas(), &["greedy", "greedy", "greedy", "greedy:attack_threshold=0.8"], 5);
     assert_eq!(fnv1a(&log), GREEDY_GOLDEN, "greedy log changed: got {:#018x}", fnv1a(&log));
 }
-const GREEDY_GOLDEN: u64 = 0x968d93186aa264db;
+const GREEDY_GOLDEN: u64 = 0x711c89dc5d2cf66b;
 
 /// An interrupted tournament resumed with `resume` gives the same results as an uninterrupted
 /// one: finished games are read back (from `.done` records, or from the log alone for logs
@@ -692,7 +693,9 @@ fn strip_times(log: &[u8]) -> Vec<u8> {
 }
 
 /// With attitudes off (the default), every agent kind plays exactly as before attitudes were
-/// added: these hashes were taken from logs written before the change (master cb591dd).
+/// added: these hashes were taken from logs written before the change (master cb591dd), and
+/// retaken on 2026-11-28 for greedy's new defaults (greedy seats, and MCTS's greedy rollouts
+/// and priors, changed; nothing else).
 #[test]
 fn attitudes_off_logs_match_golden() {
     let lineups: [(&[&str], u64, u64); 3] = [
@@ -705,9 +708,33 @@ fn attitudes_off_logs_match_golden() {
         assert_eq!(h, golden, "{specs:?} log changed: got {h:#018x}");
     }
 }
-const WOLF_HAHN_GOLDEN: u64 = 0x258bb1a441a63e7b;
-const MCTS_GOLDEN: u64 = 0xa2979915f9ceca14;
-const MCTS_SHARES_GOLDEN: u64 = 0xcf09cc290275e272;
+const WOLF_HAHN_GOLDEN: u64 = 0xa65708dd509ac124;
+const MCTS_GOLDEN: u64 = 0xe24535e735c0e848;
+const MCTS_SHARES_GOLDEN: u64 = 0x9da40ca5d14813d5;
+
+/// Greedy with the pre-2026-11-28 defaults given explicitly (`compact_weight=0,
+/// attack_threshold=0.6`) plays exactly as default greedy did before: the hashes cover every
+/// line after the header (the header's config now lists `compact_weight`) and were taken
+/// from master 4c29a9e with plain `greedy` specs, whose labels are kept here.
+#[test]
+fn old_greedy_defaults_reproduce_old_logs() {
+    let body = |specs: &[&str], labels: &[&str], seed: u64| {
+        let (mut a, _) = agents(specs);
+        let labels: Vec<String> = labels.iter().map(|x| x.to_string()).collect();
+        let ms = MatchSpec { map: twin_seas(), map_file: Some("maps/x.json".into()), rules: Arc::new(RulesConfig::default()), seed };
+        let mut log = Vec::new();
+        play_match(&ms, &mut a, &labels, Some(&mut log), true).unwrap();
+        let i = log.iter().position(|&b| b == b'\n').unwrap();
+        fnv1a(&strip_times(&log[i + 1..]))
+    };
+    let old = "greedy:compact_weight=0,attack_threshold=0.6";
+    let old8 = "greedy:compact_weight=0,attack_threshold=0.8";
+    let g8 = "greedy:attack_threshold=0.8";
+    let h = body(&[old, old, old, old8], &["greedy", "greedy", "greedy", g8], 5);
+    assert_eq!(h, 0x2aec360f8f5cfaca, "got {h:#018x}");
+    let h = body(&["wolf", "hahn", old, "aggressive"], &["wolf", "hahn", "greedy", "aggressive"], 3);
+    assert_eq!(h, 0x59971ebda33aaf3b, "got {h:#018x}");
+}
 
 /// Attitude seats of every heuristic kind and MCTS play legal games; the log carries an
 /// `attitudes` block on every `turn_end`, still replays exactly, and is deterministic.
@@ -795,7 +822,45 @@ fn scenario_tournament_rotates_majors_and_adds_minors() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Phase 5b nation mechanics, all on: every agent kind plays Europe 1805 without an illegal
+/// Round 5a economy options (`docs/europe.md`, "Economy"): every agent kind, MCTS with each
+/// rollout policy included, plays legal moves under city-only recruiting (double cost away
+/// from home), province income, no cards and fortress capitals, and the log names the cities.
+#[test]
+fn every_agent_plays_the_economy_options() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/europe-naval.json");
+    let map = Arc::new(Map::load(std::path::Path::new(path)).unwrap());
+    let dir = std::env::temp_dir().join(format!("arena-economy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let rules = r#"{"preset": "napoleonic-europe", "max_rounds": 8, "region_bonuses": false, "card_bonus": "none",
+        "scenario_rules": {"province_income": true, "city_recruiting": true, "minor_turtle": true, "minor_fortress": 3, "unrest": true}}"#;
+    let spec = TournamentSpec {
+        maps: vec![NamedMap { file: path.into(), map }],
+        agents: ["greedy", "wolf", "hahn", "aggressive", "passive", "mcts:iterations=8,rollout_policy=greedy", "mcts:iterations=8"]
+            .iter()
+            .map(|s| AgentSpec::parse(s).unwrap())
+            .collect(),
+        players: 7,
+        deals: 1,
+        seed: 9,
+        rules: Arc::new(RulesConfig::parse_arg(rules).unwrap()),
+        log_dir: Some(dir.clone()),
+        trace: false,
+        resume: false,
+    };
+    let jobs: Vec<_> = schedule(&spec).into_iter().take(2).collect();
+    let rows = run_tournament(&spec, &jobs).unwrap();
+    assert_eq!(rows.len(), 2 * 7);
+    let (log, _) = job_paths(&spec, &dir, &jobs[0]);
+    let text = std::fs::read_to_string(&log).unwrap();
+    let setup: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(setup["cities"].as_array().unwrap().len(), 16 + 22);
+    assert!(setup["province_values"].as_array().is_some_and(|v| !v.is_empty()));
+    assert!(!text.contains("\"card_drawn\""));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Phase 5b nation mechanics, all on, on top of the round 5a economy of the preset: every agent
+/// kind (minors and rebel seats run by the minor agent) plays Europe 1805 without an illegal
 /// action, and the logs replay (features) with the new events.
 #[test]
 fn every_agent_plays_with_the_nation_mechanics() {
@@ -807,7 +872,15 @@ fn every_agent_plays_with_the_nation_mechanics() {
         "defeat_reform": true, "relations": "historical", "subsidies": true}}"#;
     let spec = TournamentSpec {
         maps: vec![NamedMap { file: path.into(), map }],
-        agents: ["greedy:personality=neutral", "wolf", "hahn", "mcts:iterations=10,eval=learned"]
+        agents: [
+            "greedy:personality=neutral",
+            "wolf",
+            "hahn",
+            "aggressive",
+            "passive",
+            "mcts:iterations=8,rollout_policy=greedy",
+            "mcts:iterations=8,eval=learned",
+        ]
             .iter()
             .map(|s| AgentSpec::parse(s).unwrap())
             .collect(),

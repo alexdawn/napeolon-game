@@ -11,8 +11,20 @@ fn europe() -> Arc<Map> {
     Arc::new(Map::load(std::path::Path::new(path)).unwrap())
 }
 
+/// The preset with the classic economy of rounds 1 to 4 (region bonuses, territories ÷ 3,
+/// fixed cards, plain minors), which the older tests were written for.
+fn classic_preset() -> RulesConfig {
+    let mut r = RulesConfig::preset("napoleonic-europe").unwrap();
+    r.region_bonuses = true;
+    r.card_bonus = cards::CardBonus::Fixed;
+    r.scenario_rules.province_income = false;
+    r.scenario_rules.minor_turtle = false;
+    r.scenario_rules.minor_fortress = 0;
+    r
+}
+
 fn rules() -> Arc<RulesConfig> {
-    Arc::new(RulesConfig::preset("napoleonic-europe").unwrap())
+    Arc::new(classic_preset())
 }
 
 fn new_game() -> GameState {
@@ -183,7 +195,7 @@ fn presets_parse() {
 fn game_with(f: impl Fn(&mut RulesConfig)) -> GameState {
     let map = europe();
     let n = map.scenario(Some("1805")).unwrap().seats() as u8;
-    let mut r = RulesConfig::preset("napoleonic-europe").unwrap();
+    let mut r = classic_preset();
     f(&mut r);
     GameState::new(map, Arc::new(r), n, 1)
 }
@@ -586,4 +598,265 @@ fn random_games_with_unrest_finish_and_place_majors_only() {
         assert!(r.placements.iter().all(|&p| !s.is_minor(p)));
     }
     assert!(revolts > 0, "random play doesn't appease enough to avoid every revolt");
+}
+
+// ---------------------------------------------------------------- economy (round 5a)
+
+fn economy(f: impl Fn(&mut RulesConfig)) -> GameState {
+    game_with(|r| {
+        r.region_bonuses = false;
+        r.scenario_rules.province_income = true;
+        f(r)
+    })
+}
+
+#[test]
+fn region_bonuses_can_be_switched_off() {
+    let on = new_game();
+    let off = game_with(|r| r.region_bonuses = false);
+    let france = seat(&on, "France");
+    // France: 11 territories (3) + France's region (6).
+    assert_eq!(on.reinforcement(france), 9);
+    assert_eq!(off.reinforcement(france), 3);
+    assert!(!serde_json::to_string(&*on.rules).unwrap().contains("region_bonuses"));
+    assert!(serde_json::to_string(&*off.rules).unwrap().contains("\"region_bonuses\":false"));
+}
+
+#[test]
+fn province_income_pays_base_values_and_a_home_bonus() {
+    let mut s = economy(|_| {});
+    let want = [("France", 10), ("Britain", 5 + 3), ("Austria", 7), ("Prussia", 8), ("Russia", 8 - 2), ("Spain", 5 + 1), ("Ottomans", 8 - 1)];
+    for (name, inc) in want {
+        assert_eq!(s.reinforcement(seat(&s, name)), inc, "{name}");
+    }
+    for name in ["Sweden", "Denmark", "Bavaria", "Naples"] {
+        assert_eq!(s.reinforcement(seat(&s, name)), 2, "{name}");
+    }
+    assert_eq!(s.reinforcement(seat(&s, "Sardinia")), 1);
+    // Vienna (2) to France: Austria loses 2 plus a home half (5 -> 4 home: bonus 3 -> 2),
+    // France gains only the base value.
+    let (france, austria) = (seat(&s, "France"), seat(&s, "Austria"));
+    give(&mut s, "Austria", france);
+    assert_eq!(s.reinforcement(austria), 7 - 2 - 1);
+    assert_eq!(s.reinforcement(france), 10 + 2);
+    // A province worth 0 pays its conqueror nothing.
+    give(&mut s, "Transylvania", france);
+    assert_eq!(s.reinforcement(france), 12);
+    assert_eq!(s.reinforcement(austria), 4);
+    // A minor's income floor is its home bonus.
+    let bavaria = seat(&s, "Bavaria");
+    give(&mut s, "Bavaria", france);
+    assert_eq!(s.reinforcement(bavaria), 1);
+}
+
+#[test]
+fn city_recruiting_places_only_in_cities_at_double_cost_away() {
+    let mut s = economy(|r| r.scenario_rules.city_recruiting = true);
+    let france = seat(&s, "France");
+    assert_eq!(s.current, france);
+    assert_eq!(s.phase, Phase::Reinforce);
+    let paris = tid(&s, "Île-de-France and Picardy");
+    let aquitaine = tid(&s, "Aquitaine");
+    let legal = s.legal_actions();
+    assert!(legal.iter().any(|a| matches!(a, Action::Place { territory, .. } if *territory == paris)));
+    assert!(!legal.iter().any(|a| matches!(a, Action::Place { territory, .. } if *territory == aquitaine)));
+    assert!(s.check(&Action::Place { territory: aquitaine, count: 1 }).is_err());
+    assert_eq!(s.recruit_factor(france, paris), Some(1));
+    assert_eq!(s.recruit_factor(france, aquitaine), None);
+    // Munich taken by France: a city outside home, each unit costs 2.
+    give(&mut s, "Bavaria", france);
+    let munich = tid(&s, "Bavaria");
+    assert_eq!(s.recruit_factor(france, munich), Some(2));
+    let pool = s.pool;
+    assert_eq!(s.place_cap(munich), pool / 2);
+    assert!(s.check(&Action::Place { territory: munich, count: pool / 2 + 1 }).is_err());
+    let mut dice = RngDice::for_game(1);
+    s.apply(Action::Place { territory: munich, count: 2 }, &mut dice, &mut ()).unwrap();
+    assert_eq!(s.pool, pool - 4);
+    // Ships: only next to an own city, away from enemy fleets: Brest on Biscay; the Adriatic
+    // touches Lombardy (Milan) but the Tyrrhenian only Piedmont and Provence (Toulon); the
+    // Western Mediterranean holds a Spanish fleet.
+    assert_eq!(s.build_factor(sid(&s, "Bay of Biscay"), france), Some(1));
+    assert_eq!(s.build_factor(sid(&s, "Western Mediterranean"), france), None);
+    // Without city-only recruiting, any own coast will do.
+    let mut t = economy(|_| {});
+    let piedmont = tid(&t, "Piedmont");
+    for z in [sid(&t, "Tyrrhenian Sea")] {
+        assert!(t.can_build_in(z, france));
+    }
+    let spain = seat(&t, "Spain");
+    give(&mut t, "Provence and Corsica", spain);
+    assert!(t.can_build_in(sid(&t, "Tyrrhenian Sea"), france), "Piedmont's coast");
+    let mut c = economy(|r| r.scenario_rules.city_recruiting = true);
+    give(&mut c, "Provence and Corsica", spain);
+    assert!(!c.can_build_in(sid(&c, "Tyrrhenian Sea"), france), "Piedmont is no city");
+    let _ = piedmont;
+}
+
+#[test]
+fn an_unspendable_pool_is_lost_under_city_recruiting() {
+    let mut s = economy(|r| r.scenario_rules.city_recruiting = true);
+    let mut dice = RngDice::for_game(3);
+    // Sweden without Stockholm holds no city: its pool is lost and it goes to attacking.
+    let sweden = seat(&s, "Sweden");
+    let russia = seat(&s, "Russia");
+    give(&mut s, "Sweden", russia);
+    let mut ev = Vec::new();
+    while s.current != sweden && s.result.is_none() {
+        let legal = s.legal_actions();
+        let a = legal
+            .iter()
+            .copied()
+            .find(|a| matches!(a, Action::Place { .. }))
+            .or_else(|| legal.iter().copied().find(|a| matches!(a, Action::EndAttack | Action::EndTurn)))
+            .unwrap_or(legal[0]);
+        ev.clear();
+        s.apply(a, &mut dice, &mut ev).unwrap();
+    }
+    assert_eq!(s.phase, Phase::Attack);
+    assert_eq!(s.pool, 0);
+    assert!(ev.contains(&Event::ReinforcementsLost { player: sweden, count: 1 }));
+}
+
+#[test]
+fn cards_none_draws_no_cards() {
+    let mut s = economy(|r| {
+        r.card_bonus = cards::CardBonus::None;
+        r.scenario_rules.city_recruiting = true;
+    });
+    let mut dice = RngDice::for_game(5);
+    let mut rng = Rng::new(9);
+    let mut steps = 0;
+    while !s.is_over() && steps < 200_000 {
+        let legal = s.legal_actions();
+        let a = legal[rng.below(legal.len() as u32) as usize];
+        s.check(&a).unwrap();
+        s.apply(a, &mut dice, &mut ()).unwrap();
+        assert!(s.hands.iter().all(|h| h.is_empty()));
+        steps += 1;
+    }
+    assert!(s.is_over());
+}
+
+#[test]
+fn random_games_with_the_new_economy_finish() {
+    for seed in 0..6 {
+        let mut s = economy(|r| {
+            r.scenario_rules.city_recruiting = true;
+            r.scenario_rules.unrest = seed % 2 == 0;
+        });
+        let mut dice = RngDice::for_game(seed);
+        let mut rng = Rng::new(seed + 11);
+        let mut steps = 0;
+        while !s.is_over() && steps < 200_000 {
+            let legal = s.legal_actions();
+            assert!(!legal.is_empty());
+            let a = legal[rng.below(legal.len() as u32) as usize];
+            if let Action::Place { territory, .. } = a {
+                assert!(s.is_city(territory), "placement off the cities");
+            }
+            s.apply(a, &mut dice, &mut ()).unwrap();
+            steps += 1;
+        }
+        assert!(s.is_over());
+    }
+}
+
+/// Replays: marshal army sizes follow from the events alone (`army_moved`, `army_size`,
+/// `marshal_placed`, `marshal_lost`), and `loaded` says which unit types boarded.
+#[test]
+fn army_sizes_and_loaded_types_replay_from_events() {
+    for seed in 0..4 {
+        let mut s = economy(|r| r.scenario_rules.city_recruiting = seed % 2 == 0);
+        let mut dice = RngDice::for_game(seed);
+        let mut rng = Rng::new(seed + 21);
+        let mut size: Vec<u32> = s.marshals.iter().map(|m| m.units).collect();
+        let mut loads = 0;
+        for _ in 0..30_000 {
+            if s.is_over() {
+                break;
+            }
+            let legal = s.legal_actions();
+            let a = legal[rng.below(legal.len() as u32) as usize];
+            let before: Vec<Kinds> = (0..s.owner.len() as TerritoryId).map(|t| s.kinds_at(t)).collect();
+            let mut ev = Vec::new();
+            s.apply(a, &mut dice, &mut ev).unwrap();
+            for e in &ev {
+                match *e {
+                    Event::ArmyMoved { marshal, count, .. } => size[marshal as usize] = count,
+                    Event::ArmySize { marshal, units, kinds, .. } => {
+                        size[marshal as usize] = units;
+                        assert_eq!(kinds.map(|k| k.iter().sum::<u32>()), Some(units));
+                    }
+                    Event::MarshalPlaced { marshal, units, .. } => size[marshal as usize] = units,
+                    Event::MarshalLost { marshal, .. } => size[marshal as usize] = 0,
+                    Event::Loaded { from, count, units, .. } => {
+                        let k = units.expect("typed");
+                        assert_eq!(k.iter().sum::<u32>(), count);
+                        let mut want = before[from as usize];
+                        units::sub(&mut want, &s.kinds_at(from));
+                        assert_eq!(k, want);
+                        loads += 1;
+                    }
+                    _ => {}
+                }
+            }
+            for m in &s.marshals {
+                if m.territory.is_some() {
+                    assert_eq!(size[m.id as usize], m.units, "marshal {} after {a:?}: {ev:?}", m.id);
+                }
+            }
+        }
+        assert!(loads > 0 && s.is_over());
+    }
+}
+
+#[test]
+fn home_recruiting_and_away_cost_options() {
+    let mut s = economy(|r| {
+        r.scenario_rules.city_recruiting = true;
+        r.scenario_rules.home_recruiting = true;
+        r.scenario_rules.away_cost = 3;
+    });
+    let france = seat(&s, "France");
+    let aquitaine = tid(&s, "Aquitaine");
+    assert_eq!(s.recruit_factor(france, aquitaine), Some(1), "a home province recruits");
+    give(&mut s, "Baden and the Palatinate", france);
+    give(&mut s, "Bavaria", france);
+    assert_eq!(s.recruit_factor(france, tid(&s, "Baden and the Palatinate")), None, "a conquest without a city doesn't");
+    assert_eq!(s.recruit_factor(france, tid(&s, "Bavaria")), Some(3));
+}
+
+#[test]
+fn a_minor_capital_fortress_holds_and_feeds_more() {
+    let mut s = economy(|r| r.scenario_rules.minor_fortress = 3);
+    let denmark = seat(&s, "Denmark");
+    let copenhagen = tid(&s, "Denmark");
+    let norway = tid(&s, "Norway");
+    assert_eq!(s.capital_of(denmark), Some(copenhagen));
+    assert_eq!(s.capital_of(seat(&s, "Sweden")), Some(tid(&s, "Sweden")), "Stockholm: a town, no VP");
+    assert_eq!(s.fortress_bonus(copenhagen), 3);
+    assert_eq!(s.fortress_bonus(norway), 0);
+    let plain = economy(|_| {});
+    assert_eq!(s.forage_limit(copenhagen), plain.forage_limit(copenhagen) + 3);
+    assert_eq!(s.muster_room(copenhagen), plain.muster_room(copenhagen) + 3);
+    // Taken by a major, it is no fortress.
+    let prussia = seat(&s, "Prussia");
+    give(&mut s, "Denmark", prussia);
+    assert_eq!(s.fortress_bonus(copenhagen), 0);
+}
+
+#[test]
+fn the_preset_has_the_round_5a_economy() {
+    let r = RulesConfig::preset("napoleonic-europe").unwrap();
+    assert!(!r.region_bonuses);
+    assert_eq!(r.card_bonus, cards::CardBonus::None);
+    assert!(r.scenario_rules.province_income && r.scenario_rules.minor_turtle);
+    assert_eq!(r.scenario_rules.minor_fortress, 3);
+    assert!(!r.scenario_rules.city_recruiting && !r.scenario_rules.unrest);
+    let map = europe();
+    let n = map.scenario(Some("1805")).unwrap().seats() as u8;
+    let s = GameState::new(map, Arc::new(r), n, 1);
+    assert_eq!(s.reinforcement(seat(&s, "France")), 10);
+    assert_eq!(s.reinforcement(seat(&s, "Bavaria")), 2);
 }

@@ -155,6 +155,7 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
         | Event::MarshalLevel { .. }
         | Event::MarshalLost { .. }
         | Event::MarshalPlaced { .. }
+        | Event::ArmySize { .. }
         | Event::ReinforcementsLost { .. } => {}
         Event::Moved { from, to, count, .. } => {
             s.armies[*from as usize] -= count;

@@ -29,7 +29,8 @@ pub const FORAGE_TURNS: f64 = 2.0;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GreedyConfig {
-    /// Minimum P(conquer) to start a blitz.
+    /// Minimum P(conquer) to start a blitz. Default 0.7 since 2026-11-28 (was 0.6; always
+    /// serialised, so logged configs keep their value).
     pub attack_threshold: f64,
     /// Weight on completing a region (times the region bonus).
     pub region_weight: f64,
@@ -148,8 +149,9 @@ pub struct GreedyConfig {
     pub raise_retreat: f64,
     /// Weight on keeping the territory compact: a conquest scores this much more for each of
     /// our border territories it removes (a neighbour that becomes interior), and this much
-    /// less if the conquered territory itself becomes a border. 0 is off.
-    #[serde(skip_serializing_if = "is_zero_f")]
+    /// less if the conquered territory itself becomes a border. 0 is off. Default 1 since
+    /// 2026-11-28 (it was 0, and was then left out of serialised configs): it is always
+    /// serialised now, and a logged greedy config without it means 0.
     pub compact_weight: f64,
     /// Victory cities (scenario rules `length` or `victory_vp`): a city is worth this many territories
     /// more as a target, and its defence pressure counts `1 + vp_weight / 3` times. Taking
@@ -166,16 +168,12 @@ pub struct GreedyConfig {
 
 pub(crate) const VP_WEIGHT: f64 = 3.0;
 pub(crate) const VP_DECISIVE: f64 = 10.0;
-pub(crate) const TRADE_WEIGHT: f64 = 2.0;
+pub(crate) const TRADE_WEIGHT: f64 = 1.0;
 fn is_default_vp_weight(x: &f64) -> bool {
     *x == VP_WEIGHT
 }
 fn is_default_trade_weight(x: &f64) -> bool {
     *x == TRADE_WEIGHT
-}
-
-fn is_zero_f(x: &f64) -> bool {
-    *x == 0.0
 }
 
 pub(crate) const RAISE_RETREAT: f64 = 0.3;
@@ -245,7 +243,7 @@ fn is_default_discount(x: &f64) -> bool {
 impl Default for GreedyConfig {
     fn default() -> Self {
         GreedyConfig {
-            attack_threshold: 0.6,
+            attack_threshold: 0.7,
             region_weight: 1.0,
             progress_weight: 0.5,
             break_weight: 0.7,
@@ -281,7 +279,7 @@ impl Default for GreedyConfig {
             inv_safety: 1.0,
             raise: true,
             raise_retreat: RAISE_RETREAT,
-            compact_weight: 0.0,
+            compact_weight: 1.0,
             vp_weight: VP_WEIGHT,
             trade_weight: TRADE_WEIGHT,
         }
@@ -527,6 +525,8 @@ impl GreedyAgent {
         if s.phase == Phase::SetupPlace {
             return pool;
         }
+        // City-only recruiting: no more than the pool buys there.
+        let pool = if s.city_recruiting() { pool.min(s.place_cap(t)).max(1) } else { pool };
         // Marshal ruleset: no more than the territory can muster.
         let room = s.muster_room(t);
         if !s.rules.forage.enabled {
@@ -577,9 +577,12 @@ impl GreedyAgent {
         // Marshal ruleset: only territories with room to muster: borders with room, else any
         // territory with room, else (nothing has room; the units are lost) the usual set.
         let room = |t: TerritoryId| !s.marshals_on() || s.muster_room(t) > 0;
-        let border_room = any_border && s.owned_by(me).any(|t| is_border(s, t) && room(t));
-        let any_room = s.owned_by(me).any(room);
-        s.owned_by(me).filter(move |&t| {
+        // City-only recruiting: only the cities where the pool buys a unit.
+        let city = s.city_recruiting();
+        let site = move |t: TerritoryId| !city || s.place_cap(t) > 0;
+        let border_room = any_border && s.owned_by(me).any(|t| site(t) && is_border(s, t) && room(t));
+        let any_room = s.owned_by(me).any(|t| site(t) && room(t));
+        s.owned_by(me).filter(move |&t| site(t)).filter(move |&t| {
             if border_room {
                 is_border(s, t) && room(t)
             } else if any_room {
@@ -603,7 +606,7 @@ impl GreedyAgent {
             .iter()
             .filter_map(|a| match *a {
                 Action::Build { zone, ship_kind } => {
-                    let left = s.pool - s.ship_cost(ship_kind);
+                    let left = s.pool.saturating_sub(s.build_cost(zone, ship_kind));
                     let base = match reduced.iter().find(|x| x.0 == left) {
                         Some(x) => x.1,
                         None => {
@@ -749,6 +752,24 @@ impl GreedyAgent {
     }
 
     fn decide(&self, s: &GameState, legal: &[Action], explain: bool) -> Choice {
+        let choice = self.decide_any(s, legal, explain);
+        if !s.city_recruiting() || !matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) {
+            return choice;
+        }
+        // City-only recruiting: a placement aimed off the cities goes to the nearest city.
+        let fix = |a: Action| crate::util::legalize_placement(s, a, legal);
+        match choice {
+            Choice::Fixed(a) => Choice::Fixed(fix(a)),
+            Choice::Scored(mut c) => {
+                for x in c.iter_mut() {
+                    x.action = fix(x.action);
+                }
+                Choice::Scored(c)
+            }
+        }
+    }
+
+    fn decide_any(&self, s: &GameState, legal: &[Action], explain: bool) -> Choice {
         // Marshal ruleset: levels won are spent first.
         if let Some(l) = self.best_level_up(s, legal) {
             return Choice::Fixed(l);

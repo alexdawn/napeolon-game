@@ -1,6 +1,6 @@
 # Napoleonic Europe: nations, starts and the `napoleonic-europe` preset (design)
 
-Status: **phases 1 and 3 implemented (2026-11-28), with the user's decisions of four rounds applied** (third round: "Phase 3 decisions" below; fourth round: "Round 4 decisions"; measurements in `docs/notes.md`, "Europe 1805: phase 3" and "Europe 1805: round 4 (game lengths, unrest)"). The decisions are recorded in `plan.md`, "Europe ruleset: decisions and playtest questions" (including the second-round update). Most are provisional until playtesting. Done: greedy's phase 0, and phase 1 (the scenario in the map, minor powers, trade zones, reforms, transports of 3, nation names in logs, viewer and play page; section 5). The first measurements are in `docs/notes.md`, "Europe 1805: phase 1". The questions still open are at the end.
+Status: **phases 1 and 3 implemented (2026-11-28), with the user's decisions of four rounds applied** (third round: "Phase 3 decisions" below; fourth round: "Round 4 decisions"; round 5a economy options: "Economy (round 5a)"; measurements in `docs/notes.md`, "Europe 1805: phase 3" , "Europe 1805: round 4 (game lengths, unrest)" and "Europe 1805: round 5a (economy)"). The decisions are recorded in `plan.md`, "Europe ruleset: decisions and playtest questions" (including the second-round update). Most are provisional until playtesting. Done: greedy's phase 0, and phase 1 (the scenario in the map, minor powers, trade zones, reforms, transports of 3, nation names in logs, viewer and play page; section 5). The first measurements are in `docs/notes.md`, "Europe 1805: phase 1". The questions still open are at the end.
 
 The game is played on `europe-naval`: 61 territories, 10 regions and 13 seas, with Britain cut off by sea. It is asymmetric like Axis & Allies: the nations start unequal in land, armies and fleets, and every nation should still have a real chance. Earlier decisions by the user:
 - Region-based starts.
@@ -153,7 +153,9 @@ A named preset, so the arena, the play page and logs can say `--rules napoleonic
 |---|---|
 | map | `europe-naval` |
 | setup | `scenario` 1805: 7 major powers and 8 minor powers |
-| cards | **fixed** |
+| cards | **none** (round 5a; fixed before) |
+| economy | **province income** (base values + home bonus), **no region bonuses**; city-only recruiting available as an option, off (round 5a) |
+| minors | turtle mode, **fortress capital +3** garrison and forage (round 5a) |
 | forage | on (map values, `start_of_turn` attrition) |
 | marshals | on (scenario positions; 3 a nation, 2 for Britain); marshals embark with their armies |
 | battles | on (joining by choice, retreat) |
@@ -168,7 +170,7 @@ Implemented as `RulesConfig::preset("napoleonic-europe")`: `--rules napoleonic-e
 
 **Game lengths** (round 4): `scenario_rules.length` is `short`, `middle` or `total` (`GameLength`). The presets `napoleonic-europe-short`, `napoleonic-europe-middle` (the same as `napoleonic-europe`) and `napoleonic-europe-total` pick one, and so does an override such as `{"preset": "napoleonic-europe", "scenario_rules": {"length": "short"}}` (arena `--rules`, and the play server's rules, which accept `scenario_rules` on top of a preset). Total domination keeps the victory cities for the round-limit placements and for the agents, but has no sudden death. An explicit `scenario_rules.victory_vp` (a number) still overrides the length's threshold, for experiments and phase 3 logs. The log's setup line records `victory_vp` (0 for total) and `game_length`.
 
-The preset has risky reform at 90% and dead marshals staying dead. Options off by default: `scenario_rules.unrest` (domestic unrest), `trade_vp`, `reform_cost_factor`, `marshals.battle_dice` (kept off: it made games less decisive). Group movement is not in yet.
+The preset has risky reform at 90% and dead marshals staying dead, and since round 5a the province economy, no cards and fortress capitals for the minors ("Economy (round 5a)" below; logs before round 5a recorded the old preset in full, so they replay unchanged). Options off by default: `scenario_rules.unrest` (domestic unrest), `trade_vp`, `reform_cost_factor`, `marshals.battle_dice` (kept off: it made games less decisive). Group movement is not in yet.
 
 ### Rule interactions that don't work yet
 
@@ -241,6 +243,30 @@ Each phase is small, with its own measure. The golden logs stay unchanged unless
 5. **Trade must count:** agents value trade zones. Greedy's fleet job "hold or raid trade" (`trade_weight`), a learned-evaluation feature `trade_share` (weight 0 until a refit), and optionally trade in the victory scoring (`scenario_rules.trade_vp`: VP per trade zone collected).
 6. **Reform:** make it a decision, either by **higher costs** (`scenario_rules.reform_cost_factor`) or by **risk**: pay the cost, then a roll decides success (`scenario_rules.reform_success`; on a failure the points are lost and the reform can be tried again).
 7. **Victory cities (phase 3), as in section 3:** 16 cities, sudden death at 9 VP held at the end of a round, a 30-round limit with VP first in the tie-break, `EndReason::Victory` counted as decisive. **Capitals count 1 VP** like any city.
+
+## Economy (round 5a, 2026-11-28): options built for the phase 5 economy
+
+The user's "Economy and recruitment", "Home-province income", "Minor powers need a real chance" and "Cards" items (`plan.md`). Every item is a rule option, off by default (classic maps and golden logs unchanged); measurements and the preset recommendation are in `docs/notes.md`, "Europe 1805: round 5a (economy)".
+
+| option | rule |
+|---|---|
+| `region_bonuses: false` (top-level) | region bonuses no longer count towards income (classic maps keep them; the map file keeps the bonuses) |
+| `scenario_rules.province_income` | income = the base values of the provinces held (`ScenarioDef.province_values`, unlisted 0) + a **home bonus** of the nation's own home provinces still held ÷ `home_income_per` (2), rounded up + trade − reform penalty; majors at least `min_reinforcement` (3) before trade. Minors earn the same (no trade, no floor), which replaces "home held ÷ 2" |
+| `scenario_rules.city_recruiting` | units (`place`, `raise`) only in cities held: the 16 victory cities and 22 towns (`ScenarioDef.cities`); ships only in a sea touching an own city. Outside the nation's home (its starting territories) every unit and ship costs `away_cost` (2) times. A pool that can buy nothing (no city, or one point left for a doubled cost) is lost (`reinforcements_lost`) and the turn moves on |
+| `scenario_rules.home_recruiting` | with city recruiting: every home province recruits too (at the home price); only conquests are limited to their cities |
+| `scenario_rules.minor_turtle` | the `minor` agent favours its capital while threatened and fortifies from a quiet territory (keeping 2) into the home province in most danger, within forage |
+| `scenario_rules.minor_fortress: N` | a minor's capital (its first home victory city, else first home town) holds and feeds N more units while the minor holds it (garrison cap and forage limit) |
+| `card_bonus: "none"` | no cards are drawn, so none are traded |
+
+**Province values** (1805): Paris, London, Vienna, Berlin, St Petersburg and Constantinople 2; Amsterdam, Milan, Bohemia, Hungary, Silesia, Saxony, Warsaw, Moscow, Kyiv, Madrid, Lisbon, Anatolia, Wallachia and every minor capital except Sardinia 1; the rest 0. With the home bonus an undamaged nation earns about its classic land income: France 10 (classic 9), Britain 5, Austria 7, Prussia 8, Russia 8, Spain 5, Ottomans 8 (before trade and reform), minors 2 (Sardinia 1; classic 1). Losing a home province costs its owner the base value plus half an army; a conqueror gains only the base value, so most conquests pay nothing but their city.
+
+**Recruiting towns** besides the victory cities: Strasbourg, Brest, Toulon (France); Liverpool, Dublin (Britain); Prague, Buda, Trieste (Austria); Königsberg, Breslau (Prussia); Vilna, Kyiv, Sevastopol (Russia); Seville, Barcelona (Spain); Smyrna, Belgrade, Salonica (Ottomans); Stockholm, Hanover, Bern, Cagliari (minors). Every nation has at least two; every minor its capital.
+
+**Agents:** greedy's placement targets are the cities where the pool buys a unit (counts capped by `GameState::place_cap`); greedy, hahn and wolf send any placement aimed off the cities to the nearest city (`ai::util::legalize_placement`, `GameState::nearest_recruit_site`); MCTS offers full placements on every city. Minors pick from the legal placements, so they recruit in their cities.
+
+**What the play page and Godot UI will need** (not built): the prompt's `place.territories` already lists only the recruiting sites, `place.away` the cities outside home with `place.away_factor`, and `build.zones[].cost_factor` the ship price. The UI should mark cities (the setup line's `cities` and `victory_cities`), grey out other territories in the reinforce phase, show the price per unit on away cities and halve the count slider there, show province values and the home bonus in the income breakdown (setup `province_values`, `home_income_per`), and the fortress capital's larger garrison.
+
+**Replay events** (Godot M2 follow-ups): `loaded` carries `units` (the types that boarded), and `army_size` reports an army's new size after musters, losses, attrition or boarding (`docs/log-format.md`); the viewer and the Godot replay read both.
 
 ## Round 4 decisions (user, 2026-11-28: answers to the phase 3 measurements)
 

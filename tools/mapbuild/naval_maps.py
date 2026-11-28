@@ -376,6 +376,32 @@ EUROPE_1805 = {
         "Portugal": "Lisbon", "Holland": "Amsterdam", "Lombardy-Venetia": "Milan", "Papal States": "Rome",
         "Naples": "Naples", "Warsaw": "Warsaw", "Bavaria": "Munich", "Denmark": "Copenhagen",
         "Rumelia": "Constantinople"},
+    # Recruiting towns besides the victory cities (rule `scenario_rules.city_recruiting`:
+    # units are placed only in cities; docs/europe.md, "Economy and recruitment").
+    "cities": {
+        "Champagne and Lorraine": "Strasbourg", "Brittany and Normandy": "Brest", "Provence and Corsica": "Toulon",
+        "Northern England": "Liverpool", "Ireland": "Dublin",
+        "Bohemia": "Prague", "Hungary": "Buda", "Illyria": "Trieste",
+        "East Prussia": "Königsberg", "Silesia": "Breslau",
+        "Lithuania": "Vilna", "Kyiv and Volhynia": "Kyiv", "Crimea and the Steppe": "Sevastopol",
+        "Andalusia": "Seville", "Aragon and Catalonia": "Barcelona",
+        "Anatolia": "Smyrna", "Serbia": "Belgrade", "Macedonia": "Salonica",
+        "Sweden": "Stockholm", "Westphalia and Hanover": "Hanover", "Switzerland": "Bern",
+        "Sardinia": "Cagliari"},
+    # Province income (rule `scenario_rules.province_income`): base values paid to whoever
+    # holds the province (unlisted: 0). With the home bonus (home provinces held / 2, rounded
+    # up) an undamaged nation earns about its classic land income (docs/europe.md).
+    "province_values": {
+        "Île-de-France and Picardy": 2, "Holland": 1, "Lombardy-Venetia": 1,
+        "Southern England": 2,
+        "Austria": 2, "Bohemia": 1, "Hungary": 1,
+        "Brandenburg": 2, "Silesia": 1, "Saxony": 1, "Warsaw": 1,
+        "Ingria": 2, "Muscovy": 1, "Kyiv and Volhynia": 1,
+        "New Castile": 1, "Portugal": 1,
+        "Rumelia": 2, "Anatolia": 1, "Wallachia": 1,
+        "Sweden": 1, "Denmark": 1, "Westphalia and Hanover": 1, "Bavaria": 1, "Switzerland": 1,
+        "Papal States": 1, "Naples": 1, "Sardinia": 0},
+    "home_income_per": 2,
     "nations": [
         _nation("France", "#2c4f9e", {
             "Île-de-France and Picardy": 11, "Brabant and Flanders": 9, "Lombardy-Venetia": 8, "Aquitaine": 1,

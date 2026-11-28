@@ -166,6 +166,7 @@ pub fn level_up(s: &GameState, legal: &[Action], rule: impl TargetRule) -> Optio
 /// Clamp a placement of `count` on `t` to what `t` can muster, and under forage to what it
 /// can feed (at least 1). Unchanged when marshals are off.
 pub fn place_count(s: &GameState, t: TerritoryId, count: u32) -> u32 {
+    let count = if s.city_recruiting() && s.place_cap(t) > 0 { count.min(s.place_cap(t)) } else { count };
     if !s.marshals_on() || count == 0 {
         return count;
     }

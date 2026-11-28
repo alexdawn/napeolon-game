@@ -522,7 +522,7 @@ impl GreedyAgent {
     /// there, and the ship's cost is charged as armies not placed (`loss_cost` each).
     fn build_gain(&self, s: &GameState, v: &NavalView, z: SeaId, kind: ShipKind) -> f64 {
         let n = &s.rules.naval;
-        let cost = s.ship_cost(kind);
+        let cost = s.build_cost(z, kind);
         let upkeep = self.cfg.loss_cost * cost as f64;
         let (room_here, cargo) = self.loadable(s, z);
         let room = room_here + if kind == ShipKind::Transport { self.idle_room_near(s, v, z) } else { 0 };

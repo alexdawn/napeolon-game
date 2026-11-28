@@ -393,6 +393,8 @@ impl Board {
                 | Event::Pursuit { territory, by_unit: Some(k), .. }
                 | Event::Attrition { territory, by_unit: Some(k), .. }
                 | Event::Uprising { territory, by_unit: Some(k), .. } => change(*territory, k, -1),
+                // Logs from 2026-11-28 on say which types boarded.
+                Event::Loaded { from, units: Some(k), .. } => change(*from, k, -1),
                 _ => {}
             }
         }
@@ -425,6 +427,17 @@ impl Board {
                 if let Some(m) = self.marshal_mut(*marshal) {
                     m["territory"] = Value::Null;
                     m["units"] = Value::from(0);
+                }
+            }
+            Event::ArmySize { marshal, units, kinds, .. } => {
+                if let Some(m) = self.marshal_mut(*marshal) {
+                    m["units"] = Value::from(*units);
+                    if let Some(k) = kinds {
+                        if m.get("cavalry").is_some() {
+                            m["cavalry"] = Value::from(k[1]);
+                            m["artillery"] = Value::from(k[2]);
+                        }
+                    }
                 }
             }
             Event::MarshalPlaced { marshal, territory, units, .. } => {
@@ -486,9 +499,11 @@ impl Board {
                 zone: *zone,
                 cargo: 0,
             }),
-            Event::Loaded { ship, from, count, .. } if ok(*from) => {
+            Event::Loaded { ship, from, count, units, .. } if ok(*from) => {
                 sub(&mut self.armies[*from as usize], *count);
-                self.fix_kinds(*from);
+                if units.is_none() {
+                    self.fix_kinds(*from);
+                }
                 if let Some(sh) = self.ships.iter_mut().find(|x| x.id == *ship) {
                     sh.cargo += count;
                 }

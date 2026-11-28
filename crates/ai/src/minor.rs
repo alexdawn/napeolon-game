@@ -9,6 +9,11 @@
 //!   it holds fewer than `goal.max_extra` territories beyond its home. It never expands
 //!   otherwise, and it never fortifies.
 //!
+//! Turtle mode (rule `scenario_rules.minor_turtle`): reinforcements favour the capital while
+//! it is threatened, and in the fortify phase units move from a quiet territory (keeping 2
+//! there) to the home province in most danger, within its forage (a fortress capital,
+//! `scenario_rules.minor_fortress`, holds and feeds more).
+//!
 //! No search and no randomness: MCTS uses the same `choose` to model minor seats without
 //! branching on them.
 
@@ -38,6 +43,50 @@ fn targets(s: &GameState, p: PlayerId) -> Vec<(TerritoryId, f64)> {
     out
 }
 
+/// The minor's capital (`GameState::capital_of`).
+pub fn capital(s: &GameState, p: PlayerId) -> Option<TerritoryId> {
+    s.capital_of(p)
+}
+
+/// Turtle fortify: the move (all it can) from a quiet own territory to the own home
+/// province that most needs it (threat over garrison, the capital counting double), if the
+/// source faces clearly less danger than the destination.
+fn turtle_fortify(s: &GameState, legal: &[Action]) -> Option<Action> {
+    let p = s.current;
+    let sc = s.scenario.as_ref()?;
+    let home = &sc.home[p as usize];
+    let cap = capital(s, p);
+    let danger = |t: TerritoryId| {
+        let d = threat(s, t) as f64 / s.armies[t as usize].max(1) as f64;
+        if Some(t) == cap { d * 2.0 + 0.5 } else { d }
+    };
+    let mut best: Option<(f64, u32, Action)> = None;
+    for &a in legal {
+        let (from, to, count) = match a {
+            Action::Fortify { from, to, count } => (from, to, count),
+            _ => continue,
+        };
+        // From a quiet territory, keeping 2 there (unless it is outside home), into a home
+        // province within its forage.
+        let keeps = s.armies[from as usize] - count;
+        if !home.contains(&to)
+            || threat(s, from) > 0
+            || (keeps < 2 && home.contains(&from))
+            || s.armies[to as usize] + count > s.forage_limit(to) + 1
+        {
+            continue;
+        }
+        let gain = danger(to) - danger(from);
+        if gain <= 0.3 {
+            continue;
+        }
+        if best.is_none_or(|b| gain > b.0 || (gain == b.0 && count > b.1)) {
+            best = Some((gain, count, a));
+        }
+    }
+    best.map(|b| b.2)
+}
+
 /// The minor policy: the action a minor seat plays in `s`.
 pub fn choose(s: &GameState, legal: &[Action]) -> Action {
     let p = s.current;
@@ -48,11 +97,17 @@ pub fn choose(s: &GameState, legal: &[Action]) -> Action {
                 return a;
             }
             let goals = targets(s, p);
+            let turtle = s.rules.scenario_rules.minor_turtle;
+            let capital = capital(s, p);
             let score = |t: TerritoryId| -> f64 {
                 let a = s.armies[t as usize] as f64;
                 let mut need = threat(s, t) as f64 * 0.5 - a;
                 if goals.iter().any(|&(g, _)| s.map.adjacent(t, g)) {
                     need += 3.0;
+                }
+                // Turtle: the capital is the keep while it is threatened.
+                if turtle && Some(t) == capital && threat(s, t) > 0 {
+                    need += 2.0;
                 }
                 if s.armies[t as usize] >= s.forage_limit(t) {
                     need -= 100.0; // already at its forage limit: attrition
@@ -95,6 +150,9 @@ pub fn choose(s: &GameState, legal: &[Action]) -> Action {
             });
             counts.get(counts.len() / 2).copied().unwrap_or(legal[0])
         }
+        Phase::Fortify if s.rules.scenario_rules.minor_turtle => turtle_fortify(s, legal)
+            .or_else(|| pick(&|a| *a == Action::EndTurn))
+            .unwrap_or(legal[0]),
         Phase::Fortify => pick(&|a| *a == Action::EndTurn).unwrap_or(legal[0]),
         Phase::Battle => pick(&|a| *a == Action::RetreatBattle).unwrap_or(legal[0]),
         Phase::Join => pick(&|a| *a == Action::ContinueBattle).unwrap_or(legal[0]),
