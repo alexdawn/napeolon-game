@@ -1007,3 +1007,57 @@ Both branches merged into master. The rules parsers were combined: `RulesConfig:
 **Run tests with overflow checks.** Agents ran `cargo test --release`, which wraps integer overflow silently, so an `armies - 1` underflow on a just-conquered territory (owned, 0 armies, during Occupy) in greedy's naval/invasion code, the sea map and wolf went unnoticed (debug builds panicked; fixed with `saturating_sub`, goldens unchanged). Use:
 
     CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true CARGO_TARGET_DIR=target-ovf cargo test --release --workspace
+
+## Europe 1805: round 4 (game lengths, unrest) (2026-11-28, branch `europe`)
+
+The user's fourth-round decisions (`docs/europe.md`, "Round 4 decisions"). Golden logs unchanged (default play untouched).
+
+**What was built:**
+- **The Americas removed:** the West Indies sea, `ScenarioDef.colonies`, `ShipStart.colonial_sea`, `scenario_rules.colonies`, their test and the viewer test exception. `europe-naval` has 13 seas again (no other id changed). Phase 3 logs with colonies can't be replayed by the engine any more.
+- **Preset:** risky reform at 90% (`reform_success: 0.9`, costs unchanged), dead marshals stay dead; battle dice stay off.
+- **Game lengths:** `scenario_rules.length` = `short` (sudden death at 7 VP), `middle` (9, the default) or `total` (no sudden death; VP still order the round-limit placements and guide the agents). Presets `napoleonic-europe-short`, `-middle` (= `napoleonic-europe`), `-total`; or `{"preset": ..., "scenario_rules": {"length": "short"}}` in the arena and the play server (which now accepts `scenario_rules` on top of a preset). `victory_vp` still overrides as a number. The setup line has `victory_vp` (0 for total) and `game_length`.
+- **Domestic unrest** (`scenario_rules.unrest`, off by default; `docs/europe.md`, "Domestic unrest"): Britain's unrest rises at the start of each British turn by 1 (2 as income leader); `appease {amount}` lowers it 1 per point; at 6 or more at the end of the turn a random British home territory without a British marshal revolts to the **Radicals** (16th seat: a minor with no starting land, asleep until a revolt, home = the British Isles, played by `minor`) with 3 armies, the garrison is lost and unrest resets. Events `unrest`, `appeased`, `revolt`; a revolt of Britain's last territory eliminates it. Picked on the game dice only when a revolt happens.
+  - First version raised unrest at the end of the turn; agents paid for the expected rise, but the income leader changed during the turn and greedy Britain revolted twice a game while paying. Moving the rise to the start of the turn fixed it.
+- **Agents:** `ai::util::appease_action` (greedy, wolf, hahn): pay exactly what brings unrest under the threshold, if the pool covers it and a revolt is possible. MCTS: that amount as a tree move (or not).
+- **Viewer:** "⚑ unrest N/6" in the legend, appease and revolt text, revolts change owners, the rebel seat starts out of play; sample regenerated with unrest on. `docs/log-format.md` updated.
+- **Tests:** engine `scenario.rs` (lengths and presets, total domination, unrest off by default, rise and leader rise, appease amounts, revolts on the dice and deterministic, marshals keep order, elimination by revolt, random games with unrest), arena (16 seats, rebels, game length), play (`scenario_rules` on a preset), viewer (unrest state and text).
+- **Tools:** `tools/europe_stats.py` adds appease points, revolts, rebels, and invasions of Britain counted for major powers only (games and territories per game). Runs: `runs/europe4/run.sh` (greedy spelled out as `greedy:attack_threshold=0.6,compact_weight=0`, so the `retune` defaults don't change it); summaries in `runs/europe4/*/summary.txt`, table in `runs/europe4/table.md`.
+
+**Measurements** (preset with risky reform 90% and dead marshals; 7 greedy: 400 games, seed 41; mixed field greedy / wolf / `mcts:eval=learned,iterations=100`: 210 games, seed 42). TL = share of games reaching round 30.
+
+| run | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott | Britain invaded: games (terr/game) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| greedy VP 7 (**short**) | 12% | 19.9 | .328 | .767 | .199 | .182 | .601 | .758 | .665 | 9 (0.06) |
+| greedy VP 8 | 30% | 24.2 | .334 | .801 | .226 | .172 | .543 | .725 | .700 | 9 (0.05) |
+| greedy VP 9 (**middle**) | 44% | 26.5 | .321 | .818 | .234 | .181 | .545 | .720 | .680 | 10 (0.06) |
+| greedy VP 10 | 55% | 28.0 | .325 | .823 | .228 | .169 | .535 | .723 | .697 | 12 (0.08) |
+| greedy VP 11 | 62% | 29.0 | .333 | .835 | .229 | .167 | .525 | .718 | .693 | 13 (0.12) |
+| greedy **total** | 94% | 30.8 | .340 | .851 | .235 | .171 | .523 | .698 | .684 | 14 (0.16) |
+| greedy middle + unrest | 48% | 26.6 | .357 | .738 | .213 | .167 | .553 | .767 | .706 | 22 (0.17) |
+| greedy short + unrest | 15% | 19.8 | .351 | .703 | .199 | .195 | .602 | .778 | .671 | 12 (0.07) |
+| greedy total + unrest | 98% | 30.9 | .354 | .781 | .208 | .168 | .537 | .748 | .703 | 24 (0.26) |
+| greedy middle, trade_weight 1 | 43% | 26.1 | .352 | .797 | .201 | .182 | .567 | .714 | .688 | 30 (0.21) |
+| greedy middle + unrest, trade_weight 1 | 44% | 26.2 | .376 | .740 | .197 | .172 | .557 | .738 | .718 | 34 (0.27) |
+| mixed VP 7 (**short**) | 4% | 15.6 | .375 | .579 | .205 | .288 | .644 | .767 | .641 | 9 (0.12) |
+| mixed VP 8 | 10% | 18.2 | .360 | .605 | .204 | .247 | .619 | .791 | .674 | 14 (0.18) |
+| mixed VP 9 (**middle**) | 19% | 21.1 | .359 | .630 | .210 | .270 | .606 | .775 | .650 | 14 (0.24) |
+| mixed VP 10 | 27% | 22.6 | .361 | .654 | .217 | .275 | .588 | .764 | .640 | 17 (0.27) |
+| mixed VP 11 | 32% | 24.1 | .363 | .686 | .207 | .283 | .578 | .747 | .636 | 15 (0.28) |
+| mixed **total** | 98% | 30.9 | .366 | .763 | .210 | .283 | .565 | .716 | .598 | 24 (0.65) |
+| mixed middle + unrest | 21% | 21.1 | .354 | .613 | .221 | .262 | .609 | .789 | .652 | 17 (0.32) |
+| mixed short + unrest | 6% | 15.4 | .387 | .551 | .209 | .252 | .662 | .779 | .660 | 12 (0.24) |
+
+Agent scores (mixed, greedy / MCTS / wolf): .422 / .524 / .592 at middle, .401 / .523 / .626 at total; unrest leaves them about the same.
+
+- **Lengths:** each VP of threshold adds about 2–3 rounds. Short 7 (20 rounds greedy, 16 mixed, nearly always decided), middle 9 (27 / 21 rounds, 56% / 81% decided), total (the round limit almost always; conquests 6% greedy, 2% mixed). Total domination favours Britain most (.851 greedy, .763 mixed): with no sudden death, the safe island wins on VP at the limit. Short helps Russia and Spain and hurts Britain (.579 mixed).
+- **Unrest, 7 greedy (middle):** Britain pays about 1.2 points a turn (33 points a game) and almost never revolts (1 revolt in 400 games). Britain .818 → .738 (short .767 → .703, total .851 → .781); Spain gains most (.720 → .767). Invasions of Britain 10 → 22 games of 400 (fewer armies at home).
+- **Unrest, mixed (middle):** greedy Britain pays 26 a game, wolf 13 and MCTS 14, and wolf and MCTS sometimes let it revolt: 28 revolts in 25 of 210 games (round 14.5); Britain retakes few (0.07 a game), the rebels hold 0.19 territories a game at the end. Britain .630 → .613; per agent, Britain .72 greedy, .52 MCTS, .55 wolf. Invasions 14 → 17 games (0.24 → 0.32 territories a game).
+- **Trade weight:** lowering greedy's `trade_weight` from 2 to 1 (not changed; tested only) triples invasions of Britain (10 → 30 games) but changes Britain's score little (.818 → .797); with unrest too, 34 games and Britain .740.
+
+**Recommendations:**
+1. **Lengths: short 7, middle 9 (default), total** as built. Short gives a 15–20 round game; middle keeps the phase 3 default (most games decided); total is for long games and favours Britain.
+2. **Unrest: adopt in the preset.** It is a real cost for Britain (about a tenth of its income with greedy) that grows when Britain leads, cuts Britain's greedy dominance (.82 → .74), and roughly doubles invasions with greedy without making them common. With MCTS and wolf it brings occasional revolts, which give the game events. If Britain should feel it more, raise the leader rise (2) or lower the threshold (5).
+3. **Invasions of Britain** are still rare (2–6% of games with greedy, 6–8% mixed; target 5–20%). Unrest helps a little. Options: lower greedy's `trade_weight` to 1 (triples invasions, small cost to Britain; a default change to agree with the `retune` branch), value the invasion threat against the Channel in the fleet job, or wait for ship groups and marshals embarking (phase 4), which make landings stronger.
+4. Balance stays off target (Britain and Spain high, Austria and Prussia low): phase 5.
+
+**Open questions for the user:** put unrest in the preset? Is "a marshal keeps order" right (Britain can protect two of five home territories for free)? Should the Radicals get a goal or income beyond the British Isles, or join France (a French landing helped by the revolt)? Lower greedy's `trade_weight` for more invasions?

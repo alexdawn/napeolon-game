@@ -390,9 +390,12 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
 
 **Update (2026-11-28, third round, answers to the phase 1 measurements):** a strong Britain is historical, so add a distraction (the Americas) rather than weaken it; make battles more decisive (stronger marshals, dead marshals stay dead) and measure with victory cities; keep invasions of Britain; minors stay fragile until diplomacy; agents must value trade (greedy job, eval feature, maybe trade VP); reform costlier or risky. Capitals count 1 VP. Implemented as rule options in phase 3 (`docs/europe.md`, "Phase 3 decisions"; measurements and recommendations in `docs/notes.md`, "Europe 1805: phase 3").
 
+**Update (2026-11-28, fourth round, answers to the phase 3 measurements):** the Americas are reverted for now (the idea stays: France should be able to distract Britain); risky reform at 90% in the preset, costs unchanged; dead marshals stay dead in the preset, battle dice off; named game lengths (short, middle, total domination) replace the single VP threshold; new: Britain's domestic unrest (pay or risk home territories revolting to a rebel seat). Implemented in round 4 (`docs/europe.md`, "Round 4 decisions"; measurements in `docs/notes.md`, "Europe 1805: round 4 (game lengths, unrest)").
+
 **To playtest:**
 - per-nation balance (target 0.35–0.65 mean placement);
-- VP sudden death at 9 of 16 and the 30-round limit;
+- the game lengths (short, middle, total domination) and the 30-round limit;
+- domestic unrest: does paying feel like a real choice for Britain;
 - how often Britain is invaded (target: possible but rare);
 - the sea-zone trade income;
 - Russia's penalty and how it's lifted;

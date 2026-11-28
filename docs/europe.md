@@ -1,6 +1,6 @@
 # Napoleonic Europe: nations, starts and the `napoleonic-europe` preset (design)
 
-Status: **phases 1 and 3 implemented (2026-11-28), with the user's decisions of three rounds applied** (third round: "Phase 3 decisions" below; measurements in `docs/notes.md`, "Europe 1805: phase 3"). The decisions are recorded in `plan.md`, "Europe ruleset: decisions and playtest questions" (including the second-round update). Most are provisional until playtesting. Done: greedy's phase 0, and phase 1 (the scenario in the map, minor powers, trade zones, reforms, transports of 3, nation names in logs, viewer and play page; section 5). The first measurements are in `docs/notes.md`, "Europe 1805: phase 1". The questions still open are at the end.
+Status: **phases 1 and 3 implemented (2026-11-28), with the user's decisions of four rounds applied** (third round: "Phase 3 decisions" below; fourth round: "Round 4 decisions"; measurements in `docs/notes.md`, "Europe 1805: phase 3" and "Europe 1805: round 4 (game lengths, unrest)"). The decisions are recorded in `plan.md`, "Europe ruleset: decisions and playtest questions" (including the second-round update). Most are provisional until playtesting. Done: greedy's phase 0, and phase 1 (the scenario in the map, minor powers, trade zones, reforms, transports of 3, nation names in logs, viewer and play page; section 5). The first measurements are in `docs/notes.md`, "Europe 1805: phase 1". The questions still open are at the end.
 
 The game is played on `europe-naval`: 61 territories, 10 regions and 13 seas, with Britain cut off by sea. It is asymmetric like Axis & Allies: the nations start unequal in land, armies and fleets, and every nation should still have a real chance. Earlier decisions by the user:
 - Region-based starts.
@@ -59,7 +59,7 @@ Some sea zones are **trade zones**, each paying a fixed amount at the start of i
   The Baltic (grain and naval stores) and the Aegean (the Levant trade) are candidates for later, as contested prizes for Russia, Prussia and the Ottomans.
 - **When it's checked:** at the start of the owner's turn, together with income, so a raid has to hold the zone through the victim's next turn to cost it anything. Each zone paid is logged as a `trade_income` event.
 - **Agents (phase 3):** greedy's fleet job "hold or raid trade" (`trade_weight`) values a fleet move by the trade income it gains, denies an enemy (half weight) or gives up; the learned evaluation has a `trade_share` feature (weight 0 until a refit).
-- **The Americas (phase 3, rule `scenario_rules.colonies`):** the off-map sea West Indies, reached from the North Atlantic and the Iberian Atlantic, is a colonial trade zone paying 2 to a controller with any port. Britain's North Atlantic fleet starts there when colonies are in play.
+- **The Americas (tried in phase 3, removed in round 4):** see "Round 4 decisions", item 1.
 
 ### Reforms: Russia's and the Ottomans' penalties
 
@@ -70,7 +70,21 @@ Russia and the Ottomans each start with an **income penalty** that they remove b
 | Russia | 8 | −2 | 6 | 3 turns | the cost is a whole turn's reduced income (6): reforming in round 1 means placing nothing that turn |
 | Ottomans | 8 | −1 | 4 | 4 turns | smaller and cheaper, but slower to pay back, so it competes with a threatened border |
 
-Both are starting points for playtesting (scenario data: `reform: {penalty, cost}` per nation). The heuristic agents (greedy, wolf, hahn, and greedy's rollouts in MCTS) reform when the penalty times the rounds left, capped at 10, exceeds the cost (`ai::util::reform_action`), which in practice means at the first turn the pool covers the cost. MCTS offers `reform` as a tree move and decides by search.
+Both are starting points for playtesting (scenario data: `reform: {penalty, cost}` per nation). The heuristic agents (greedy, wolf, hahn, and greedy's rollouts in MCTS) reform when the penalty times the rounds left, capped at 10, times the success chance, exceeds the cost (`ai::util::reform_action`), which in practice means at the first turn the pool covers the cost. MCTS offers `reform` as a tree move and decides by search.
+
+**Risky reform** (round 4, in the preset): a reform succeeds with 90% (`scenario_rules.reform_success: 0.9`); on a failure the points are spent and the penalty stays, and the reform can be tried again. Costs are unchanged. "The real choice is how quick to push it, not whether."
+
+### Domestic unrest: Britain's fear of revolution (round 4, rule `scenario_rules.unrest`)
+
+Britain watched the French Revolution with fear of its own: radical societies, the Irish rising of 1798, mutinies in the fleet. The rule makes Britain pay to keep order at home, or risk losing home territory to a rebel seat it must then retake.
+
+- **Unrest** starts at 0. At the **start of each British turn** it rises by **1**, or by **2** when Britain has the highest income of the major powers (ties count). The richer Britain gets, the faster it rises.
+- **Appeasing:** in its reinforce phase Britain may spend reinforcement points to lower unrest, 1 per point (action `appease {amount}`).
+- **Revolt:** if unrest is still at least **6** at the **end of the British turn**, a random British home territory (the British Isles, held by Britain) **without a British marshal** revolts: the **Radicals** take it with **3 armies**, the British garrison there is lost, and unrest drops to 0. A marshal keeps order where he stands, so Southern and Northern England (Wellington, Moore) are safe while their marshals stay. If every home territory still held has a marshal, nothing revolts (unrest stays high).
+- **The Radicals** are a minor-power seat (the 16th seat, last in turn order), with no territories at the start and no turns until a revolt wakes them. Their home is the British Isles: they are played by the `minor` agent, earn their British Isles territories held halved and rounded up, and attack British home territories at 1.5:1 (a revolt can spread). Britain retakes them like any minor territory, and other powers can land in them. A revolt that takes Britain's last territory eliminates it (cards to the discard pile).
+- **Determinism:** the territory is picked on the game dice (only when a revolt happens, so games without the rule draw the same dice). Logged as `unrest`, `appeased` and `revolt` events (`docs/log-format.md`); the viewer shows "⚑ unrest N/6" in the legend and revolts in the action text.
+- **Agents:** greedy, wolf and hahn pay exactly what brings unrest below the threshold, when the pool covers it and a revolt is possible (`ai::util::appease_action`): a revolt costs a territory and its garrison, far more than the point or two a turn. If the pool can't cover it, they pay nothing (the revolt comes anyway and resets unrest). MCTS has the same "safe" amount as a tree move, and may decline it.
+- **Data:** `unrest: {rebels, rise, leader_rise, threshold, armies}` on Britain's nation in the scenario, and a minor nation `Radicals` with no territories. Off by default; see the round 4 measurements for the effect and the recommendation.
 
 ### Minor powers
 
@@ -145,10 +159,16 @@ A named preset, so the arena, the play page and logs can say `--rules napoleonic
 | battles | on (joining by choice, retreat) |
 | units | on (cavalry 2, artillery 3, pursuit 2 dice at 3) |
 | naval | on (transport cost 1, **capacity 3**); trade zones; ships move in groups (phase 4) |
-| win | victory cities (section 3): sudden death at 9 VP, else conquest or the round limit (VP, territories, armies) |
+| win | victory cities (section 3) with a named **game length**: short (sudden death at 7 VP), middle (9 VP, the default) or total domination (no sudden death); else conquest or the round limit (VP, territories, armies) |
+| reform | risky: 90% success (round 4) |
+| marshals | killed marshals stay dead (round 4) |
 | max rounds | 30 |
 
-Implemented as `RulesConfig::preset("napoleonic-europe")`: `--rules napoleonic-europe` in the arena, or `{"preset": "napoleonic-europe", ...}` with overrides (arena and play page). Victory cities are in it (`scenario_rules.victory_vp: 9`); the other phase 3 options (`scenario_rules.colonies`, `trade_vp`, `reform_success`, `reform_cost_factor`, `marshals.battle_dice`, `marshals.dead_stay_dead`) are off by default. Group movement is not in yet.
+Implemented as `RulesConfig::preset("napoleonic-europe")`: `--rules napoleonic-europe` in the arena, or `{"preset": "napoleonic-europe", ...}` with overrides (arena and play page).
+
+**Game lengths** (round 4): `scenario_rules.length` is `short`, `middle` or `total` (`GameLength`). The presets `napoleonic-europe-short`, `napoleonic-europe-middle` (the same as `napoleonic-europe`) and `napoleonic-europe-total` pick one, and so does an override such as `{"preset": "napoleonic-europe", "scenario_rules": {"length": "short"}}` (arena `--rules`, and the play server's rules, which accept `scenario_rules` on top of a preset). Total domination keeps the victory cities for the round-limit placements and for the agents, but has no sudden death. An explicit `scenario_rules.victory_vp` (a number) still overrides the length's threshold, for experiments and phase 3 logs. The log's setup line records `victory_vp` (0 for total) and `game_length`.
+
+The preset has risky reform at 90% and dead marshals staying dead. Options off by default: `scenario_rules.unrest` (domestic unrest), `trade_vp`, `reform_cost_factor`, `marshals.battle_dice` (kept off: it made games less decisive). Group movement is not in yet.
 
 ### Rule interactions that don't work yet
 
@@ -214,13 +234,21 @@ Each phase is small, with its own measure. The golden logs stay unchanged unless
 
 ## Phase 3 decisions (user, 2026-11-28, third round: answers to the phase 1 findings)
 
-1. **A strong Britain is historical.** Instead of weakening it, give France (and Spain) a way to distract it: **the Americas**, an off-map colonial theatre that Britain must spend fleets to protect and France and Spain can raid. Implemented as the off-map sea **West Indies** (no coasts; lanes to the North Atlantic and the Iberian Atlantic), a colonial trade zone paying 2 to a controller with any port anywhere (scenario field `colonies`). With colonies in play, Britain's North Atlantic fleet starts there (`ShipStart.colonial_sea`). Rule `scenario_rules.colonies` (off by default; see the phase 3 measurements for the recommendation).
+1. **A strong Britain is historical.** Instead of weakening it, give France (and Spain) a way to distract it: **the Americas**, an off-map colonial theatre that Britain must spend fleets to protect and France and Spain can raid. Implemented as the off-map sea **West Indies** (no coasts; lanes to the North Atlantic and the Iberian Atlantic), a colonial trade zone paying 2 to a controller with any port anywhere (scenario field `colonies`). With colonies in play, Britain's North Atlantic fleet starts there (`ShipStart.colonial_sea`). Rule `scenario_rules.colonies` (off by default; see the phase 3 measurements for the recommendation). *Reverted in round 4* (below).
 2. **Games don't end because play is too grand-strategic.** Make battles more decisive, as rule options measured with victory cities: **stronger marshals** (`marshals.battle_dice`: extra melee dice hitting on 2, per level the marshal has gained, for the attacking lead marshal and the defending marshal) and **dead marshals stay dead** (`marshals.dead_stay_dead`: a marshal killed in battle never returns; a captured one still does).
 3. **Britain being invaded is ahistorical, but the user likes it:** it stops Britain crushing every game. Kept; no change.
 4. **Fragile minors are fine for now.** Diplomacy and penalties for outright annexation will change this later. No change (the sturdier-minors suggestions are dropped).
 5. **Trade must count:** agents value trade zones. Greedy's fleet job "hold or raid trade" (`trade_weight`), a learned-evaluation feature `trade_share` (weight 0 until a refit), and optionally trade in the victory scoring (`scenario_rules.trade_vp`: VP per trade zone collected).
 6. **Reform:** make it a decision, either by **higher costs** (`scenario_rules.reform_cost_factor`) or by **risk**: pay the cost, then a roll decides success (`scenario_rules.reform_success`; on a failure the points are lost and the reform can be tried again).
 7. **Victory cities (phase 3), as in section 3:** 16 cities, sudden death at 9 VP held at the end of a round, a 30-round limit with VP first in the tie-break, `EndReason::Victory` counted as decisive. **Capitals count 1 VP** like any city.
+
+## Round 4 decisions (user, 2026-11-28: answers to the phase 3 measurements)
+
+1. **The Americas: reverted for now.** The West Indies sea, the `colonies` scenario field, `ShipStart.colonial_sea`, `scenario_rules.colonies` and their tests and viewer bits are removed (the map is back to 13 seas; other sea ids never changed). *Why:* as built it was a gift to Britain, not a distraction: Britain held the box 23 turns a game and grew stronger (.819 → .855 with 7 greedy), because France and Spain have no fleets to raid with and greedy won't build them (a raid-building variant and a French squadron in the box were tried too). *For a later revisit* (the user's idea: France should be able to distract Britain): a privateering rule (an enemy fleet in the box stops colonial income without winning a battle), colonial squadrons for France and Spain, or ship groups from phase 4 first.
+2. **Reform: risky at 90% in the preset**, costs unchanged ("the real choice is how quick to push it, not whether").
+3. **Marshals: dead stay dead in the preset** (for tension, though it doesn't show in the numbers). Battle dice stay off (the option remains, unused).
+4. **Game length by VP, named:** short, middle and total domination (no sudden death; only elimination or the round limit), as `scenario_rules.length` and the presets `napoleonic-europe-short`, `-middle` (default) and `-total` (section 2). Thresholds chosen from the round 4 measurements: short 7 VP, middle 9 VP (of 16).
+5. **New: Britain's domestic unrest** (section 1, "Domestic unrest"), a rule option emulating the fear of a French-style revolution: Britain pays or risks home territories revolting to a rebel seat it must retake.
 
 ## Decisions (user, 2026-11-28, two rounds) and what's still open
 
@@ -237,6 +265,7 @@ Still open (proposals above; to settle in playtesting or when the phase starts):
 - **Trade-zone control:** is "at least one fleet, no other player's fleet" right, and the captor gaining it with a port on the zone? Should the Baltic and the Mediterranean become trade zones?
 - **Reform sizes:** Russia −2 for 6, Ottomans −1 for 4 (proposed). Agents reform at once, so as tuned the reform is a first-turn tax; a larger cost (a two-turn saving) would make it a real decision.
 - **Minor-power income** (home held, halved, rounded up) and goals (Sweden only so far).
-- **Sudden death** at 9 of 16 VP, and the 30-round limit: measured in phase 3 (37% of 7-greedy games reach the limit; 27% at 8 VP).
-- **Phase 3 options** awaiting the user's choice: see `docs/notes.md`, "Europe 1805: phase 3", recommendations.
+- **Game lengths:** short 7 VP, middle 9 VP, total domination (round 4 measurements: the round limit is reached in 12% / 44% / 94% of 7-greedy games and 4% / 19% / 98% of mixed-field games).
+- **Domestic unrest:** off by default; whether to put it in the preset, and its numbers (rise 1, +1 as income leader, threshold 6, 3 rebel armies): see `docs/notes.md`, "Europe 1805: round 4 (game lengths, unrest)", recommendations.
+- **Invasions of Britain** stay rare (2–6% of games with greedy fleets holding the trade zones); options in the round 4 recommendations.
 - **Greedy's defaults:** flip to `compact_weight=1, attack_threshold=0.7` after the `difficulty` branch merges (decided; plan.md).
