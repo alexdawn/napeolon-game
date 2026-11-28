@@ -1,0 +1,76 @@
+# Godot front end (prototype)
+
+A Godot 4.6 project (GDScript, GL Compatibility renderer) on top of the Rust crates. The
+Rust side is `crates/godot`, a gdext library; GDScript only draws and handles input. Plan and
+progress: `docs/godot-plan.md`.
+
+## Build and run (Linux)
+
+```sh
+tools/godot_build.sh                 # cargo build -p strategy-godot, copies the .so to godot/bin/
+GODOT=~/Downloads/Godot_v4.6.1-stable_linux.x86_64
+$GODOT --path godot --import         # once per fresh checkout (registers the extension)
+$GODOT --path godot                  # run the map browser
+$GODOT --path godot -e               # or open the editor
+$GODOT --path godot -- --log viewer/samples/sample-game.jsonl   # the replay viewer (M2)
+tools/godot_check.sh                 # headless checks: every map (M1), replays vs the engine (M2)
+```
+
+`tools/godot_build.sh --release` builds the optimised library instead. Both scripts honour
+`CARGO_TARGET_DIR`. Rebuild the library after changing Rust; the editor hot-reloads it.
+
+Command-line options for the map browser (after `--`):
+`--map NAME` (part of the file name), `--maps DIR`, `--screenshot FILE.png`, `--screenshot-all DIR`.
+
+```sh
+$GODOT --path godot -- --map us-states --screenshot /tmp/us.png
+```
+
+Replay viewer options (after `--`): `--log FILE` (`.jsonl` or `.jsonl.gz`; relative to the shell's
+directory), `--pos N`, `--root DIR` (repository root the log's `map_file` is relative to; default
+the parent of `godot/`), `--screenshot FILE.png`. Without `--log` the map browser starts; `R` or
+the "Replays" button opens the viewer on `viewer/samples/sample-game.jsonl`.
+
+```sh
+$GODOT --path godot -- --log runs/showcase/some-game.jsonl.gz --pos 400 --screenshot /tmp/r.png
+```
+
+## Controls
+
+Map browser: wheel or pinch to zoom, drag (any button) to pan, `F` to fit. Hover for a
+territory's name, region and neighbours; click to select (the id goes to the status bar and stdout).
+
+Replay viewer: same pan and zoom. `Left`/`Right` step, `Shift+Left`/`Shift+Right` previous/next
+turn, `Space` play/pause, `Home`/`End`, `O` open a log (or drop a file on the window), `F` fit.
+"Recent" lists the last 10 logs opened (also "Recent logs" in the map browser; stored in
+`user://recent_logs.cfg`). The slider scrubs, the speed menu sets the base delay (1 s, 0.4 s,
+0.12 s, 0.03 s per action), scaled by the kind of action (`PACE` in `replay.gd`: marshal battles
+2.5x, conquests 1.8x, failed battles 0.7x, other moves 0.5x). Clicking a line in the action log
+jumps there.
+
+Players are named by nation in scenario logs ("France (vengeful)"), otherwise "Player 2 — greedy
+(vengeful)"; hover a name for the full agent spec. Scenario logs with victory cities add a VP
+column. On the map, a gold-ringed disc marks a marshal's army (its initial, or the count when
+several share a territory), and a small bar under the badge splits armies into infantry (white),
+cavalry (gold) and artillery (dark red) where there is any cavalry or artillery. Hover a
+territory for its owner, armies and unit mix, marshals and victory city. The "Retry from here"
+button and its seat picker are a disabled placeholder for M4 (`retry_requested` signal).
+
+## Layout
+
+- `scripts/main.gd`: map picker, input, tooltip, screenshots.
+- `scripts/map_camera.gd` (`MapCamera`): pan, zoom, fit to the area the UI leaves free.
+- `scripts/replay.gd` (`scenes/replay.tscn`): the replay viewer. All state comes from
+  `ReplayLog` (Rust): `state(pos)` per position, `texts()` for the log, `turn_starts()`.
+- `scripts/badge_layer.gd`: army count badges, unit bars, marshal markers (`_draw()`, constant
+  screen size).
+- `scripts/recent_logs.gd` (`RecentLogs`): the recent-logs list in `user://`.
+- `scripts/map_view.gd` (`MapView`): builds the map nodes from `MapData`: a `Polygon2D` per
+  filled piece (holes already cut by Rust), `Line2D` outlines, coasts and region borders, labels.
+- `scripts/link_layer.gd`: `_draw()` for edges, nodes (maps without shapes), sea zones and links.
+- `tests/smoke.gd`, `tests/replay_check.gd`: the headless tests run by `tools/godot_check.sh`.
+  The replay check needs `REPLAY_FIXTURES`: the script plays fresh games with the current engine
+  (`cargo run -p strategy-godot --bin replay_fixtures -- DIR`), which also writes the engine's
+  re-simulated owners, armies, unit types and marshal territories at several positions to
+  `DIR/reference.json`.
+- `strategy.gdextension`: points at `bin/libstrategy_godot.so` (not committed).

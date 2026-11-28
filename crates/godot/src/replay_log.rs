@@ -1,0 +1,328 @@
+//! `ReplayLog`: a game log for the replay viewer (`docs/godot-plan.md`, M2).
+//!
+//! Shaped like the future `GameSession` interface so the UI code can be shared: a header
+//! (players, nations, rules; never the seed), a list of lines (one per action, with the action
+//! and its events as log JSON and a one-line text), and a drawable state view per position.
+//! The board is rebuilt from the logged events in Rust (`replay.rs`); GDScript only draws.
+
+use crate::replay::{Board, Replay};
+use godot::prelude::*;
+use serde_json::Value;
+use std::path::Path;
+
+/// A replay. Build with `ReplayLog.open(log_path, repo_root)`; check `is_ok()` / `get_error()`.
+/// Positions run `0..=step_count()`: 0 is the setup, `k` the state after the k-th action.
+/// Out-of-range positions are clamped; out-of-range lines return empty values.
+#[derive(GodotClass)]
+#[class(base = RefCounted, init)]
+pub struct ReplayLog {
+    replay: Option<Replay>,
+    error: String,
+}
+
+/// Log JSON to a Godot value: objects become Dictionaries, arrays Arrays, integers int.
+pub fn json_to_variant(v: &Value) -> Variant {
+    match v {
+        Value::Null => Variant::nil(),
+        Value::Bool(b) => b.to_variant(),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => i.to_variant(),
+            None => n.as_f64().unwrap_or(0.0).to_variant(),
+        },
+        Value::String(s) => GString::from(s.as_str()).to_variant(),
+        Value::Array(a) => {
+            let mut out = VarArray::new();
+            for x in a {
+                out.push(&json_to_variant(x));
+            }
+            out.to_variant()
+        }
+        Value::Object(m) => {
+            let mut d = VarDictionary::new();
+            for (k, x) in m {
+                d.set(&GString::from(k.as_str()).to_variant(), &json_to_variant(x));
+            }
+            d.to_variant()
+        }
+    }
+}
+
+fn put(d: &mut VarDictionary, k: &str, v: Variant) {
+    d.set(&GString::from(k).to_variant(), &v);
+}
+
+fn ints<T: Copy + Into<i64>>(v: &[T]) -> PackedInt32Array {
+    v.iter().map(|&x| x.into() as i32).collect()
+}
+
+fn gs(s: &str) -> Variant {
+    GString::from(s).to_variant()
+}
+
+fn board_view(r: &Replay, pos: usize, b: &Board) -> VarDictionary {
+    let mut d = VarDictionary::new();
+    let t = b.totals();
+    put(&mut d, "position", (pos as i64).to_variant());
+    put(&mut d, "owner", ints(&b.owner).to_variant());
+    put(&mut d, "armies", ints(&b.armies).to_variant());
+    put(&mut d, "cavalry", ints(&b.cavalry).to_variant());
+    put(&mut d, "artillery", ints(&b.artillery).to_variant());
+    let mut ships = VarArray::new();
+    for sh in &b.ships {
+        let mut s = VarDictionary::new();
+        put(&mut s, "id", (sh.id as i64).to_variant());
+        put(&mut s, "owner", (sh.owner as i64).to_variant());
+        put(&mut s, "kind", gs(&sh.kind));
+        put(&mut s, "zone", (sh.zone as i64).to_variant());
+        put(&mut s, "cargo", (sh.cargo as i64).to_variant());
+        ships.push(&s.to_variant());
+    }
+    put(&mut d, "ships", ships.to_variant());
+    let mut marshals = VarArray::new();
+    for m in &b.marshals {
+        marshals.push(&json_to_variant(m));
+    }
+    put(&mut d, "marshals", marshals.to_variant());
+    put(&mut d, "current", (b.current as i64).to_variant());
+    put(&mut d, "turn", (b.turn as i64).to_variant());
+    put(&mut d, "round", (b.round as i64).to_variant());
+    let mut alive = VarArray::new();
+    for &a in &b.alive {
+        alive.push(&a.to_variant());
+    }
+    put(&mut d, "alive", alive.to_variant());
+    put(&mut d, "territories", ints(&t.territories).to_variant());
+    put(&mut d, "army_totals", ints(&t.armies).to_variant());
+    put(&mut d, "cards", ints(&t.cards).to_variant());
+    put(&mut d, "vp", ints(&b.vp(&r.victory_cities)).to_variant());
+    put(&mut d, "income", ints(&b.income).to_variant());
+    put(&mut d, "trade", ints(&b.trade).to_variant());
+    let mut reformed = VarArray::new();
+    for &x in &b.reformed {
+        reformed.push(&x.to_variant());
+    }
+    put(&mut d, "reformed", reformed.to_variant());
+    put(&mut d, "game_over", (b.game_over || (pos == r.len() && r.result.is_some())).to_variant());
+    d
+}
+
+impl ReplayLog {
+    fn r(&self) -> Option<&Replay> {
+        self.replay.as_ref()
+    }
+
+    fn pos(&self, pos: i64) -> usize {
+        pos.clamp(0, self.r().map_or(0, |r| r.len()) as i64) as usize
+    }
+}
+
+#[godot_api]
+impl ReplayLog {
+    /// Read a `.jsonl` or `.jsonl.gz` log. Its map (`header.map_file`, relative to the
+    /// repository root) is looked up under `repo_root`, then next to the log and its parent
+    /// directories. Filesystem paths (globalize `res://` ones first).
+    #[func]
+    fn open(log_path: GString, repo_root: GString) -> Gd<ReplayLog> {
+        let (lp, root) = (log_path.to_string(), repo_root.to_string());
+        let res = std::panic::catch_unwind(|| {
+            let root = (!root.is_empty()).then(|| Path::new(&root).to_path_buf());
+            Replay::open(Path::new(&lp), None, root.as_deref())
+        });
+        let mut out = ReplayLog { replay: None, error: String::new() };
+        match res {
+            Ok(Ok(r)) => out.replay = Some(r),
+            Ok(Err(e)) => out.error = e,
+            Err(_) => out.error = format!("{lp}: panic while reading the log"),
+        }
+        Gd::from_object(out)
+    }
+
+    #[func]
+    fn is_ok(&self) -> bool {
+        self.replay.is_some()
+    }
+    #[func]
+    fn get_error(&self) -> GString {
+        GString::from(self.error.as_str())
+    }
+    /// Problems found while replaying: unknown event kinds, turn_end disagreements, an
+    /// unfinished log. Empty for a clean log from this engine version.
+    #[func]
+    fn get_warnings(&self) -> PackedStringArray {
+        self.r().iter().flat_map(|r| r.warnings.iter()).map(|s| GString::from(s.as_str())).collect()
+    }
+    /// The map file the log was resolved to (for `MapData.load`).
+    #[func]
+    fn map_path(&self) -> GString {
+        self.r().map(|r| GString::from(r.map_path.to_string_lossy().as_ref())).unwrap_or_default()
+    }
+    /// `turn_end` lines checked against the rebuilt board, and how many disagreed.
+    #[func]
+    fn turn_ends_checked(&self) -> i32 {
+        self.r().map_or(0, |r| r.turn_ends_checked as i32)
+    }
+    #[func]
+    fn turn_ends_mismatched(&self) -> i32 {
+        self.r().map_or(0, |r| r.turn_ends_mismatched as i32)
+    }
+
+    /// `{version, ruleset, map_id, map_file, players: [{seat, name, agent, label, short, spec,
+    /// personality, difficulty, minor}], nations: [{name, colour, minor}] (empty without a
+    /// scenario), marshal_names, scenario (name or ""), victory_cities: [{territory, city}],
+    /// victory_vp (0: none), trade_zones: [{zone, amount}], rules, result (null while
+    /// unfinished)}`. `label` is the players-table name ("France (vengeful)", "Player 2 — greedy"),
+    /// `short` the action-text name, `spec` the full agent spec for a tooltip. The seed is
+    /// deliberately left out.
+    #[func]
+    fn header(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        let Some(r) = self.r() else { return d };
+        put(&mut d, "version", (r.version as i64).to_variant());
+        put(&mut d, "ruleset", gs(&r.ruleset));
+        put(&mut d, "map_id", gs(&r.map_id));
+        put(&mut d, "map_file", gs(&r.map_file));
+        let mut players = VarArray::new();
+        for p in &r.players {
+            let mut x = VarDictionary::new();
+            put(&mut x, "seat", (p.seat as i64).to_variant());
+            put(&mut x, "name", gs(&p.name));
+            put(&mut x, "agent", gs(&p.agent));
+            put(&mut x, "label", gs(&p.label));
+            put(&mut x, "short", gs(&p.short));
+            put(&mut x, "spec", gs(&p.spec()));
+            put(&mut x, "personality", gs(&p.personality));
+            put(&mut x, "difficulty", gs(&p.difficulty));
+            put(&mut x, "minor", p.minor.to_variant());
+            players.push(&x.to_variant());
+        }
+        put(&mut d, "players", players.to_variant());
+        let mut nations = VarArray::new();
+        for n in &r.nations {
+            let mut x = VarDictionary::new();
+            put(&mut x, "name", gs(&n.name));
+            put(&mut x, "colour", gs(&n.colour));
+            put(&mut x, "minor", n.minor.to_variant());
+            nations.push(&x.to_variant());
+        }
+        put(&mut d, "nations", nations.to_variant());
+        let names: PackedStringArray = r.marshal_names.iter().map(|s| GString::from(s.as_str())).collect();
+        put(&mut d, "marshal_names", names.to_variant());
+        put(&mut d, "scenario", gs(&r.scenario_name));
+        let mut cities = VarArray::new();
+        for (t, c) in &r.victory_cities {
+            let mut x = VarDictionary::new();
+            put(&mut x, "territory", (*t as i64).to_variant());
+            put(&mut x, "city", gs(c));
+            cities.push(&x.to_variant());
+        }
+        put(&mut d, "victory_cities", cities.to_variant());
+        put(&mut d, "victory_vp", (r.victory_vp as i64).to_variant());
+        let mut zones = VarArray::new();
+        for (z, a) in &r.trade_zones {
+            let mut x = VarDictionary::new();
+            put(&mut x, "zone", (*z as i64).to_variant());
+            put(&mut x, "amount", (*a as i64).to_variant());
+            zones.push(&x.to_variant());
+        }
+        put(&mut d, "trade_zones", zones.to_variant());
+        put(&mut d, "rules", json_to_variant(&r.rules));
+        put(&mut d, "result", r.result.as_ref().map(json_to_variant).unwrap_or_default());
+        d
+    }
+
+    #[func]
+    fn player_count(&self) -> i32 {
+        self.r().map_or(0, |r| r.num_players() as i32)
+    }
+
+    /// Number of action lines; positions are `0..=step_count()`.
+    #[func]
+    fn step_count(&self) -> i32 {
+        self.r().map_or(0, |r| r.len() as i32)
+    }
+
+    /// Line `k` (1..=step_count()), the action that leads to position k: `{seq, turn, round,
+    /// player, phase, text, summary, action, events}`. `action` and `events` are the log's JSON;
+    /// `summary` is the agent's one-line explanation (the full decision trace is not passed).
+    #[func]
+    fn line(&self, k: i32) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        let Some(st) = self.r().and_then(|r| r.steps.get((k as usize).wrapping_sub(1))) else { return d };
+        put(&mut d, "seq", (st.seq as i64).to_variant());
+        put(&mut d, "turn", (st.turn as i64).to_variant());
+        put(&mut d, "round", (st.round as i64).to_variant());
+        put(&mut d, "player", (st.player as i64).to_variant());
+        put(&mut d, "phase", gs(&st.phase));
+        put(&mut d, "text", gs(&st.text));
+        put(&mut d, "summary", gs(&st.summary));
+        put(&mut d, "action", json_to_variant(&st.action));
+        put(&mut d, "events", json_to_variant(&Value::Array(st.events.clone())));
+        d
+    }
+
+    /// Every line's text, `texts()[k - 1]` for line k (for the log panel).
+    #[func]
+    fn texts(&self) -> PackedStringArray {
+        self.r().iter().flat_map(|r| r.steps.iter()).map(|s| GString::from(s.text.as_str())).collect()
+    }
+
+    /// Every line's playback pacing class, `line_paces()[k - 1]` for line k: `marshal_battle`,
+    /// `conquest`, `battle` (nothing taken), `move` or `other`.
+    #[func]
+    fn line_paces(&self) -> PackedStringArray {
+        self.r().iter().flat_map(|r| r.steps.iter()).map(|s| GString::from(s.pace.name())).collect()
+    }
+
+    /// Every line's acting seat, `line_players()[k - 1]` for line k.
+    #[func]
+    fn line_players(&self) -> PackedInt32Array {
+        self.r().iter().flat_map(|r| r.steps.iter()).map(|s| s.player as i32).collect()
+    }
+
+    /// The drawable state at a position: `{position, owner, armies, cavalry, artillery (empty
+    /// without unit types), ships: [{id, owner, kind, zone, cargo}], marshals (the log's objects),
+    /// current, turn, round, alive, territories, army_totals, cards (per seat: counts only),
+    /// vp (victory cities owned; zeros without them), income (per seat from the latest
+    /// turn_end, empty before it), trade (trade income at the seat's latest turn start),
+    /// reformed (per seat), game_over}`.
+    #[func]
+    fn state(&self, pos: i64) -> VarDictionary {
+        let Some(r) = self.r() else { return VarDictionary::new() };
+        let p = self.pos(pos);
+        board_view(r, p, &r.board_at(p))
+    }
+
+    #[func]
+    fn owners_at(&self, pos: i64) -> PackedInt32Array {
+        self.r().map(|r| ints(&r.board_at(self.pos(pos)).owner)).unwrap_or_default()
+    }
+
+    #[func]
+    fn armies_at(&self, pos: i64) -> PackedInt32Array {
+        self.r().map(|r| ints(&r.board_at(self.pos(pos)).armies)).unwrap_or_default()
+    }
+
+    /// Territories whose owner or army count changed from position `pos - 1` to `pos`.
+    #[func]
+    fn changed(&self, pos: i64) -> PackedInt32Array {
+        let Some(r) = self.r() else { return PackedInt32Array::new() };
+        if pos < 1 || pos as usize > r.len() {
+            return PackedInt32Array::new();
+        }
+        ints(&r.steps[pos as usize - 1].changed)
+    }
+
+    /// Positions where a turn starts (the next line is the turn's first), ascending.
+    #[func]
+    fn turn_starts(&self) -> PackedInt32Array {
+        self.r().map(|r| r.turn_starts().into_iter().map(|p| p as i32).collect()).unwrap_or_default()
+    }
+
+    /// The turn being played at a position: that of the next line (the last line's at the end).
+    #[func]
+    fn turn_at(&self, pos: i64) -> i32 {
+        let Some(r) = self.r() else { return 0 };
+        let p = self.pos(pos);
+        r.steps.get(p).or(r.steps.last()).map_or(0, |s| s.turn as i32)
+    }
+}

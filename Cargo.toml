@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/engine", "crates/ai", "crates/arena", "crates/play"]
+members = ["crates/engine", "crates/ai", "crates/arena", "crates/play", "crates/godot"]
+# crates/godot (the gdext cdylib) is built on demand: `cargo build -p strategy-godot` or
+# tools/godot_build.sh. Leaving it out of the defaults keeps `cargo test` as fast as before.
+default-members = ["crates/engine", "crates/ai", "crates/arena", "crates/play"]
 
 [workspace.package]
 edition = "2021"

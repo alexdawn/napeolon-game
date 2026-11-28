@@ -1,0 +1,86 @@
+## Headless smoke test: load every map through MapData (Rust), build it with MapView, and
+## check the node counts against the map JSON (parsed here independently) and MapData.
+## Run: tools/godot_check.sh   (exit code 0 on success)
+extends SceneTree
+
+var failures := 0
+var checks := 0
+
+
+func check(ok: bool, what: String) -> void:
+	checks += 1
+	if not ok:
+		failures += 1
+		printerr("FAIL: ", what)
+
+
+func _initialize() -> void:
+	if not ClassDB.class_exists("MapData"):
+		printerr("FAIL: MapData class missing: is godot/bin/libstrategy_godot.so built? (tools/godot_build.sh)")
+		quit(1)
+		return
+	var dir := ProjectSettings.globalize_path("res://").path_join("../maps").simplify_path()
+	var paths := MapData.list_maps(dir)
+	check(paths.size() >= 13, "found %d maps in %s" % [paths.size(), dir])
+
+	var main: Node = load("res://scenes/main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame  # main._ready runs once the loop starts; it loads the default map
+	check(main.view != null and main.data != null, "main scene ready with a map")
+
+	for i in paths.size():
+		var path := paths[i]
+		var fname := path.get_file()
+		var json: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(path))
+		var md := MapData.load(path, "")
+		check(md.is_ok(), "%s loads: %s" % [fname, md.get_error()])
+		if not md.is_ok():
+			continue
+		var n: int = json.territories.size()
+		var nseas: int = json.get("seas", []).size()
+		var shapes_file := FileAccess.file_exists(path.get_basename() + ".shapes.json")
+		check(md.territory_count() == n, "%s territories %d == %d" % [fname, md.territory_count(), n])
+		check(md.region_count() == json.regions.size(), "%s regions" % fname)
+		check(md.sea_count() == nseas, "%s seas" % fname)
+		check(md.adjacency().size() == json.adjacency.size(), "%s adjacency" % fname)
+		check(md.coasts().size() == json.get("coasts", []).size(), "%s coasts" % fname)
+		check(md.has_shapes() == shapes_file, "%s has_shapes" % fname)
+		check(md.get_warnings().is_empty(), "%s warnings: %s" % [fname, md.get_warnings()])
+
+		var pieces := 0
+		var rings := 0
+		var hits := 0
+		for t in n:
+			pieces += md.territory_piece_count(t)
+			rings += md.territory_rings(t).size()
+			if md.territory_at(md.territory_label_point(t)) == t:
+				hits += 1
+		check(hits == n, "%s: %d/%d label points hit their own territory" % [fname, hits, n])
+		if shapes_file:
+			check(pieces >= n and rings >= pieces, "%s pieces %d rings %d" % [fname, pieces, rings])
+			check(md.land_edges().size() + md.sea_lanes().size() == json.adjacency.size(), "%s land + sea edges" % fname)
+			check(not md.coast_lines().is_empty() and not md.region_border_lines().is_empty(), "%s border lines" % fname)
+
+		# Build through the real scene (the picker path) and count nodes.
+		main.load_map(i)
+		var view: MapView = main.view
+		check(view.territory_nodes.size() == n, "%s territory nodes" % fname)
+		check(view.count_polygons() == pieces, "%s Polygon2D %d == pieces %d" % [fname, view.count_polygons(), pieces])
+		var want_lines := rings + md.coast_lines().size() + md.region_border_lines().size()
+		check(view.get_node("Outlines").get_child_count() == rings, "%s outline Line2D" % fname)
+		check(view.lines.size() == want_lines, "%s Line2D %d == %d" % [fname, view.lines.size(), want_lines])
+		check(view.territory_labels.size() == n and view.sea_labels.size() == nseas
+			and view.region_labels.size() == md.region_count(), "%s labels" % fname)
+		check(view.get_node("Labels").get_child_count() == n + nseas + md.region_count(), "%s label nodes" % fname)
+		# Clicks: the label point of territory 0 resolves to 0 through the screen transform.
+		main.camera.position = md.territory_label_point(0)
+		var hit: Dictionary = main.pick(main.get_viewport_rect().size * 0.5)
+		check(hit.kind == "territory" and hit.id == 0 or hit.kind == "sea", "%s click at centre -> %s" % [fname, hit])
+		main._hover(main.get_viewport_rect().size * 0.5)
+		check(main.tooltip.visible and main.tooltip_text.text.contains(
+			md.territory_name(0) if hit.kind == "territory" else md.sea_name(hit.id)), "%s tooltip" % fname)
+		print("ok  %-32s %3d territories %3d pieces %4d lines %2d seas%s" % [
+			fname, n, pieces, view.lines.size(), nseas, "" if shapes_file else "  (nodes)"])
+
+	print("%d checks, %d failures" % [checks, failures])
+	quit(1 if failures else 0)
