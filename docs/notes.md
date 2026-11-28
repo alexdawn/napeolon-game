@@ -1047,3 +1047,26 @@ Fields H and M exactly as in "Difficulty levels, fixed cards as standard" (`runs
 - **The stand-in itself got stronger:** it is a new greedy too, and in H it now beats a fair share with no attitudes at all (.271), because wolf is now the weakest seat. Every level moved up in H by about as much as "off" did, less at Easy.
 - **Changed: Easy's MCTS mercy 0.5 → 0.55** (M .487 → .622; 0.6 gives .703). Mercy only acts on MCTS seats, so H is unchanged.
 - **Kept: Normal.** H .312 is above .25, but pushing it down would put Normal below "off" (.271) and next to Hard (.230): `h_leader` 0.8 or 1 gives .273 / .276, `h_rest=-0.1` .302, both .295, `h_max=0.2` .316. The H value is high because the stand-in is stronger, not because Normal got kinder. M .211 is 1.7 se below .25; mercy 1.0 would give .242. If an absolute .25 in H matters more than the order of levels, `h_leader=1` is the knob.
+
+### Homogeneous AI fields
+
+The stand-in against 3 × P (GM) or 3 × greedy (GG), with personality sets (all neutral, vengeful, trusting, opportunist, fearful, or mixed). Full tables and discussion are in docs/attitudes.md ("Homogeneous AI fields"); 95% intervals are ±.03 (GG, 800 games) and ±.05 mid-range / ±.01–.025 near 0 or 1 (GM, 384 or 192 games). Stand-in win rate, neutral sets:
+
+| level | H (mixed heuristic) | GG | M (mixed with P) | GM |
+|---|---|---|---|---|
+| off | .271 | .250 | .078 | .010 |
+| Easy | .650 | .666 | .622 | .776 (22 of 384 turn limits) |
+| Normal | .312 | .204 | .211 | .443 (54 of 384 turn limits) |
+| Hard | .230 | .193 | .073 | .010 |
+| Expert | .163 | .069 | .021 | .005 |
+
+- **Personalities:** at Normal, GG ranges .12 (fearful, trusting) to .39 (vengeful), and GM .44 (neutral, vengeful) to .94 (fearful). At Hard every set gives .19–.22 (GG) or .00–.01 (GM).
+- **Mercy, not β, carries the levels against MCTS:** GM Easy: no attitudes .010, β only .125, β + mercy .776; Normal .010 → .016 → .443.
+- **Mercy adds up:** it was calibrated with one MCTS seat in three, so three MCTS seats make Normal easy and stall 14% of games.
+- **Fearful MCTS at Normal (.94)** comes from the mercy factor using the personality's leader pressure (0 for fearful), together with fear raising β toward a leading human.
+- **Recommendations:**
+  - make mercy field-aware (e.g. divided by the number of MCTS AIs alive);
+  - at biased levels, use the level's own leader pressure and no fear or prey toward humans;
+  - calibrate against the lineup the play server will actually use.
+
+Not done here (they change the levels' design, so they're the user's call). The learned evaluation is not refitted (see above: it looks needed).

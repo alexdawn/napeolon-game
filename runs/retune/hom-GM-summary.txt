@@ -1,0 +1,15 @@
+hom-GM-fearful-hard          games=192 wins=2 rate=0.010±0.007 score=0.281 tl=0
+hom-GM-fearful-normal        games=384 wins=360 rate=0.938±0.012 score=0.989 tl=13
+hom-GM-mixed-hard            games=192 wins=2 rate=0.010±0.007 score=0.332 tl=0
+hom-GM-mixed-normal          games=384 wins=217 rate=0.565±0.025 score=0.851 tl=28
+hom-GM-neutral-easy          games=384 wins=298 rate=0.776±0.021 score=0.936 tl=22
+hom-GM-neutral-easy-nomercy  games=384 wins=48 rate=0.125±0.017 score=0.622 tl=0
+hom-GM-neutral-expert        games=192 wins=1 rate=0.005±0.005 score=0.151 tl=0
+hom-GM-neutral-hard          games=192 wins=2 rate=0.010±0.007 score=0.372 tl=0
+hom-GM-neutral-normal        games=384 wins=170 rate=0.443±0.025 score=0.829 tl=54
+hom-GM-neutral-normal-nomercy games=192 wins=3 rate=0.016±0.009 score=0.297 tl=0
+hom-GM-off                   games=192 wins=2 rate=0.010±0.007 score=0.252 tl=0
+hom-GM-trusting-hard         games=192 wins=0 rate=0.000±0.000 score=0.365 tl=0
+hom-GM-trusting-normal       games=384 wins=196 rate=0.510±0.026 score=0.850 tl=42
+hom-GM-vengeful-hard         games=192 wins=2 rate=0.010±0.007 score=0.335 tl=0
+hom-GM-vengeful-normal       games=384 wins=169 rate=0.440±0.025 score=0.829 tl=47

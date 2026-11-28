@@ -386,7 +386,7 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
   - **To the majors, all minors count as one** non-scoring side: MCTS, the learned evaluation, attitudes, results scoring and seat rotation treat them together. MCTS models every minor with the fixed policy, without branching on them.
   - Results and statistics must mark minor seats, so they're excluded from scoring and per-seat comparisons.
   - Later: alliances and diplomacy with the minors.
-- **Greedy:** after all branches are merged, make the compactness fix the default (`compact_weight=1`, `attack_threshold=0.7`) together with the big-stack fix. Then regenerate the golden logs, redo the difficulty calibration, and refit the learned evaluation.
+- **Greedy:** after all branches are merged, make the compactness fix the default (`compact_weight=1`, `attack_threshold=0.7`) together with the big-stack fix. Then regenerate the golden logs, redo the difficulty calibration, and refit the learned evaluation. (Done on branch `retune`, 2026-11-28, except the refit; docs/notes.md.)
 
 **Update (2026-11-28, third round, answers to the phase 1 measurements):** a strong Britain is historical, so add a distraction (the Americas) rather than weaken it; make battles more decisive (stronger marshals, dead marshals stay dead) and measure with victory cities; keep invasions of Britain; minors stay fragile until diplomacy; agents must value trade (greedy job, eval feature, maybe trade VP); reform costlier or risky. Capitals count 1 VP. Implemented as rule options in phase 3 (`docs/europe.md`, "Phase 3 decisions"; measurements and recommendations in `docs/notes.md`, "Europe 1805: phase 3").
 
