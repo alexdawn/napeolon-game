@@ -1,5 +1,5 @@
 // Entry point: loading (URL params, file pickers, drag-and-drop) and wiring the views together.
-import { parseLog, Replay, seatCount, makeNamer, nationsOf, indexMap, describeAction, victoryCities } from './log.js';
+import { parseLog, Replay, seatCount, makeNamer, nationsOf, indexMap, describeAction, victoryCities, unrestThresholds } from './log.js';
 import { MapView, fallbackMap } from './map.js';
 import { LineChart } from './chart.js';
 import { Timeline } from './timeline.js';
@@ -329,6 +329,7 @@ function start(initialPos) {
   mapView.setVictoryCities(cities);
   playerLegend.setPlayers(h, app.nSeats, app.namer);
   playerLegend.setVictoryCities(cities);
+  playerLegend.setUnrest(unrestThresholds(log));
   attitudePanel.setPlayers(h, app.nSeats, app.namer, { color: seatColor });
   regionLegend.setMap(map);
   chart.setData(log.turnEnds, app.nSeats, app.namer);

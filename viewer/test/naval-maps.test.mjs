@@ -23,13 +23,8 @@ for (const id of MAPS) {
     }
     for (const [t, z] of map.coasts) assert.ok(map._byId.has(t) && map._seaById.has(z), `${id} coast ${t}-${z}`);
     for (const [a, b] of map.sea_adjacency) assert.ok(map._seaById.has(a) && map._seaById.has(b), `${id} lane ${a}-${b}`);
-    // Every sea has a coast, so the viewer can draw a coast link to it, except a scenario's
-    // off-map colonial box (Europe's West Indies), reached by sea lanes only.
-    const colonies = new Set(Object.values(map.scenarios || {}).flatMap((sc) => Object.keys(sc.colonies || {})));
-    for (const z of map.seas) {
-      if (colonies.has(z.name)) assert.ok(map.sea_adjacency.some((l) => l.includes(z.id)), `${id} colony ${z.name} has no lane`);
-      else assert.ok(map.coasts.some((c) => c[1] === z.id), `${id} sea ${z.name} has no coast`);
-    }
+    // Every sea has a coast, so the viewer can draw a coast link to it.
+    for (const z of map.seas) assert.ok(map.coasts.some((c) => c[1] === z.id), `${id} sea ${z.name} has no coast`);
   });
 }
 

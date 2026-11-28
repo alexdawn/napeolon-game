@@ -153,11 +153,14 @@ export function initialState(log) {
   const owner = Int32Array.from(setup.owner || [], (x) => (Number.isInteger(x) ? x : -1));
   const armies = Int32Array.from(setup.armies || [], (x) => Number(x) || 0);
   const nSeats = seatCount(log);
+  // Scenario rebel seats (domestic unrest) sleep until a revolt wakes them.
+  const nations = Array.isArray(setup.nations) ? setup.nations : [];
   return {
     owner,
     armies,
-    alive: new Array(nSeats).fill(true),
+    alive: Array.from({ length: nSeats }, (_, s) => !nations[s]?.rebels),
     cards: new Array(nSeats).fill(0), // hand sizes, tracked from card events
+    unrest: new Array(nSeats).fill(0), // domestic unrest level per seat (scenario rule)
     gameOver: null,
     ships: setupShips(setup.ships), // naval: ship id -> {id, owner, kind, zone, cargo}
     marshals: marshalsFrom(setup.marshals), // marshal ruleset: id -> army (armies.js)
@@ -171,6 +174,16 @@ function setupShips(list) {
     m.set(sh.id, { id: sh.id, owner: sh.owner, kind: sh.kind === 'fleet' ? 'fleet' : 'transport', zone: sh.zone, cargo: 0 });
   }
   return m;
+}
+
+/**
+ * Domestic unrest from a scenario log's setup line: Map seat -> revolt threshold, or null when
+ * the rule is off.
+ */
+export function unrestThresholds(log) {
+  const u = log && log.setup && log.setup.unrest;
+  if (!Array.isArray(u) || !u.length) return null;
+  return new Map(u.map((x) => [x.player, x.threshold]));
 }
 
 /**
@@ -208,6 +221,7 @@ export function cloneState(s) {
     armies: Int32Array.from(s.armies),
     alive: s.alive.slice(),
     cards: s.cards.slice(),
+    unrest: (s.unrest || []).slice(),
     gameOver: s.gameOver,
     ships: cloneShips(s.ships),
     marshals: cloneMarshals(s.marshals),
@@ -296,6 +310,15 @@ export function applyEvent(state, ev, warn = defaultWarn) {
       state.gameOver = ev.reason ?? 'unknown';
       break;
     case 'turn_started': case 'trade_income': case 'reformed':
+      break;
+    // Domestic unrest (scenario rule): the level per seat, and revolts to the rebel seat.
+    case 'unrest': case 'appeased':
+      if (ensureSeat(state, ev.player)) { state.unrest ||= []; state.unrest[ev.player] = num(ev.level); }
+      break;
+    case 'revolt':
+      if (inRange(state, ev.territory)) { state.owner[ev.territory] = ev.rebels; state.armies[ev.territory] = num(ev.armies); }
+      if (ensureSeat(state, ev.rebels)) state.alive[ev.rebels] = true;
+      if (ensureSeat(state, ev.player)) { state.unrest ||= []; state.unrest[ev.player] = 0; }
       break;
     default:
       if (applyNavalEvent(state, ev, warn)) break;
@@ -405,6 +428,7 @@ const VERBS = {
   place: 'places', trade_cards: 'trades cards', attack: 'attacks', blitz: 'blitzes', end_attack: 'ends attacks',
   occupy: 'occupies', fortify: 'fortifies', end_turn: 'ends turn',
   raise: 'raises', occupy_units: 'occupies', fortify_units: 'fortifies', reform: 'reforms',
+  appease: 'appeases unrest',
 };
 
 /** Unit types: a composition [infantry, cavalry, artillery] as "8i 2c 2a". */
@@ -431,6 +455,7 @@ export function describeActionObject(a, namer) {
     case 'occupy_units': return `occupy with ${kindsText(a.units)}`;
     case 'fortify_units': return `fortify ${kindsText(a.units)} from ${terr(a.from)} to ${terr(a.to)}`;
     case 'reform': return 'reform';
+    case 'appease': return `appease unrest (${a.amount ?? '?'})`;
     default: return navalActionObjectText(a, namer) ?? String(a.kind ?? '?');
   }
 }
@@ -475,6 +500,11 @@ export function describeAction(line, namer) {
         : `${who} reforms${r ? ` for ${r.cost} points` : ''}, ending its income penalty`;
       break;
     }
+    case 'appease': {
+      const e = evs.find((x) => x.kind === 'appeased');
+      body = `${who} pays ${a.amount ?? '?'} to calm domestic unrest${e ? ` (now ${e.level})` : ''}`;
+      break;
+    }
     default: body = describeNavalBody(line, namer) ?? `${who} ${VERBS[a.kind] ?? String(a.kind ?? 'does something')}`;
   }
   const naval = navalExtras(line, namer);
@@ -488,6 +518,8 @@ export function describeAction(line, namer) {
       case 'placed': if (e.source === 'card_bonus') extras.push(`+${e.count} card bonus on ${terr(e.territory)}`); break;
       case 'moved': if (a.kind === 'attack' || a.kind === 'blitz') extras.push(`moved ${e.count ?? '?'} in`); break;
       case 'card_drawn': extras.push('drew a card'); break;
+      case 'unrest': extras.push(`unrest ${e.level ?? '?'} (+${e.rise ?? '?'}${e.leader ? ', income leader' : ''})`); break;
+      case 'revolt': extras.push(`revolt in ${terr(e.territory)}: ${player(e.rebels)} take it (garrison of ${e.lost ?? '?'} lost)`); break;
       case 'game_over': extras.push(`game over (${e.reason ?? '?'})`); break;
       default: break;
     }
@@ -519,6 +551,7 @@ export function involvedTerritories(line) {
   for (const e of line.events || []) {
     if (e.kind === 'placed' && Number.isInteger(e.territory) && !out.placed.includes(e.territory)) out.placed.push(e.territory);
     if ((e.kind === 'conquered' || (e.kind === 'landed' && e.conquered)) && Number.isInteger(e.to)) out.conquered.push(e.to);
+    if (e.kind === 'revolt' && Number.isInteger(e.territory)) out.conquered.push(e.territory);
     if (e.kind === 'moved' && out.from === null) { out.from = e.from; out.to = e.to; }
   }
   return out;

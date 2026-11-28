@@ -219,7 +219,7 @@ function sameAction(a, b) {
   return true;
 }
 
-function eventText(e, namer) {
+export function eventText(e, namer) {
   const { terr, player } = namer;
   switch (e.kind) {
     case 'placed': return `${player(e.player)} placed ${e.count} on ${terr(e.territory)}${e.source ? ` (${e.source})` : ''}`;
@@ -241,6 +241,9 @@ function eventText(e, namer) {
     case 'cards_traded': return `${player(e.player)} traded ${Array.isArray(e.cards) ? e.cards.map((c) => c.kind + (c.territory != null ? ` (${terr(c.territory)})` : '')).join(', ') : 'cards'} for ${e.armies} armies`;
     case 'card_drawn': return `${player(e.player)} drew a card${e.card ? `: ${e.card.kind}${e.card.territory != null ? ` (${terr(e.card.territory)})` : ''}` : ''}`;
     case 'eliminated': return `${player(e.player)} eliminated by ${player(e.by)}${e.cards_taken != null ? `, ${Array.isArray(e.cards_taken) ? e.cards_taken.length : e.cards_taken} cards taken` : ''}`;
+    case 'unrest': return `${player(e.player)}'s unrest rose by ${e.rise} to ${e.level}${e.leader ? ' (highest income)' : ''}`;
+    case 'appeased': return `${player(e.player)} paid ${e.amount} to calm unrest (now ${e.level})`;
+    case 'revolt': return `Revolt in ${terr(e.territory)}: ${player(e.rebels)} take it from ${player(e.player)} with ${e.armies} armies; a garrison of ${e.lost} is lost`;
     case 'turn_started': return `Turn ${e.turn} started for ${player(e.player)} (round ${e.round}, ${e.reinforcements} reinforcements)`;
     case 'game_over': return `Game over: ${e.reason}`;
     default: return navalEventText(e, namer) ?? `${e.kind ?? 'unknown event'} ${JSON.stringify(e)}`;
@@ -400,13 +403,17 @@ export class PlayerLegend {
   /** Victory cities (Map territory id -> city) to count VP per seat, or null. */
   setVictoryCities(cities) { this.cities = cities; }
 
+  /** Domestic unrest (setup line `unrest`): seat -> revolt threshold, or null. */
+  setUnrest(unrest) { this.unrest = unrest; }
+
   update(state, nSeats, currentSeat) {
     const t = totals(state, nSeats); // armies include cargo aboard ships
     const sh = shipCountsBySeat(state, nSeats);
     const vp = this.cities ? vpCounts(state, this.cities, nSeats) : null;
     this.rows.forEach(({ row, st }, s) => {
       const ships = [sh.fleets[s] ? `${SHIP_ICON.fleet}${sh.fleets[s]}` : '', sh.transports[s] ? `${SHIP_ICON.transport}${sh.transports[s]}` : ''].filter(Boolean).join(' ');
-      st.textContent = `${vp ? `★${vp[s]} VP · ` : ''}${t.territories[s]} terr · ${t.armies[s]} armies${state.cards[s] ? ` · ${state.cards[s]} cards` : ''}${ships ? ` · ${ships}` : ''}`;
+      const un = this.unrest?.get(s) != null ? `⚑ unrest ${state.unrest?.[s] ?? 0}/${this.unrest.get(s)} · ` : '';
+      st.textContent = `${vp ? `★${vp[s]} VP · ` : ''}${un}${t.territories[s]} terr · ${t.armies[s]} armies${state.cards[s] ? ` · ${state.cards[s]} cards` : ''}${ships ? ` · ${ships}` : ''}`;
       row.classList.toggle('out', state.alive[s] === false);
       row.classList.toggle('active', s === currentSeat);
     });
