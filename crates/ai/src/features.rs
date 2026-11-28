@@ -52,8 +52,10 @@ pub const NAMES: [&str; NUM] = [
     "cavalry_share",
     "artillery_share",
     "gun_support",
+    "vp_share",
+    "trade_share",
 ];
-pub const NUM: usize = 36;
+pub const NUM: usize = 38;
 
 /// P(win) at or above this counts as "can take it" for `vulnerable` and `attack_targets`.
 const TAKE_P: f64 = 0.5;
@@ -346,6 +348,26 @@ pub fn features(s: &GameState, out: &mut Vec<[f64; NUM]>) {
     if s.units_on() {
         unit_features(s, out);
     }
+    if s.scenario.is_some() {
+        scenario_features(s, out);
+    }
+}
+
+/// Scenario features (0 without a scenario):
+/// - `vp_share`: victory points held over all VP in play (0 when victory cities are off).
+/// - `trade_share`: trade income the player gains now over all trade zones' income.
+fn scenario_features(s: &GameState, out: &mut [[f64; NUM]]) {
+    let vp_total = s.vp_total() as f64;
+    let trade_total: f64 = s.trade_zones().iter().map(|z| z.1 as f64).sum();
+    for (p, f) in out.iter_mut().enumerate() {
+        let p = p as PlayerId;
+        if vp_total > 0.0 {
+            f[36] = s.vp(p) as f64 / vp_total;
+        }
+        if trade_total > 0.0 {
+            f[37] = s.trade_income(p) as f64 / trade_total;
+        }
+    }
 }
 
 /// Unit-type features (all 0 without unit types):
@@ -480,6 +502,10 @@ const BUILTIN: [f64; NUM] = [
     0.0, // cavalry_share (unit types: not fitted)
     0.0, // artillery_share
     0.0, // gun_support
+    // Victory cities: hand-set (no fit yet; docs/notes.md, "Europe 1805: phase 3"). A city
+    // of 16 is worth about as much as 1/16 of all income at the fitted income weight.
+    3.0, // vp_share
+    0.0, // trade_share (not fitted)
 ];
 
 /// `P(p wins) = softmax over living players of w · features(p)`.

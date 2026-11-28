@@ -370,6 +370,17 @@ impl GameState {
         normal.chain(colonial)
     }
 
+    /// Could `p` collect trade zone `z` if it controlled it (a coast on it, or for a colony
+    /// any port)?
+    pub fn trade_port(&self, p: PlayerId, z: SeaId) -> bool {
+        let colony = self.scenario.as_ref().is_some_and(|sc| sc.colonies.iter().any(|c| c.0 == z));
+        if colony {
+            self.has_port(p)
+        } else {
+            self.map.sea_coasts(z).iter().any(|&t| self.owner[t as usize] == p)
+        }
+    }
+
     /// Every trade zone in play (trade zones, plus colonies when they are on): (sea, income).
     pub fn trade_zones(&self) -> Vec<(SeaId, u32)> {
         let Some(sc) = &self.scenario else { return Vec::new() };

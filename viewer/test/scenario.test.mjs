@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
-import { parseLog, Replay, initialState, makeNamer, nationsOf, indexMap, describeAction, seatCount } from '../js/log.js';
+import { parseLog, Replay, initialState, makeNamer, nationsOf, indexMap, describeAction, seatCount, victoryCities, vpCounts } from '../js/log.js';
+import { resultText } from '../js/panels.js';
 import { seatColor, setSeatColours } from '../js/colors.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -47,4 +48,19 @@ test('seat colours follow the scenario, and reset for old logs', () => {
   assert.equal(seatColor(-1), 'var(--seat-none)');
   setSeatColours(null);
   assert.equal(seatColor(0), 'var(--seat-0)');
+});
+
+test('victory cities: 16 cities from the setup line, VP per seat, result text', () => {
+  const log = parseLog(text, { onWarn: () => {} });
+  const cities = victoryCities(log);
+  assert.equal(cities.size, 16);
+  assert.equal(cities.get(17), 'Paris');
+  const vp = vpCounts(initialState(log), cities, seatCount(log));
+  assert.deepEqual(vp.slice(0, 7), [3, 1, 1, 2, 2, 2, 1]);
+  assert.equal(vp.reduce((a, b) => a + b, 0), 16);
+  // The colonial box is a trade zone in this sample.
+  assert.equal(log.setup.trade_zones.length, 5);
+  assert.equal(victoryCities({ setup: {} }), null);
+  const namer = makeNamer(map, log.header, log.setup);
+  assert.equal(resultText({ reason: 'victory', winner: 0, turns: 90, rounds: 9 }, namer).reason, 'Victory cities');
 });

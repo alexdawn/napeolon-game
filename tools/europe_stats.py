@@ -7,7 +7,9 @@ Per nation (seat): mean place score ((n-1-place)/(n-1) over the major seats), by
 game length and the turn-limit rate; minor powers: territories attacked, taken by majors,
 retaken, goal territories taken, minors eliminated; trade income: per zone, the turns its
 starting holder gained it and the turns others did; reforms: share of games and the round;
-Britain invaded (a British Isles territory taken).
+Britain invaded (a British Isles territory taken). Phase 3: how games end (victory cities,
+conquest, turn limit) and who wins by sudden death; final VP per nation; reform attempts and
+failures (risky reform); marshals killed and army battles per game.
 """
 import json
 import os
@@ -33,7 +35,8 @@ def game(path):
     header = setup = result = None
     owner = None
     g = {"battles_on_minor": 0, "minor_taken": 0, "minor_retaken": 0, "minor_goal": 0, "minor_elim": 0,
-         "trade": Counter(), "reforms": [], "britain_invaded": 0, "minor_lost_by": Counter()}
+         "trade": Counter(), "reforms": [], "reform_fails": [], "britain_invaded": 0, "minor_lost_by": Counter(),
+         "killed": 0, "captured": 0, "army_battles": 0}
     with open_log(path) as f:
         for line in f:
             v = json.loads(line)
@@ -78,7 +81,11 @@ def game(path):
                     elif k == "trade_income":
                         g["trade"][(e["zone"], nations[e["player"]]["name"])] += 1
                     elif k == "reformed":
-                        g["reforms"].append((e["player"], v["round"]))
+                        (g["reform_fails"] if e.get("failed") else g["reforms"]).append((e["player"], v["round"]))
+                    elif k == "marshal_lost" and e.get("fate") in ("killed", "captured"):
+                        g[e["fate"]] += 1
+                    elif k == "army_battle":
+                        g["army_battles"] += 1
             elif t == "result":
                 result = v
     if not (header and setup and result and setup.get("nations")):
@@ -89,7 +96,18 @@ def game(path):
     g["result"] = result
     g["zones"] = {z["zone"] for z in setup.get("trade_zones", [])}
     g["setup_ships"] = setup.get("ships", [])
+    cities = [c["territory"] for c in setup.get("victory_cities", [])]
+    g["vp"] = Counter(owner[c] for c in cities)
+    g["has_vp"] = bool(cities)
     return g
+
+
+def sea_names():
+    try:
+        m = json.load(open(os.path.join(os.path.dirname(__file__), "..", "maps", "europe-naval.json")))
+        return {z["id"]: z["name"] for z in m["seas"]}
+    except OSError:
+        return {}
 
 
 def main():
@@ -113,6 +131,12 @@ def main():
     rounds = sorted(g["result"]["rounds"] for g in games)
     w(f"turn limit: {tl}/{len(games)} ({tl / len(games):.0%}); rounds mean {sum(rounds) / len(rounds):.1f}, "
       f"min {rounds[0]}, median {rounds[len(rounds) // 2]}, max {rounds[-1]}")
+    reasons = Counter(g["result"]["reason"] for g in games)
+    vic = [g for g in games if g["result"]["reason"] == "victory"]
+    vic_by = Counter(nations[g["result"]["winner"]] for g in vic)
+    vr = [g["result"]["rounds"] for g in vic]
+    w("end: " + ", ".join(f"{k} {v} ({v / len(games):.0%})" for k, v in sorted(reasons.items()))
+      + (f"; sudden death rounds mean {sum(vr) / len(vr):.1f}, by " + ", ".join(f"{k} {v}" for k, v in vic_by.most_common()) if vic else ""))
     # Place score per nation, and per (nation, agent).
     ps = defaultdict(list)
     psa = defaultdict(list)
@@ -125,7 +149,7 @@ def main():
             ps[seat].append(s)
             psa[(seat, g["agents"][seat])].append(s)
             wins[seat] += g["result"].get("winner") == seat
-    w("nation place score (mean, n games, conquest wins):")
+    w("nation place score (mean, n games, wins by conquest or sudden death):")
     for seat in majors:
         xs = ps[seat]
         w(f"  {nations[seat]:10s} {sum(xs) / len(xs):.3f}  n={len(xs)}  wins={wins[seat]}")
@@ -157,10 +181,11 @@ def main():
     for g in games:
         trade.update(g["trade"])
     zones = sorted({z for (z, _) in trade} | set().union(*(g["zones"] for g in games)))
+    names = sea_names()
     w("trade income (zone: gainer turns per game):")
     for z in zones:
         parts = [f"{who} {c / G:.1f}" for (zz, who), c in trade.most_common() if zz == z]
-        w(f"  zone {z}: " + (", ".join(parts) if parts else "never paid"))
+        w(f"  {names.get(z, 'zone ' + str(z))}: " + (", ".join(parts) if parts else "never paid"))
     ref = defaultdict(list)
     seats = Counter()
     for g in games:
@@ -171,7 +196,18 @@ def main():
     w("reforms (nation, agent: games reformed / games, round mean, max):")
     for (nat, ag), v in sorted(ref.items()):
         w(f"  {nat:9s} {ag[:40]:40s} {len(v)}/{seats[(nat, ag)]}  round {sum(v) / len(v):.1f}  max {max(v)}")
+    fails = defaultdict(list)
+    for g in games:
+        for seat, r in g["reform_fails"]:
+            fails[(g["nations"][seat], g["agents"][seat])].append(r)
+    if fails:
+        w("failed reforms (nation, agent: failures in all games):")
+        for (nat, ag), v in sorted(fails.items()):
+            w(f"  {nat:9s} {ag[:40]:40s} {len(v)}")
     w(f"Britain invaded (a home territory taken): {tot('britain_invaded')}/{G}")
+    w(f"marshals per game: killed {tot('killed') / G:.2f}, captured {tot('captured') / G:.2f}; army battles {tot('army_battles') / G:.1f}")
+    if games[0]["has_vp"]:
+        w("final VP (mean per game): " + ", ".join(f"{nations[s]} {sum(g['vp'][s] for g in games) / G:.2f}" for s in majors))
     text = "\n".join(lines)
     if out:
         with open(out, "w") as f:

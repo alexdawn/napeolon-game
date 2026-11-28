@@ -110,12 +110,14 @@ pub fn hand_armies(s: &GameState, p: PlayerId) -> f64 {
 pub const REFORM_HORIZON: u32 = 10;
 
 /// The heuristic agents' reform rule (scenarios): reform as soon as it's legal and pays back,
-/// i.e. the penalty times the rounds left (at most `REFORM_HORIZON`) exceeds the cost.
+/// i.e. the penalty times the rounds left (at most `REFORM_HORIZON`) times the success
+/// chance (`scenario_rules.reform_success`) exceeds the cost.
 pub fn reform_action(s: &GameState, legal: &[Action]) -> Option<Action> {
     if !legal.contains(&Action::Reform) {
         return None;
     }
     let r = s.reform_open(s.current)?;
     let left = (s.rules.max_rounds + 1).saturating_sub(s.round).min(REFORM_HORIZON);
-    (r.penalty * left > r.cost).then_some(Action::Reform)
+    let p = s.rules.scenario_rules.reform_success.clamp(0.0, 1.0);
+    ((r.penalty * left) as f64 * p > r.cost as f64).then_some(Action::Reform)
 }

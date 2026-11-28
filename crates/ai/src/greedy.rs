@@ -151,6 +151,27 @@ pub struct GreedyConfig {
     /// less if the conquered territory itself becomes a border. 0 is off.
     #[serde(skip_serializing_if = "is_zero_f")]
     pub compact_weight: f64,
+    /// Victory cities (scenario rule `victory_vp`): a city is worth this many territories
+    /// more as a target, and its defence pressure counts `1 + vp_weight / 3` times. Taking
+    /// the city that reaches the sudden-death VP, or one from a player at it, is worth
+    /// `VP_DECISIVE` more. Only matters when victory cities are in play.
+    #[serde(skip_serializing_if = "is_default_vp_weight")]
+    pub vp_weight: f64,
+    /// Trade zones (scenarios): a fleet move that gains us a zone's income, or takes it from
+    /// an enemy (half weight), scores `trade_weight` per income point; leaving a zone we
+    /// collect costs the same ("hold or raid trade"). Only matters with trade zones.
+    #[serde(skip_serializing_if = "is_default_trade_weight")]
+    pub trade_weight: f64,
+}
+
+pub(crate) const VP_WEIGHT: f64 = 3.0;
+pub(crate) const VP_DECISIVE: f64 = 10.0;
+pub(crate) const TRADE_WEIGHT: f64 = 2.0;
+fn is_default_vp_weight(x: &f64) -> bool {
+    *x == VP_WEIGHT
+}
+fn is_default_trade_weight(x: &f64) -> bool {
+    *x == TRADE_WEIGHT
 }
 
 fn is_zero_f(x: &f64) -> bool {
@@ -261,6 +282,8 @@ impl Default for GreedyConfig {
             raise: true,
             raise_retreat: RAISE_RETREAT,
             compact_weight: 0.0,
+            vp_weight: VP_WEIGHT,
+            trade_weight: TRADE_WEIGHT,
         }
     }
 }
@@ -353,6 +376,15 @@ impl GreedyAgent {
         if s.territory_count[owner as usize] == 1 {
             v += self.cfg.elimination_value + s.hands[owner as usize].len() as f64;
             say(&|| "eliminates player".into());
+        }
+        if self.cfg.vp_weight != 0.0 && s.vp_cities().contains(&to) {
+            v += self.cfg.vp_weight;
+            let need = s.rules.scenario_rules.victory_vp;
+            if s.vp(me) + 1 >= need || (!s.is_minor(owner) && s.vp(owner) >= need) {
+                v += VP_DECISIVE;
+                say(&|| "decides victory cities".into());
+            }
+            say(&|| "victory city".into());
         }
         if let Some(att) = &self.att {
             let m = att.attack_mult(me, owner);
@@ -450,7 +482,10 @@ impl GreedyAgent {
             .map(|&n| self.blitz_score(s, a - 1, n, None).0)
             .fold(0.0, f64::max);
         let thr = self.total_threat(s, v, t);
-        let pressure = (thr / (s.armies[t as usize] as f64 + 1.0)).min(3.0);
+        let mut pressure = (thr / (s.armies[t as usize] as f64 + 1.0)).min(3.0);
+        if self.cfg.vp_weight != 0.0 && s.vp_cities().contains(&t) {
+            pressure *= 1.0 + self.cfg.vp_weight / 3.0;
+        }
         let staging = if v.is_some() { self.staging_bonus(s, v, t, count) } else { 0.0 };
         let mut score = best_attack + self.cfg.defence_weight * pressure + staging;
         if s.rules.forage.enabled {

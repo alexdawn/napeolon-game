@@ -211,6 +211,16 @@ Each phase is small, with its own measure. The golden logs stay unchanged unless
 | 5 | Balance pass: tune armies, garrisons, trade amounts, the reform penalties and costs, minor garrisons and goals | per-nation mean placement with 7 greedy and with a mixed field (target: every nation within 0.35–0.65) |
 | 6 | Capitals (income halved, no muster), then treasury and mercenaries (which replace escalating cards) | games with a capital lost; comebacks (`tools/fun_stats.py`) |
 
+## Phase 3 decisions (user, 2026-11-28, third round: answers to the phase 1 findings)
+
+1. **A strong Britain is historical.** Instead of weakening it, give France (and Spain) a way to distract it: **the Americas**, an off-map colonial theatre that Britain must spend fleets to protect and France and Spain can raid. Implemented as the off-map sea **West Indies** (no coasts; lanes to the North Atlantic and the Iberian Atlantic), a colonial trade zone paying 2 to a controller with any port anywhere (scenario field `colonies`). With colonies in play, Britain's North Atlantic fleet starts there (`ShipStart.colonial_sea`). Rule `scenario_rules.colonies` (off by default; see the phase 3 measurements for the recommendation).
+2. **Games don't end because play is too grand-strategic.** Make battles more decisive, as rule options measured with victory cities: **stronger marshals** (`marshals.battle_dice`: extra melee dice hitting on 2, per level the marshal has gained, for the attacking lead marshal and the defending marshal) and **dead marshals stay dead** (`marshals.dead_stay_dead`: a marshal killed in battle never returns; a captured one still does).
+3. **Britain being invaded is ahistorical, but the user likes it:** it stops Britain crushing every game. Kept; no change.
+4. **Fragile minors are fine for now.** Diplomacy and penalties for outright annexation will change this later. No change (the sturdier-minors suggestions are dropped).
+5. **Trade must count:** agents value trade zones. Greedy's fleet job "hold or raid trade" (`trade_weight`), a learned-evaluation feature `trade_share` (weight 0 until a refit), and optionally trade in the victory scoring (`scenario_rules.trade_vp`: VP per trade zone collected).
+6. **Reform:** make it a decision, either by **higher costs** (`scenario_rules.reform_cost_factor`) or by **risk**: pay the cost, then a roll decides success (`scenario_rules.reform_success`; on a failure the points are lost and the reform can be tried again).
+7. **Victory cities (phase 3), as in section 3:** 16 cities, sudden death at 9 VP held at the end of a round, a 30-round limit with VP first in the tie-break, `EndReason::Victory` counted as decisive. **Capitals count 1 VP** like any city.
+
 ## Decisions (user, 2026-11-28, two rounds) and what's still open
 
 Decided, provisionally until playtesting (full text in `plan.md`):

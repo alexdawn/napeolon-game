@@ -82,7 +82,8 @@ This is the state right after territories are dealt and before any decision.
 - `nations`: per seat, `{name, colour}` plus `"minor": true` for a minor power. Viewers name and colour seats by it.
 - `marshal_names`: names by marshal id (marshal ruleset).
 - `ships`: the ships at sea at the start, `[{id, owner, kind, zone}]` (`kind` is `fleet` or `transport`; no cargo). Other setups start with none, and every ship appears with `ship_built`.
-- `trade_zones`: `[{zone, amount}]`, the sea zones that pay their controller.
+- `trade_zones`: `[{zone, amount}]`, the sea zones that pay their controller (with `scenario_rules.colonies`, the colonial zones too, e.g. the off-map West Indies).
+- `victory_cities`: `[{territory, city}]`, and `victory_vp`, the sudden-death threshold (only when victory cities are in play, `scenario_rules.victory_vp` > 0).
 
 The `result` line's `placements` leave minor powers out (major seats only), and a conquest means one major power is left. Logs without these fields are read as before.
 
@@ -153,7 +154,7 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `pursuit` | `player`, `territory`, `count`, `pursuit` | `armies[territory] -= count` (battle ruleset: losses of a retreating side, free round plus pursuit; `pursuit` of them from the pursuit dice) |
 | `retreat` | `player`, `territory`, `attacker`, `to` | none (battle ruleset: a side retreated from the battle at `territory`; defending armies withdraw to `to` with `army_moved`, attackers stay home) |
 | `reinforcements_lost` | `player`, `count` | none (units that could not be mustered anywhere) |
-| `reformed` | `player`, `cost` | none (scenario: the reform was bought; the penalty is gone from the next turn's income) |
+| `reformed` | `player`, `cost`, optional `failed` (true) | none (scenario: the reform was bought; the penalty is gone from the next turn's income. With `failed`, a risky reform (`scenario_rules.reform_success`) that didn't take: the points are spent and the penalty stays) |
 | `trade_income` | `player`, `zone`, `amount` | none (scenario: right after `turn_started`, one per trade zone the player controls and has a coast on; already part of `reinforcements`) |
 | `attrition` | `player`, `territory`, `count` | `armies[territory] -= count` (forage ruleset). Where it appears depends on `rules.forage.attrition_timing`: `start_of_turn` (default) in the action that ended the previous turn, just before that player's `turn_started`; `end_of_turn` in the player's own `fortify`/`end_turn` action, before the card draw; `end_of_round` in the last seat's ending action, for every living player in seat order, before the next round's `turn_started` |
 
@@ -254,6 +255,6 @@ Games on a map with sea zones (see `docs/rules-naval.md`) write `"version": 2, "
 {"type":"result","reason":"conquest","winner":0,"placements":[0,2,1],"turns":187,"rounds":63}
 ```
 
-- `reason` is either `conquest` or `turn_limit`.
+- `reason` is `conquest`, `turn_limit` or `victory` (victory cities: a major power held `victory_vp` VP at the end of a round; `winner` is set, and placements go by VP, then territories, then armies).
 - `placements` lists seats from first place to last (major powers only in a scenario game).
 - `winner` is null if the game ended at the turn limit.

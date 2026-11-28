@@ -519,7 +519,11 @@ impl MctsAgent {
                 (self.cfg.w_regions, reg)
             }
         };
-        let wsum = self.cfg.w_territory + self.cfg.w_armies + self.cfg.w_income + w_reg;
+        // Victory cities (scenarios): VP share, weighted like income (no extra config, so
+        // other games evaluate as before).
+        let vp_total = s.vp_total() as f64;
+        let w_vp = if vp_total > 0.0 { self.cfg.w_income } else { 0.0 };
+        let wsum = self.cfg.w_territory + self.cfg.w_armies + self.cfg.w_income + w_reg + w_vp;
         (0..np)
             .map(|p| {
                 // Minor powers (scenarios) are not a side that can win.
@@ -530,6 +534,7 @@ impl MctsAgent {
                 (self.cfg.w_territory * st.territories[p] as f64 / tt
                     + self.cfg.w_armies * (st.armies[p] as f64 + card_armies.get(p).copied().unwrap_or(0.0)) / ta
                     + self.cfg.w_income * st.income[p] as f64 / ti
+                    + if w_vp > 0.0 { w_vp * s.vp(p as PlayerId) as f64 / vp_total } else { 0.0 }
                     + r)
                     / wsum
             })
