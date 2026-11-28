@@ -390,6 +390,36 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
 
 **Update (2026-11-28, third round, answers to the phase 1 measurements):** a strong Britain is historical, so add a distraction (the Americas) rather than weaken it; make battles more decisive (stronger marshals, dead marshals stay dead) and measure with victory cities; keep invasions of Britain; minors stay fragile until diplomacy; agents must value trade (greedy job, eval feature, maybe trade VP); reform costlier or risky. Capitals count 1 VP. Implemented as rule options in phase 3 (`docs/europe.md`, "Phase 3 decisions"; measurements and recommendations in `docs/notes.md`, "Europe 1805: phase 3").
 
+**Update (2026-11-28, fourth round, answers to phase 3; being built in phase 4 on branch `europe`):**
+- The Americas are reverted for now. France distracting Britain is still wanted later.
+- Reform costs stay as they are, with a 90% success roll in the preset: the real choice is how quickly to push reform, not whether to.
+- Dead marshals stay dead, in the preset, for the tension it adds.
+- VP becomes the game-length option: short, middle, or total domination.
+- New: domestic unrest for Britain. Britain must pay, or home territories revolt to a rebel seat, echoing the fear of a French-style revolution in Britain.
+
+**Phase 5 (queued): helping the powers in the middle (Austria, Prussia).** Option names are provisional.
+1. **Reform after defeat** (historical: Prussia after Jena, under Scharnhorst and Gneisenau, with the Landwehr; Austria after 1805, under Archduke Charles).
+   - Losing the capital, or a large defeat, unlocks a cheap reform that gives income and/or militia.
+   - It is a catch-up mechanic that reuses the reform machinery.
+2. **Historical starting relationships.**
+   - A rule option, historical or ahistorical, that seeds the AIs' starting β from historical ties and recent history.
+   - Examples: Austria and Prussia mildly friendly (shared German culture); the Third Coalition partners (Britain, Austria, Russia) friendly; Britain and France hostile; Spain friendly to France.
+   - The β values then evolve under the normal attitude rules.
+   - The scenario data holds the matrix, and a human-facing summary should show it.
+3. **British subsidies.**
+   - Britain may pay part of its income to another major, as historical British gold for the coalitions did.
+   - It gives Britain's surplus a use and moves strength to the middle.
+   - Agents subsidise allies they are friendly towards (high β) who are fighting the leader.
+- If the middle still collapses: fortress cities and mountain borders as defence bonuses (Magdeburg, Olmütz, Mainz, the Quadrilateral, Bohemia, the Alps), then interior lines (longer moves inside home territory).
+- Not adopted: better troop quality (unhistorical: Prussia's army in 1806 was outdated) and levée en masse (too static).
+
+**Cards (user, 2026-11-28, leaning towards):** remove the Risk card system from the Europe game: it is too gamey and swingy for a Shogun / Axis & Allies style. Possibly keep a toned-down bonus as **random events** instead (for example a good harvest, a mutiny, a windfall, bad weather), small and readable rather than a growing card hand. To do:
+- a `cards: off` rule option (the engine has no such option yet: `CardBonus` is only Escalating or Fixed);
+- measure Europe without cards (game length, balance);
+- design events as a separate small system.
+
+Difficulty calibration and the learned evaluation assume cards, so redo both for Europe once this lands. The standard Risk-style maps keep fixed cards until mercenaries or events replace them.
+
 **To playtest:**
 - per-nation balance (target 0.35–0.65 mean placement);
 - VP sudden death at 9 of 16 and the 30-round limit;
