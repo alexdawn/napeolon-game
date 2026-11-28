@@ -10,6 +10,7 @@ var failures := 0
 var checks := 0
 var runs_dir := ""
 var naval_acts := [0]
+var nap_acts := {}
 
 
 func check(ok: bool, what: String) -> void:
@@ -31,6 +32,17 @@ func has_seed(v: Variant) -> bool:
 	return false
 
 
+## The first Button under `node` whose text starts with `prefix` (or null).
+func find_button(node: Node, prefix: String) -> Button:
+	for c in node.get_children():
+		if c is Button and (c as Button).text.begins_with(prefix) and not (c is CheckBox):
+			return c
+		var b := find_button(c, prefix)
+		if b != null:
+			return b
+	return null
+
+
 ## One frame of the play scene, without waiting for the renderer.
 func tick(scene: Node, dt := 1.0) -> void:
 	scene.poll_once()
@@ -43,6 +55,84 @@ func tick(scene: Node, dt := 1.0) -> void:
 func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) -> bool:
 	var p: Dictionary = scene.prompt
 	var phase := str(p.phase)
+	# Napoleonic (M6): level-ups, battles, joining, raising, marches.
+	if not (p.get("level_ups", []) as Array).is_empty() and rng.randf() < 0.7:
+		var lb := find_button(scene.prompt_box, "+")
+		if lb != null:
+			lb.pressed.emit()
+			nap_acts["level_up"] = nap_acts.get("level_up", 0) + 1
+			return true
+	if phase == "join":
+		var jb := find_button(scene.prompt_box, "Join with")
+		if jb != null and rng.randf() < 0.6:
+			jb.pressed.emit()
+			nap_acts["join"] = nap_acts.get("join", 0) + 1
+		else:
+			scene.confirm()
+		return true
+	if phase == "battle":
+		var rb := find_button(scene.prompt_box, "Retreat")
+		if rb != null and rng.randf() < 0.25:
+			rb.pressed.emit()
+			nap_acts["retreat"] = nap_acts.get("retreat", 0) + 1
+		else:
+			scene.confirm()
+			nap_acts["press_on"] = nap_acts.get("press_on", 0) + 1
+		return true
+	if phase in ["reinforce", "place_after_trade"] and p.get("raise") != null and (p.get("trade") == null or not p.trade.get("forced", false)):
+		var sites: Array = p.raise.sites
+		var site: int = int(sites[rng.randi() % sites.size()].territory)
+		scene.click_territory(site)
+		var before: int = scene.steps
+		var pick := rng.randf()
+		var b: Button = null
+		if pick < 0.25:
+			b = find_button(scene.prompt_box, "Cavalry")
+		elif pick < 0.4:
+			b = find_button(scene.prompt_box, "Artillery")
+		if b != null:
+			b.pressed.emit()
+			nap_acts["raise"] = nap_acts.get("raise", 0) + 1
+		else:
+			scene.place_count.value = scene.place_count.max_value
+			scene.confirm()
+		if scene.prompt == null or scene.steps != before:
+			return true
+		scene.cancel()
+		if p.get("place") != null:
+			scene.click_territory(int(p.place.territories[0]), true)
+			return true
+	if phase == "attack" and not (p.get("marches", []) as Array).is_empty() and rng.randf() < 0.6 and attacks.get("m%d" % int(p.turn), 0) < 6:
+		attacks["m%d" % int(p.turn)] = attacks.get("m%d" % int(p.turn), 0) + 1
+		var m: Dictionary = p.marches[rng.randi() % (p.marches as Array).size()]
+		scene.click_territory(int(m.from))
+		if scene.sel_army < 0:
+			var ab := find_button(scene.prompt_box, "Army: ")
+			if ab != null:
+				ab.pressed.emit()
+		if scene.sel_army >= 0 and not scene._march(scene.sel_army).is_empty():
+			var mm: Dictionary = scene._march(scene.sel_army)
+			var tt: Dictionary = mm.to[rng.randi() % (mm.to as Array).size()]
+			var before: int = scene.steps
+			scene.click_territory(int(tt.to))
+			if tt.attack:
+				scene.confirm()
+				nap_acts["march_attack"] = nap_acts.get("march_attack", 0) + 1
+			else:
+				nap_acts["march"] = nap_acts.get("march", 0) + 1
+			if scene.prompt == null or scene.steps != before:
+				return true
+		scene.cancel()
+		scene.cancel()
+	if phase == "occupy" and p.occupy.get("kinds") != null and rng.randf() < 0.5:
+		scene.by_type = true
+		scene._rebuild_prompt()
+		scene.confirm()
+		if scene.prompt == null:
+			nap_acts["occupy_units"] = nap_acts.get("occupy_units", 0) + 1
+			return true
+		scene.by_type = false
+		scene._rebuild_prompt()
 	var tr = p.get("trade")
 	if tr != null and (tr.get("forced", false) or p.get("place") == null) and not (tr.sets as Array).is_empty():
 		return scene.act({"kind": "trade_cards", "cards": Array(tr.sets[0].cards)}) == ""
@@ -104,8 +194,15 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 			if rng.randf() < 0.5:
 				scene.confirm()  # blitz
 			else:
-				var row: Node = scene.prompt_box.get_child(0)
-				(row.get_child(0) as Button).pressed.emit()  # 1 die
+				var one := find_button(scene.prompt_box, "1 die")
+				if one != null:
+					one.pressed.emit()
+				else:
+					scene.confirm()
+			if scene.prompt != null:
+				scene.cancel()
+				scene.cancel()
+				scene.end_phase()
 			return true
 		"occupy":
 			scene.confirm()
@@ -339,6 +436,53 @@ func _initialize() -> void:
 			continue
 		human_move(scene, rng, attacks)
 	check(grouped, "a two-ship group sails with one click and stays selected")
+
+	# 3c. Napoleonic (M6): armies, battles, joining, unit types, forage, through the scene.
+	scene.set_speed(scene.SPEEDS.size() - 1)
+	var nap_rules := {"marshals": {"enabled": true}, "battles": {"enabled": true}, "units": {"enabled": true},
+		"forage": {"enabled": true}, "max_rounds": 14}
+	nap_acts = {}
+	for seed in [31, 32]:
+		err = scene.start({"map": "maps/twin-seas.json", "seed": seed, "rules": nap_rules,
+			"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}, {"type": "ai", "spec": "greedy"}]}, runs_dir)
+		check(err == "", "Napoleonic game starts: %s" % err)
+		acted = drive(scene, seed)
+		check(scene.finished and scene.game_error == "", "Napoleonic game %d finished (%s, %d human actions)" % [seed, scene.game_error, acted])
+		var nrl2 := ReplayLog.open(scene._log_path(), repo)
+		check(nrl2.is_ok() and nrl2.turn_ends_mismatched() == 0, "Napoleonic log replays: %s" % nrl2.get_error())
+	for k in ["march", "march_attack", "press_on", "raise"]:
+		check(nap_acts.get(k, 0) > 0, "human Napoleonic actions through the scene include %s: %s" % [k, nap_acts])
+	# The forage overlay takes the prompt's limits.
+	scene.set_forage(true)
+	check(scene.view.badges.forage.size() == scene.data.territory_count(), "forage overlay has a limit per territory")
+	scene.set_forage(false)
+	check(scene.view.badges.forage.is_empty(), "forage overlay off")
+	scene.show_rules()
+	check(scene.rules_dialog != null and scene.rules_dialog.visible, "rules help opens")
+	scene.rules_dialog.hide()
+
+	# 3d. The Europe 1805 preset: the human plays France; VP column, nations, battles.
+	var eseats := [{"type": "human", "name": "Ann"}]
+	for i in int(europe.scenarios[0].majors) - 1:
+		eseats.append({"type": "ai", "spec": "greedy"})
+	err = scene.start({"map": europe.file, "seed": 41, "rules": {"preset": "napoleonic-europe-short"}, "seats": eseats}, runs_dir)
+	check(err == "", "Europe game starts: %s" % err)
+	var eframes := 0
+	var erng := RandomNumberGenerator.new()
+	erng.seed = 4
+	var eacts := 0
+	var eatt := {}
+	while eframes < 200000 and eacts < 60 and not (scene.finished and scene.shown == scene.steps):
+		eframes += 1
+		tick(scene)
+		if scene.can_act():
+			if human_move(scene, erng, eatt):
+				eacts += 1
+		else:
+			OS.delay_msec(1)
+	check(eacts >= 20 and scene.game_error == "", "Europe: the human made %d moves (%s)" % [eacts, scene.game_error])
+	check(scene._has_vp and scene.legend.columns == 6 and str(scene.names[0]).begins_with("France"), "Europe: VP column and nation names (%s)" % scene.names[0])
+	scene.abandon()
 
 	# 4. Abandon: the game thread stops, the session says so, the log stays.
 	err = scene.start({"map": "maps/twin-seas.json", "seed": 13,

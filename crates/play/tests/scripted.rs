@@ -266,13 +266,17 @@ fn setup_errors() {
     let start = |map: &str, seats: Vec<SeatSpec>, rules: Option<Value>| {
         Session::start("x".into(), &root, &NewGame { map: map.into(), seats, seed: Some(1), rules, attitudes: Default::default() }, None).map(|_| ())
     };
-    // Naval maps are playable; the marshal, forage and battle rulesets are not offered.
+    // Naval maps are playable; so are the Napoleonic rules (the prompt carries their fields,
+    // for the Godot client) and the Europe scenario with all its seats.
     start("maps/twin-seas-naval.json", vec![human("a"), ai("greedy")], None).unwrap();
     start("maps/twin-seas-naval.json", vec![human("a"), ai("greedy")], Some(json!({"naval": {"fleet_cost": 4}}))).unwrap();
-    for key in ["marshals", "forage", "battles"] {
-        let e = start("maps/gen-1-42.json", vec![human("a"), ai("greedy")], Some(json!({key: {}}))).unwrap_err();
-        assert_eq!(e.field.as_deref(), Some("rules"), "{key}: {e}");
+    for key in ["marshals", "forage", "battles", "units"] {
+        start("maps/gen-1-42.json", vec![human("a"), ai("greedy")], Some(json!({key: {"enabled": true}}))).unwrap();
     }
+    start("maps/europe-naval.json", vec![human("a"), ai("greedy"), ai("greedy"), ai("greedy"), ai("greedy"), ai("greedy"), ai("greedy")],
+        Some(json!({"preset": "napoleonic-europe"}))).unwrap();
+    let e = start("maps/gen-1-42.json", vec![human("a"), ai("greedy")], Some(json!({"marshal": {}}))).unwrap_err();
+    assert_eq!(e.field.as_deref(), Some("rules"), "{e}");
     let e = start("maps/gen-1-42.json", vec![human("a"), ai("greedy:bogus=1")], None).unwrap_err();
     assert_eq!(e.field.as_deref(), Some("seat 2"));
     let e = start("maps/gen-1-42.json", vec![human("a"), ai("nope")], None).unwrap_err();

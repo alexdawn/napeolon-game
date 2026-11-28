@@ -91,6 +91,12 @@ pub fn parse_rules(v: Option<&Value>) -> Result<RulesConfig, String> {
     // Scenario options on top of a preset: the game length, unrest and the other options.
     known["scenario_rules"] = json!({});
     known["scenario"] = json!(null);
+    // Sections serialised only when not default (the Napoleonic rules, nation mechanics).
+    for k in ["marshals", "battles", "units", "forage", "nations"] {
+        if known.get(k).is_none() {
+            known[k] = json!({});
+        }
+    }
     for k in obj.keys() {
         if known.get(k).is_none() {
             return Err(format!("unknown rules field '{k}'"));
@@ -309,7 +315,9 @@ impl Session {
             }
         }
         let n = req_seats.len();
-        if !(2..=16).contains(&n) {
+        // Scenarios bring their own seats (major and minor powers, rebels).
+        let max = if rules.setup == engine::rules::SetupMode::Scenario { engine::game::MAX_PLAYERS } else { 16 };
+        if !(2..=max).contains(&n) {
             return Err(SetupError::new(Some("seats".into()), "2 to 8 players are supported"));
         }
         if n > map.num_territories() {

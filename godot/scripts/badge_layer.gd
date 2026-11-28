@@ -23,6 +23,8 @@ var changed := {}  # territory -> true
 var cavalry := PackedInt32Array()  # empty without unit types
 var artillery := PackedInt32Array()
 var marshals := {}  # territory -> {"names": PackedStringArray, "colour": Color}
+## Play (M6): forage limits per territory for the overlay (empty: off).
+var forage := PackedInt32Array()
 ## Play: rings around badges, territory -> Color (sources, targets, the selection).
 var rings := {}
 var offset_px := Vector2.ZERO  # from the label point, in screen pixels
@@ -48,6 +50,11 @@ func clear() -> void:
 
 ## Cavalry and artillery per territory (infantry is the rest of the count); empty arrays hide
 ## the unit bars.
+func set_forage(f: PackedInt32Array) -> void:
+	forage = f
+	queue_redraw()
+
+
 func set_rings(r: Dictionary) -> void:
 	rings = r
 	queue_redraw()
@@ -112,6 +119,12 @@ func _draw() -> void:
 			HORIZONTAL_ALIGNMENT_LEFT, -1, FONT_PX, fg)
 		if t < cavalry.size() and counts[t] > 0 and cavalry[t] + artillery[t] > 0:
 			_unit_bar(r, unit_mix(t))
+		if t < forage.size():
+			var ft := "≤%d" % forage[t]
+			var fcol := Color("#e34948") if counts[t] > forage[t] else Color("#2a6d3c")
+			var fs := font.get_string_size(ft, HORIZONTAL_ALIGNMENT_CENTER, -1, 10)
+			draw_rect(Rect2(-r - fs.x - 6, -6, fs.x + 4, 12), Color(1, 1, 1, 0.85))
+			draw_string(font, Vector2(-r - fs.x - 4, 4), ft, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, fcol)
 		if marshals.has(t):
 			_marshal_marker(r, marshals[t], font)
 			_army_pill(r, marshals[t], font, t < cavalry.size() and cavalry[t] + artillery[t] > 0)

@@ -14,6 +14,13 @@
 ## Naval maps (M5): click a sea to select your ships there as one group (untick ships to split
 ## it), then a ringed sea to sail the group, a green coast to load, or a coast to unload or land
 ## (with the odds). Build ships in the reinforce phase by clicking a ringed sea.
+##
+## Napoleonic rules (M6): click a territory with your army (gold ring) to select it, then a
+## green territory to march or a red one to attack (odds and both sides' units shown first).
+## Battles and joining get their own panel (press on, retreat, join with an army). With unit
+## types, a placement click selects the territory and offers infantry, cavalry and artillery;
+## occupy and fortify have a "By type" mix. G toggles the forage overlay, H the rules help.
+## Scenario turns add reform, appeasing unrest and subsidies to the reinforce panel.
 extends Node2D
 
 const RecentLogsScript := preload("res://scripts/recent_logs.gd")
@@ -63,6 +70,16 @@ var sel_ships: Array = []  # ship ids
 var sel_land := -1  # unload / landing target awaiting confirmation
 var sel_load := -1  # territory to load from, awaiting a count
 var pending: Array = []
+## Napoleonic (M6): the selected army (marshal id), the forage overlay, typed counts.
+var sel_army := -1
+var forage_on := false
+var _forage := PackedInt32Array()
+var _marshal_names := PackedStringArray()
+var _cities := {}
+var _has_vp := false
+var by_type := false
+var type_spins: Array = []
+var rules_dialog: AcceptDialog
 var _acc := 0.0
 var _ui_prompt_id := -2
 var _board := false
@@ -206,6 +223,11 @@ func _setup_board() -> void:
 	names = PackedStringArray()
 	for p in hd.players:
 		names.append(p.label)
+	_marshal_names = hd.marshal_names
+	_cities.clear()
+	for vc in hd.victory_cities:
+		_cities[int(vc.territory)] = vc.city
+	_has_vp = not _cities.is_empty()
 	_build_legend()
 	_draw_position(0)
 	status.text = "%s · %s · %d players · log %s" % [data.get_name(), hd.ruleset, session.player_count(), session.log_file()]
@@ -308,9 +330,38 @@ func _draw_position(p: int) -> void:
 		badge_cols.append(c.darkened(0.12))
 	view.set_badges(state.armies, badge_cols, session.changed(p))
 	view.badges.set_units(state.cavalry, state.artillery)
+	view.badges.set_marshals(_marshal_markers())
 	view.trail.set_marks(session.marks(p), seat_colours)
 	view.ships.set_ships(state.ships, seat_colours)
 	_update_legend()
+
+
+## territory -> {names, colour, units} for the marshal markers and army pills.
+func _marshal_markers() -> Dictionary:
+	var out := {}
+	for m in state.marshals:
+		if m.get("territory") == null:
+			continue
+		var t := int(m.territory)
+		if not out.has(t):
+			out[t] = {"names": PackedStringArray(), "colour": seat_colour(int(m.get("owner", -1)))}
+		out[t].names.append(marshal_name(int(m.id)))
+		if m.get("units") != null and int(m.units) > 0:
+			if not out[t].has("units"):
+				out[t]["units"] = PackedInt32Array()
+			out[t].units.append(int(m.units))
+	return out
+
+
+func marshal_name(id: int) -> String:
+	if id >= 0 and id < _marshal_names.size() and _marshal_names[id] != "":
+		return _marshal_names[id]
+	return "Army %d" % id
+
+
+func set_forage(on: bool) -> void:
+	forage_on = on
+	view.badges.set_forage(_forage if on else PackedInt32Array())
 
 
 func show_cover(seat: int) -> void:
@@ -378,6 +429,9 @@ func _update_prompt_ui() -> void:
 		return
 	sel_from = -1
 	sel_to = -1
+	by_type = false
+	if sel_army >= 0 and _march(sel_army).is_empty():
+		sel_army = -1
 	sel_land = -1
 	sel_load = -1
 	if _group_ships(sel_zone).is_empty() and _build_zone(sel_zone).is_empty():
@@ -435,23 +489,35 @@ func _rebuild_prompt() -> void:
 	var who := names[int(p.seat)] if int(p.seat) < names.size() else "?"
 	prompt_title.text = "%s · %s" % [who, PHASE_TITLES.get(phase, phase)]
 	_fill_hand(p)
+	if p.has("forage"):
+		_forage = PackedInt32Array(p.forage)
+		if forage_on:
+			view.badges.set_forage(_forage)
 	match phase:
 		"setup_place", "reinforce", "place_after_trade", "forced_trade":
 			if sel_zone >= 0 and _build_zone(sel_zone).size() > 0:
 				_prompt_build(p)
+			elif sel_from >= 0 and p.get("raise") != null:
+				_prompt_recruit(p)
 			else:
 				_prompt_place(p)
+			_prompt_nation(p)
 		"attack":
 			if sel_zone >= 0:
 				_prompt_group(p)
+			elif sel_army >= 0:
+				_prompt_army(p)
 			else:
 				_prompt_attack(p)
 		"occupy":
 			_prompt_occupy(p)
 		"fortify":
 			_prompt_fortify(p)
+		"battle", "join":
+			_prompt_battle(p)
 		_:
 			prompt_hint.text = "This phase (%s) is not playable here yet." % phase
+	_prompt_level_ups(p)
 	var ce = p.get("can_end")
 	if ce != null:
 		end_btn.text = "End attacks (E)" if ce == "end_attack" else "End turn (E)"
@@ -502,8 +568,13 @@ func _prompt_place(p: Dictionary) -> void:
 		prompt_hint.text = "Trade a set of cards." if p.get("trade") != null else ""
 		return
 	prompt_hint.text = "%d armies to place. Click a territory with a ring (shift-click: 1)." % int(p.pool)
+	if p.get("raise") != null:
+		prompt_hint.text = "%d points to spend. Click a ringed territory to place infantry or raise cavalry (%d) and artillery (%d); shift-click places 1 infantry." % [
+			int(p.pool), int(p.raise.cavalry_cost), int(p.raise.artillery_cost)]
 	if p.get("build") != null and not (p.build.zones as Array).is_empty():
 		prompt_hint.text += "\nShips: click a ringed sea to build (fleet %d, transport %d points)." % [int(p.build.fleet_cost), int(p.build.transport_cost)]
+	if p.get("raise") != null:
+		return
 	var row := HBoxContainer.new()
 	prompt_box.add_child(row)
 	var l := Label.new()
@@ -521,6 +592,8 @@ func _prompt_attack(p: Dictionary) -> void:
 		prompt_hint.text = "Pick a territory to attack from (gold rings), or end attacks."
 		if not _own_ship_zones().is_empty():
 			prompt_hint.text += "\nShips: click a sea with your ships to select them."
+		if not (p.get("marches", []) as Array).is_empty():
+			prompt_hint.text = "Pick an army or a garrison to attack from (gold rings), or end attacks."
 		return
 	var a := _attack_from(sel_from)
 	if sel_to < 0:
@@ -550,7 +623,12 @@ func _prompt_attack(p: Dictionary) -> void:
 func _prompt_occupy(p: Dictionary) -> void:
 	var o: Dictionary = p.occupy
 	prompt_hint.text = "Move armies from %s into %s." % [data.territory_name(int(o.from)), data.territory_name(int(o.to))]
-	_count_row(int(o.min), int(o.max), int(o.max), "Move", func(n): act({"kind": "occupy", "count": n}))
+	if o.get("kinds") != null and by_type:
+		_typed_row(o.kinds, int(o.min), int(o.max), "Move", func(k): act({"kind": "occupy_units", "units": k}))
+	else:
+		_count_row(int(o.min), int(o.max), int(o.max), "Move", func(n): act({"kind": "occupy", "count": n}))
+	if o.get("kinds") != null:
+		_by_type_toggle()
 
 
 func _prompt_fortify(p: Dictionary) -> void:
@@ -562,7 +640,17 @@ func _prompt_fortify(p: Dictionary) -> void:
 		prompt_hint.text = "%s: pick where to move (green rings). Esc cancels." % data.territory_name(sel_from)
 		return
 	prompt_hint.text = "Fortify %s from %s." % [data.territory_name(sel_to), data.territory_name(sel_from)]
-	_count_row(1, int(f.max), int(f.max), "Fortify", func(n): act({"kind": "fortify", "from": sel_from, "to": sel_to, "count": n}))
+	var mx := int(f.max)
+	var maxes: Array = f.get("maxes", [])
+	var i := (f.to as Array).find(sel_to)
+	if i >= 0 and i < maxes.size():
+		mx = int(maxes[i])
+	if f.get("kinds") != null and by_type:
+		_typed_row(f.kinds, 1, mx, "Fortify", func(k): act({"kind": "fortify_units", "from": sel_from, "to": sel_to, "units": k}))
+	else:
+		_count_row(1, mx, mx, "Fortify", func(n): act({"kind": "fortify", "from": sel_from, "to": sel_to, "count": n}))
+	if f.get("kinds") != null:
+		_by_type_toggle()
 	prompt_box.add_child(_cancel_button())
 
 
@@ -618,10 +706,31 @@ func _update_rings() -> void:
 			if pl != null:
 				for t in pl.territories:
 					r[int(t)] = RING_FRIEND
+			if prompt.get("raise") != null:
+				for site in prompt.raise.sites:
+					r[int(site.territory)] = RING_FRIEND
+			if sel_from >= 0:
+				r[sel_from] = RING_SELECTED
+		"battle", "join":
+			var b = prompt.get("battle")
+			if b != null:
+				r[int(b.from)] = RING_SELECTED
+				r[int(b.to)] = RING_TARGET
+				for j in b.get("join", []):
+					r[int(j.territory)] = RING_SOURCE
+		"attack" when sel_army >= 0:
+			var m := _march(sel_army)
+			for t in m.get("to", []):
+				r[int(t.to)] = RING_TARGET if t.attack else RING_FRIEND
+			r[int(m.get("from", 0))] = RING_SELECTED
+			if sel_to >= 0:
+				r[sel_to] = RING_SELECTED
 		"attack":
 			if sel_from < 0:
 				for a in prompt.get("attack", []):
 					r[int(a.from)] = RING_SOURCE
+				for m in prompt.get("marches", []):
+					r[int(m.from)] = RING_SOURCE
 			else:
 				for t in _attack_from(sel_from).get("to", []):
 					r[int(t)] = RING_TARGET
@@ -914,6 +1023,335 @@ func queue_actions(acts: Array) -> void:
 		pending = rest
 
 
+# ------------------------------------------------------------------------- Napoleonic (M6)
+
+
+func _march(id: int) -> Dictionary:
+	if prompt == null:
+		return {}
+	for m in prompt.get("marches", []):
+		if int(m.marshal) == id:
+			return m
+	return {}
+
+
+static func kinds_text(k) -> String:
+	if k == null:
+		return ""
+	return "%di %dc %da" % [int(k[0]), int(k[1]), int(k[2])]
+
+
+## Attack phase: a click on an own territory with armies selects one (several: a list); with
+## an army selected, a click on a target marches (friendly) or asks to confirm (attack).
+func _army_click(t: int) -> bool:
+	if sel_army >= 0:
+		var m := _march(sel_army)
+		for tt in m.get("to", []):
+			if int(tt.to) == t:
+				if tt.attack:
+					sel_to = t
+					_rebuild_prompt()
+				else:
+					act({"kind": "march_army", "marshal": sel_army, "to": t})
+				return true
+	var here := []
+	for m in prompt.get("marches", []):
+		if int(m.from) == t:
+			here.append(m)
+	if here.is_empty():
+		return false
+	sel_zone = -1
+	sel_from = -1
+	sel_to = -1
+	if here.size() == 1 and _attack_from(t).is_empty():
+		sel_army = int(here[0].marshal)
+	else:
+		# Several choices: show them as buttons.
+		sel_army = -1
+		_rebuild_prompt()
+		prompt_hint.text = "%s: which force?" % data.territory_name(t)
+		for m in here:
+			var b := Button.new()
+			b.text = "Army: %s (%d · %s)" % [marshal_name(int(m.marshal)), int(m.units), kinds_text(m.kinds)]
+			var id := int(m.marshal)
+			b.pressed.connect(func():
+				sel_army = id
+				_rebuild_prompt())
+			prompt_box.add_child(b)
+		var a := _attack_from(t)
+		if not a.is_empty():
+			var g := Button.new()
+			g.text = "Garrison attack (%d units)" % int(a.get("units", 0))
+			g.pressed.connect(func():
+				sel_army = -1
+				sel_from = t
+				_rebuild_prompt())
+			prompt_box.add_child(g)
+		return true
+	_rebuild_prompt()
+	return true
+
+
+func _prompt_army(p: Dictionary) -> void:
+	var m := _march(sel_army)
+	if m.is_empty():
+		sel_army = -1
+		_prompt_attack(p)
+		return
+	var sheet := Label.new()
+	sheet.text = "%s at %s: %d units (%s)\nMarches left %d · movement %d · supply %d · wins %d" % [marshal_name(sel_army),
+		data.territory_name(int(m.from)), int(m.units), kinds_text(m.kinds), int(m.moves_left), int(m.movement), int(m.supply), int(m.wins)]
+	sheet.autowrap_mode = TextServer.AUTOWRAP_WORD
+	prompt_box.add_child(sheet)
+	if sel_to < 0:
+		prompt_hint.text = "Click a green territory to march, a red one to attack. Esc deselects."
+		var lines := PackedStringArray()
+		for t in m.to:
+			if t.attack:
+				lines.append("⚔ %s: %d%% (%d vs %d)" % [data.territory_name(int(t.to)), roundi(float(t.odds.p_win) * 100),
+					_sum(t.odds.attackers), _sum(t.odds.defenders)])
+			else:
+				lines.append("→ %s%s" % [data.territory_name(int(t.to)), " (−%d attrition)" % int(t.attrition) if int(t.get("attrition", 0)) > 0 else ""])
+		var l := Label.new()
+		l.text = "\n".join(lines)
+		l.add_theme_font_size_override("font_size", 13)
+		prompt_box.add_child(l)
+	else:
+		var target := {}
+		for t in m.to:
+			if int(t.to) == sel_to:
+				target = t
+		var o: Dictionary = target.get("odds", {})
+		prompt_hint.text = "Attack %s with %s: %d%% to win if every army in reach joins.\nYours %s vs theirs %s." % [
+			data.territory_name(sel_to), marshal_name(sel_army), roundi(float(o.get("p_win", 0.0)) * 100),
+			kinds_text(o.get("attackers")), kinds_text(o.get("defenders"))]
+		var row := HBoxContainer.new()
+		prompt_box.add_child(row)
+		var b := Button.new()
+		b.name = "Confirm"
+		b.text = "March to battle (Enter)"
+		b.pressed.connect(func(): act({"kind": "march_army", "marshal": sel_army, "to": sel_to}))
+		row.add_child(b)
+		row.add_child(_cancel_button())
+	prompt_box.add_child(_button("Deselect army (Esc)", func():
+		sel_army = -1
+		sel_to = -1
+		_rebuild_prompt()))
+
+
+static func _sum(k) -> int:
+	return int(k[0]) + int(k[1]) + int(k[2]) if k != null else 0
+
+
+## Battle and join phases: both sides, the odds, the last round's result, and the choices.
+func _prompt_battle(p: Dictionary) -> void:
+	var b = p.get("battle")
+	if b == null:
+		prompt_hint.text = "Waiting for the battle."
+		return
+	var att := PackedStringArray()
+	for a in b.attackers:
+		att.append("%s %d" % [marshal_name(int(a.marshal)), int(a.units)])
+	var dfn := PackedStringArray()
+	for d in b.defenders:
+		dfn.append("%s %d" % [marshal_name(int(d.marshal)), int(d.units)])
+	var who: String = names[int(b.defender)] if int(b.defender) < names.size() else "?"
+	prompt_hint.text = "Battle for %s against %s%s.\nAttackers: %s (%s)\nDefenders: %s (%s)\nP(win if fought to the end): %d%%" % [
+		data.territory_name(int(b.to)), who, " · round %d" % int(b.rounds) if int(b.rounds) > 0 else "",
+		", ".join(att), kinds_text(b.attacker_kinds), ", ".join(dfn) if not dfn.is_empty() else "garrison",
+		kinds_text(b.defender_kinds), roundi(float(b.p_win) * 100)]
+	if shown > 0:
+		var last := Label.new()
+		last.text = "Last: " + str(session.line(shown).text)
+		last.autowrap_mode = TextServer.AUTOWRAP_WORD
+		last.add_theme_font_size_override("font_size", 13)
+		last.add_theme_color_override("font_color", Color(0.75, 0.75, 0.72))
+		prompt_box.add_child(last)
+	if str(p.phase) == "join":
+		for j in b.get("join", []):
+			var jb := Button.new()
+			var id := int(j.marshal)
+			jb.text = "Join with %s (%d from %s)" % [marshal_name(id), int(j.units), data.territory_name(int(j.territory))]
+			jb.pressed.connect(func(): act({"kind": "join_battle", "marshal": id}))
+			prompt_box.add_child(jb)
+		var go := Button.new()
+		go.name = "Confirm"
+		go.text = "Fight (Enter)"
+		go.pressed.connect(func(): act({"kind": "continue_battle"}))
+		prompt_box.add_child(go)
+	else:
+		var row := HBoxContainer.new()
+		prompt_box.add_child(row)
+		var on := Button.new()
+		on.name = "Confirm"
+		on.text = "Press on (Enter)"
+		on.pressed.connect(func(): act({"kind": "continue_battle"}))
+		row.add_child(on)
+		if b.get("can_retreat", false):
+			var rt := Button.new()
+			rt.text = "Retreat"
+			rt.pressed.connect(func(): act({"kind": "retreat_battle"}))
+			row.add_child(rt)
+
+
+## Reinforce with unit types: infantry, cavalry or artillery on the selected territory.
+func _prompt_recruit(p: Dictionary) -> void:
+	var pool := int(p.pool)
+	var factor := 1
+	var site := false
+	for x in p.raise.sites:
+		if int(x.territory) == sel_from:
+			factor = int(x.factor)
+			site = true
+	prompt_hint.text = "%s: %d points. Infantry %d, cavalry %d, artillery %d per unit%s." % [data.territory_name(sel_from), pool,
+		factor, int(p.raise.cavalry_cost) * factor, int(p.raise.artillery_cost) * factor, " (away from home)" if factor > 1 else ""]
+	var row := HBoxContainer.new()
+	prompt_box.add_child(row)
+	var l := Label.new()
+	l.text = "Count"
+	row.add_child(l)
+	place_count = SpinBox.new()
+	place_count.min_value = 1
+	place_count.max_value = maxi(1, pool)
+	place_count.value = 1
+	row.add_child(place_count)
+	var brow := HBoxContainer.new()
+	prompt_box.add_child(brow)
+	var pl = p.get("place")
+	if pl != null and (pl.territories as Array).has(sel_from):
+		var cap := int(pl.max) / maxi(1, factor)
+		var bi := Button.new()
+		bi.text = "Infantry"
+		bi.name = "Confirm"
+		bi.pressed.connect(func(): act({"kind": "place", "territory": sel_from, "count": clampi(int(place_count.value), 1, maxi(1, cap))}))
+		brow.add_child(bi)
+	if site:
+		for spec in [["cavalry", int(p.raise.cavalry_cost)], ["artillery", int(p.raise.artillery_cost)]]:
+			var kind: String = spec[0]
+			var mx := pool / maxi(1, spec[1] * factor)
+			if mx < 1:
+				continue
+			var b := Button.new()
+			b.text = "%s (max %d)" % [kind.capitalize(), mx]
+			b.pressed.connect(func(): act({"kind": "raise", "territory": sel_from, "unit": kind, "count": clampi(int(place_count.value), 1, mx)}))
+			brow.add_child(b)
+	brow.add_child(_cancel_button())
+
+
+## Scenario turns: reform, appease unrest, subsidies.
+func _prompt_nation(p: Dictionary) -> void:
+	if p.get("reform") != null:
+		var b := Button.new()
+		b.text = "Reform (%d points)" % int(p.reform.cost)
+		b.tooltip_text = "Spend points on the nation's reform (it may fail)"
+		b.pressed.connect(func(): act({"kind": "reform"}))
+		prompt_box.add_child(b)
+	if p.get("appease") != null:
+		var row := HBoxContainer.new()
+		prompt_box.add_child(row)
+		var sp := SpinBox.new()
+		sp.min_value = 1
+		sp.max_value = int(p.appease.max)
+		sp.value = clampi(int(p.appease.needed), 1, int(p.appease.max))
+		var b := Button.new()
+		b.text = "Appease unrest"
+		b.tooltip_text = "%d keeps it below the revolt threshold this turn" % int(p.appease.needed)
+		b.pressed.connect(func(): act({"kind": "appease", "amount": int(sp.value)}))
+		row.add_child(b)
+		row.add_child(sp)
+	var subs: Array = p.get("subsidies", [])
+	if not subs.is_empty():
+		var row := HBoxContainer.new()
+		prompt_box.add_child(row)
+		var pick := OptionButton.new()
+		for x in subs:
+			pick.add_item(names[int(x.to)] if int(x.to) < names.size() else str(x.to))
+		var sp := SpinBox.new()
+		sp.min_value = 1
+		sp.max_value = int(subs[0].max)
+		pick.item_selected.connect(func(i): sp.max_value = int(subs[i].max))
+		var b := Button.new()
+		b.text = "Subsidy"
+		b.pressed.connect(func(): act({"kind": "subsidy", "to": int(subs[pick.selected].to), "amount": int(sp.value)}))
+		row.add_child(b)
+		row.add_child(pick)
+		row.add_child(sp)
+
+
+func _prompt_level_ups(p: Dictionary) -> void:
+	for lu in p.get("level_ups", []):
+		var row := HBoxContainer.new()
+		prompt_box.add_child(row)
+		var l := Label.new()
+		var id := int(lu.marshal)
+		l.text = "%s levels up:" % marshal_name(id)
+		row.add_child(l)
+		for sk in lu.skills:
+			var b := Button.new()
+			b.text = "+" + str(sk)
+			b.tooltip_text = "movement: one more march per turn; supply: a bigger forage train" 
+			var skill := str(sk)
+			b.pressed.connect(func(): act({"kind": "level_up", "marshal": id, "skill": skill}))
+			row.add_child(b)
+
+
+func _by_type_toggle() -> void:
+	var cb := CheckBox.new()
+	cb.text = "By type"
+	cb.button_pressed = by_type
+	cb.focus_mode = Control.FOCUS_NONE
+	cb.toggled.connect(func(on: bool):
+		by_type = on
+		_rebuild_prompt())
+	prompt_box.add_child(cb)
+
+
+## Three spin boxes (infantry, cavalry, artillery) within `avail`, total lo..hi.
+func _typed_row(avail, lo: int, hi: int, verb: String, cb: Callable) -> void:
+	var row := HBoxContainer.new()
+	prompt_box.add_child(row)
+	type_spins = []
+	var left := hi
+	for k in 3:
+		var sp := SpinBox.new()
+		sp.min_value = 0
+		sp.max_value = int(avail[k])
+		sp.value = mini(int(avail[k]), left)
+		left -= int(sp.value)
+		sp.prefix = ["i", "c", "a"][k]
+		row.add_child(sp)
+		type_spins.append(sp)
+	var b := Button.new()
+	b.name = "Confirm"
+	b.text = verb + " (Enter)"
+	b.pressed.connect(func():
+		var k := [int(type_spins[0].value), int(type_spins[1].value), int(type_spins[2].value)]
+		var n: int = k[0] + k[1] + k[2]
+		if n < lo or n > hi:
+			error_label.text = "Pick %d to %d units." % [lo, hi]
+			return
+		cb.call(k))
+	row.add_child(b)
+
+
+func show_rules() -> void:
+	if rules_dialog == null:
+		rules_dialog = AcceptDialog.new()
+		rules_dialog.title = "Rules"
+		var rt := RichTextLabel.new()
+		rt.custom_minimum_size = Vector2(720, 520)
+		rt.bbcode_enabled = false
+		var text := ""
+		for f in ["docs/rules-napoleonic.md", "docs/rules-naval.md"]:
+			var t := FileAccess.get_file_as_string(root_dir.path_join(f))
+			if t != "":
+				text += t + "\n\n"
+		rt.text = text if text != "" else "Rules files not found under " + root_dir
+		rules_dialog.add_child(rt)
+		add_child(rules_dialog)
+	rules_dialog.popup_centered()
+
+
 ## A territory was clicked (also called by tests).
 func click_territory(t: int, shift := false) -> void:
 	if not can_act() or t < 0:
@@ -923,9 +1361,20 @@ func click_territory(t: int, shift := false) -> void:
 		return
 	if phase in ["reinforce", "place_after_trade"] and sel_zone >= 0:
 		sel_zone = -1
+	if phase == "attack" and _army_click(t):
+		return
 	match phase:
 		"setup_place", "reinforce", "place_after_trade":
 			var pl = prompt.get("place")
+			if prompt.get("raise") != null and not shift:
+				# Unit types: select the territory; the panel offers infantry, cavalry, artillery.
+				var site := false
+				for x in prompt.raise.sites:
+					site = site or int(x.territory) == t
+				if site or (pl != null and (pl.territories as Array).has(t)):
+					sel_from = t
+					_rebuild_prompt()
+				return
 			if pl == null or not (pl.territories as Array).has(t):
 				return
 			var n := 1 if shift or place_count == null else int(place_count.value)
@@ -955,7 +1404,12 @@ func click_territory(t: int, shift := false) -> void:
 
 
 func cancel() -> void:
-	if sel_land >= 0 or sel_load >= 0:
+	if sel_army >= 0:
+		if sel_to >= 0:
+			sel_to = -1
+		else:
+			sel_army = -1
+	elif sel_land >= 0 or sel_load >= 0:
 		sel_land = -1
 		sel_load = -1
 	elif sel_zone >= 0:
@@ -1031,6 +1485,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_T:
 			view.trail.visible_trail = not view.trail.visible_trail
 			view.trail.queue_redraw()
+		KEY_G:
+			set_forage(not forage_on)
+		KEY_H:
+			show_rules()
 		KEY_F:
 			camera.fit()
 		_:
@@ -1060,7 +1518,18 @@ func _hover(screen_pos: Vector2) -> void:
 	var lines := PackedStringArray()
 	lines.append(data.territory_name(t))
 	lines.append("%s (+%d)" % [data.region_name(data.territory_region(t)), data.region_bonus(data.territory_region(t))])
-	lines.append("%d armies · %s" % [state.armies[t], names[o] if o < names.size() else "?"])
+	var army := "%d armies" % state.armies[t]
+	var cav: PackedInt32Array = state.cavalry
+	if not cav.is_empty():
+		army += " (%di %dc %da)" % [state.armies[t] - cav[t] - state.artillery[t], cav[t], state.artillery[t]]
+	lines.append("%s · %s" % [army, names[o] if o < names.size() else "?"])
+	var mn := view.badges.marshal_names(t)
+	if not mn.is_empty():
+		lines.append(("Army: " if mn.size() == 1 else "Armies: ") + ", ".join(mn))
+	if _cities.has(t):
+		lines.append("Victory city: %s (1 VP)" % _cities[t])
+	if forage_on and t < _forage.size():
+		lines.append("Forage: feeds %d" % _forage[t])
 	tooltip_text.text = "\n".join(lines)
 	tooltip.reset_size()
 	var p := screen_pos + Vector2(14, 14)
@@ -1077,8 +1546,11 @@ func _hover(screen_pos: Vector2) -> void:
 func _build_legend() -> void:
 	_clear(legend)
 	_legend_rows.clear()
-	legend.columns = 5
-	for head in ["", "Player", "Terr", "Armies", "Cards"]:
+	var heads := ["", "Player", "Terr", "Armies", "Cards"]
+	if _has_vp:
+		heads.append("VP")
+	legend.columns = heads.size()
+	for head in heads:
 		var l := _cell(head, head != "Player" and head != "")
 		l.add_theme_color_override("font_color", Color(0.7, 0.7, 0.68))
 		legend.add_child(l)
@@ -1093,7 +1565,7 @@ func _build_legend() -> void:
 		nl.clip_text = true
 		legend.add_child(nl)
 		var row: Array[Control] = [sw, nl]
-		for k in 3:
+		for k in (4 if _has_vp else 3):
 			var l := _cell("", true)
 			legend.add_child(l)
 			row.append(l)
@@ -1109,8 +1581,13 @@ func _update_legend() -> void:
 		(row[2] as Label).text = str(state.territories[s])
 		(row[3] as Label).text = str(state.army_totals[s])
 		(row[4] as Label).text = str(state.cards[s])
+		if row.size() > 5:
+			(row[5] as Label).text = str(state.vp[s])
+		# Seats with nothing on the board (scenario rebels before they rise) are hidden.
+		var present: bool = int(state.territories[s]) > 0 or int(state.army_totals[s]) > 0 or is_human(s)
 		for c in row:
 			c.modulate = Color(1, 1, 1, 1.0 if alive else 0.4)
+			c.visible = present
 
 
 func _cell(text: String, right: bool) -> Label:
@@ -1157,6 +1634,8 @@ func _build_ui() -> void:
 	row.add_child(speed_pick)
 	skip_btn = _button("Skip to my turn (S)", func(): skipping = true)
 	row.add_child(skip_btn)
+	row.add_child(_button("Forage (G)", func(): set_forage(not forage_on), "Armies each territory can feed (Napoleonic rules)"))
+	row.add_child(_button("Rules (H)", show_rules))
 	status = Label.new()
 	status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	status.clip_text = true
