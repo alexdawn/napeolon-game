@@ -123,7 +123,7 @@ fn reform_removes_the_penalty() {
     assert!(s.legal_actions().contains(&Action::Reform));
     let mut ev = Vec::new();
     s.apply(Action::Reform, &mut dice, &mut ev).unwrap();
-    assert!(ev.contains(&Event::Reformed { player: russia, cost: 6, failed: false }));
+    assert!(ev.contains(&Event::Reformed { player: russia, cost: 6, failed: false, reform: None, militia: 0 }));
     assert!(s.reformed[russia as usize]);
     assert_eq!(s.pool, 0);
     assert_eq!(s.phase, Phase::Attack);
@@ -401,7 +401,7 @@ fn unrest_is_off_by_default_and_rebels_sleep() {
     let britain = seat(&s, "Britain");
     let rebels = seat(&s, "Radicals");
     let sc = s.scenario.clone().unwrap();
-    assert_eq!(sc.seats(), 16);
+    assert_eq!(sc.seats(), 20);
     assert!(sc.rebels[rebels as usize] && s.is_minor(rebels));
     assert_eq!(sc.unrest[britain as usize].as_ref().unwrap().1, rebels);
     assert_eq!(sc.home[rebels as usize], sc.home[britain as usize]);
@@ -426,7 +426,7 @@ fn unrest_rises_each_british_turn_and_appeasing_lowers_it() {
     let mut ev = Vec::new();
     pass_to(&mut s, &mut dice, britain, &mut ev);
     // Britain (8) doesn't lead France (9) at the start: a rise of 1, at the start of its turn.
-    assert!(ev.contains(&Event::Unrest { player: britain, rise: 1, level: 1, leader: false }), "{ev:?}");
+    assert!(ev.contains(&Event::Unrest { player: britain, rise: 1, level: 1, leader: false, home: false, invaded: false }), "{ev:?}");
     assert_eq!(s.unrest[britain as usize], 1);
     assert_eq!(s.unrest_rise(britain), 1);
     assert_eq!(s.appease_needed(britain), 0);
@@ -472,7 +472,7 @@ fn unrest_rises_faster_for_the_income_leader() {
     let mut dice = RngDice::for_game(1);
     let mut ev = Vec::new();
     pass_to(&mut s, &mut dice, britain, &mut ev);
-    assert!(ev.contains(&Event::Unrest { player: britain, rise: 2, level: 2, leader: true }), "{ev:?}");
+    assert!(ev.contains(&Event::Unrest { player: britain, rise: 2, level: 2, leader: true, home: false, invaded: false }), "{ev:?}");
 }
 
 #[test]

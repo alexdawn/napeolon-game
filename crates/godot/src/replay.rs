@@ -391,7 +391,8 @@ impl Board {
                 }
                 Event::ArmyLosses { territory, by_unit: Some(k), .. }
                 | Event::Pursuit { territory, by_unit: Some(k), .. }
-                | Event::Attrition { territory, by_unit: Some(k), .. } => change(*territory, k, -1),
+                | Event::Attrition { territory, by_unit: Some(k), .. }
+                | Event::Uprising { territory, by_unit: Some(k), .. } => change(*territory, k, -1),
                 _ => {}
             }
         }
@@ -441,7 +442,33 @@ impl Board {
                 let c = std::mem::take(&mut self.cards[*player as usize]);
                 self.cards[*by as usize] += c;
             }
-            Event::Reformed { player, failed: false, .. } if (*player as usize) < np => self.reformed[*player as usize] = true,
+            Event::Reformed { player, failed: false, reform: None | Some(engine::politics::ReformKind::Standard), .. } if (*player as usize) < np => {
+                self.reformed[*player as usize] = true
+            }
+            // Domestic unrest and uprisings: a territory changes hands to a rebel seat (all
+            // infantry), or the garrison is worn down; liberation hands it to the sympathy nation.
+            Event::Revolt { rebels, territory, armies, .. } | Event::Uprising { rebels, territory, armies, taken: true, .. }
+                if ok(*territory) =>
+            {
+                self.owner[*territory as usize] = *rebels;
+                self.armies[*territory as usize] = *armies;
+                if (*rebels as usize) < np {
+                    self.alive[*rebels as usize] = true;
+                }
+                if !self.cavalry.is_empty() {
+                    self.cavalry[*territory as usize] = 0;
+                    self.artillery[*territory as usize] = 0;
+                }
+            }
+            Event::Uprising { territory, losses, taken: false, .. } if ok(*territory) => sub(&mut self.armies[*territory as usize], *losses),
+            Event::Liberated { player, territory, joined, .. } if ok(*territory) => {
+                self.owner[*territory as usize] = *player;
+                self.armies[*territory as usize] = *joined;
+                if !self.cavalry.is_empty() {
+                    self.cavalry[*territory as usize] = 0;
+                    self.artillery[*territory as usize] = 0;
+                }
+            }
             Event::TradeIncome { player, amount, .. } if (*player as usize) < np => self.trade[*player as usize] += amount,
             Event::TurnStarted { player, turn, round, .. } => {
                 if (*player as usize) < np {

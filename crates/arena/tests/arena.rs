@@ -742,8 +742,8 @@ fn attitude_games_play_log_and_replay() {
     }
 }
 
-/// Europe 1805 scenario: agents rotate over the 7 major seats, the 9 minor seats (8 minor
-/// powers and the sleeping rebel seat of Britain's unrest) are added and
+/// Europe 1805 scenario: agents rotate over the 7 major seats, the 13 minor seats (8 minor
+/// powers and the sleeping rebel seats: Britain's unrest and the phase 5b uprisings) are added and
 /// played by `minor`, results cover the majors only, logs mark the minors, and a resumed run
 /// recovers the games.
 #[test]
@@ -763,7 +763,7 @@ fn scenario_tournament_rotates_majors_and_adds_minors() {
         trace: false,
         resume: false,
     };
-    assert_eq!(minor_seats(&spec, 0), 9);
+    assert_eq!(minor_seats(&spec, 0), 13);
     let jobs = schedule(&spec);
     assert_eq!(jobs.len(), 7);
     let rows = run_tournament(&spec, &jobs).unwrap();
@@ -792,5 +792,44 @@ fn scenario_tournament_rotates_majors_and_adds_minors() {
         assert!(recover_job(&spec, j).is_some(), "job {} not recovered", j.id);
     }
     assert_eq!(key(&run_tournament(&spec, &jobs).unwrap()), key(&rows));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Phase 5b nation mechanics, all on: every agent kind plays Europe 1805 without an illegal
+/// action, and the logs replay (features) with the new events.
+#[test]
+fn every_agent_plays_with_the_nation_mechanics() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/europe-naval.json");
+    let map = Arc::new(Map::load(std::path::Path::new(path)).unwrap());
+    let dir = std::env::temp_dir().join(format!("arena-nations-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let rules = r#"{"preset": "napoleonic-europe", "max_rounds": 8, "nations": {"uprisings": true, "decay": true,
+        "defeat_reform": true, "relations": "historical", "subsidies": true}}"#;
+    let spec = TournamentSpec {
+        maps: vec![NamedMap { file: path.into(), map }],
+        agents: ["greedy:personality=neutral", "wolf", "hahn", "mcts:iterations=10,eval=learned"]
+            .iter()
+            .map(|s| AgentSpec::parse(s).unwrap())
+            .collect(),
+        players: 7,
+        deals: 1,
+        seed: 9,
+        rules: Arc::new(RulesConfig::parse_arg(rules).unwrap()),
+        log_dir: Some(dir.clone()),
+        trace: false,
+        resume: false,
+    };
+    let jobs = schedule(&spec);
+    let rows = run_tournament(&spec, &jobs[..2]).unwrap();
+    assert_eq!(rows.len(), 2 * 7);
+    let (log, _) = job_paths(&spec, &dir, &jobs[0]);
+    let text = arena::read_log(&log).unwrap();
+    let setup: serde_json::Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+    assert!(setup["politics"]["resistance"].as_array().is_some_and(|r| !r.is_empty()));
+    assert!(setup["politics"]["relations"].as_array().is_some_and(|r| !r.is_empty()));
+    assert!(text.contains(r#""kind":"subsidy""#), "Britain pays subsidies");
+    // The log replays to the same turn_end totals (features rebuild the board from events).
+    let rows = arena::features::game_rows(&log, 1).unwrap();
+    assert!(!rows.rows.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

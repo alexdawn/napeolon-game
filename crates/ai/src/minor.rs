@@ -23,12 +23,13 @@ pub const RETAKE_RATIO: f64 = 1.5;
 pub struct MinorAgent;
 
 /// Territories `p` may attack: lost home territories (with the ratio needed), and goal
-/// targets while under the expansion cap.
+/// targets while under the expansion cap. Rebel seats (uprisings) spare home territory held
+/// by the nation they side with.
 fn targets(s: &GameState, p: PlayerId) -> Vec<(TerritoryId, f64)> {
     let Some(sc) = &s.scenario else { return Vec::new() };
     let home = &sc.home[p as usize];
     let mut out: Vec<(TerritoryId, f64)> =
-        home.iter().filter(|&&t| s.owner[t as usize] != p).map(|&t| (t, RETAKE_RATIO)).collect();
+        home.iter().filter(|&&t| s.owner[t as usize] != p && !s.rebels_spare(p, t)).map(|&t| (t, RETAKE_RATIO)).collect();
     let extra = s.owned_by(p).filter(|t| !home.contains(t)).count() as u32;
     if extra < sc.goal_max_extra[p as usize] {
         let ratio = sc.goal_ratio[p as usize];

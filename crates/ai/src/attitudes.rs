@@ -461,6 +461,16 @@ struct Pending {
     harm: f64,
 }
 
+/// Historical starting relationships (`nations.relations: historical`, scenario politics): the
+/// scenario's β offset of i toward j, added to the resting β at the start (then clamped to the
+/// range, which toward a human is the difficulty's) and left to evolve normally. 0 otherwise.
+pub fn historical_seed(state: &GameState, i: usize, j: usize) -> f64 {
+    if state.rules.nations.relations != engine::politics::Relations::Historical {
+        return 0.0;
+    }
+    state.politics().map_or(0.0, |pol| pol.relation(i as PlayerId, j as PlayerId))
+}
+
 /// The per-game attitude tracker (see the module docs).
 pub struct Diplomacy {
     n: usize,
@@ -517,8 +527,8 @@ impl Diplomacy {
         for i in 0..n {
             for j in 0..n {
                 if i != j {
-                    if let Some((rest, ..)) = d.target_params(i, j) {
-                        d.beta[i * n + j] = rest;
+                    if let Some((rest, lo, hi, ..)) = d.target_params(i, j) {
+                        d.beta[i * n + j] = (rest + historical_seed(state, i, j)).clamp(lo, hi);
                     }
                 }
             }
@@ -907,6 +917,37 @@ mod tests {
         let expert = Diplomacy::new(&s, roles(Difficulty::Expert)).unwrap();
         assert_ne!(expert.target_params(0, 1), expert.target_params(0, 2));
         assert_eq!(expert.beta(0, 1), -0.15);
+    }
+
+    #[test]
+    fn historical_relations_seed_starting_attitudes() {
+        // Europe 1805 with `nations.relations: historical`: Britain (an AI) starts hostile to
+        // France and friendly to Austria; toward a human the difficulty's range clamps it.
+        let map = Arc::new(Map::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/europe-naval.json"))).unwrap());
+        let n = map.scenario(None).unwrap().seats();
+        let mut rules = RulesConfig::preset("napoleonic-europe").unwrap();
+        let off = GameState::new(map.clone(), Arc::new(rules.clone()), n as u8, 1);
+        rules.nations.relations = engine::politics::Relations::Historical;
+        let s = GameState::new(map, Arc::new(rules), n as u8, 1);
+        let (france, britain, austria, spain) = (0, 1, 2, 5);
+        let ai = Role::Ai(Personality::preset("neutral").unwrap());
+        let mut roles: Vec<Option<Role>> = vec![Some(ai.clone()); 7];
+        roles.resize(n, None);
+        let d = Diplomacy::new(&s, roles.clone()).unwrap();
+        assert_eq!(d.beta(britain, france), -0.3);
+        assert_eq!(d.beta(britain, austria), 0.2);
+        assert_eq!(d.beta(spain, france), 0.2);
+        assert_eq!(d.beta(austria, spain), 0.0);
+        assert_eq!(Diplomacy::new(&off, roles.clone()).unwrap().beta(britain, france), 0.0, "ahistorical: all at rest");
+        // France a human on Easy: Britain's β toward it is clamped into Easy's [0.15, 0.6].
+        roles[france] = Some(Role::Human(Difficulty::Easy, Difficulty::Easy.range()));
+        let d = Diplomacy::new(&s, roles.clone()).unwrap();
+        assert_eq!(d.beta(britain, france), 0.15);
+        // On Normal (rest 0, [-0.3, 0.3]) the hostility shows; on Expert it starts at the floor.
+        roles[france] = Some(Role::Human(Difficulty::Normal, Difficulty::Normal.range()));
+        assert_eq!(Diplomacy::new(&s, roles.clone()).unwrap().beta(britain, france), -0.3);
+        roles[france] = Some(Role::Human(Difficulty::Expert, Difficulty::Expert.range()));
+        assert_eq!(Diplomacy::new(&s, roles).unwrap().beta(britain, france), -0.4);
     }
 
     #[test]

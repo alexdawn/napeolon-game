@@ -2,6 +2,7 @@
 //! tested across variants as well as across maps.
 
 use crate::cards::CardBonus;
+use crate::politics::NationRules;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +91,11 @@ pub struct RulesConfig {
     /// when default.
     #[serde(skip_serializing_if = "ScenarioRules::is_default")]
     pub scenario_rules: ScenarioRules,
+    /// Nation mechanics of phase 5b (`crate::politics`): uprisings, Spain's decay, reform after
+    /// defeat, historical relationships, subsidies. All off by default, and left out of
+    /// serialised configs when default.
+    #[serde(skip_serializing_if = "NationRules::is_default")]
+    pub nations: NationRules,
 }
 
 /// Scenario options (`docs/europe.md`, sections 1 and 3). Every default leaves the game as
@@ -455,6 +461,7 @@ impl Default for RulesConfig {
             battles: BattleRules::default(),
             units: UnitRules::default(),
             scenario_rules: ScenarioRules::default(),
+            nations: NationRules::default(),
         }
     }
 }

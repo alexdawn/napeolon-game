@@ -433,6 +433,62 @@ EUROPE_1805 = {
 }
 
 
+# ---- Phase 5b: nation mechanics (docs/europe.md, "Nations (phase 5b)"). Kept in its own block
+# (the scenario's `politics`) and its own rebel seats, appended after the minor powers, so it
+# stays apart from the economy data (cities, province values). Every mechanic is a rule option
+# (`RulesConfig::nations`), off by default; the rebel seats sleep until an uprising.
+EUROPE_1805_REBELS = [
+    _minor("Guerrillas", "#9c6b3c", {}),
+    _minor("United Irishmen", "#4c9a63", {}),
+    _minor("Tyroleans", "#7a6d58", {}),
+    _minor("Serbs", "#8f4a55", {}),
+]
+_SPAIN_GUERRILLA = {"score": 0.15, "sympathy": "Spain", "rebels": "Guerrillas", "armies": 2}
+EUROPE_1805_POLITICS = {
+    # Rebel seats and the nation each sides with (a sympathy nation walking in takes the
+    # territory without a fight, and half the partisans join it).
+    "rebels": {"Radicals": {"sympathy": "France"}, "Guerrillas": {"sympathy": "Spain"},
+               "United Irishmen": {"sympathy": "France"}, "Tyroleans": {"sympathy": "Austria"},
+               "Serbs": {"sympathy": "Russia"}},
+    # Territory -> chance per holder's turn of rising against anyone but the sympathy nation
+    # (doubled when that nation is near), the rebel seat and the partisans raised.
+    "resistance": {
+        "Andalusia": _SPAIN_GUERRILLA, "León and Galicia": _SPAIN_GUERRILLA,
+        "Aragon and Catalonia": _SPAIN_GUERRILLA, "New Castile": _SPAIN_GUERRILLA,
+        "Portugal": dict(_SPAIN_GUERRILLA, score=0.1),
+        "Ireland": {"score": 0.05, "sympathy": "France", "rebels": "United Irishmen", "armies": 2},
+        # The Tyrol (ceded to Bavaria in 1805) stands in the Bavaria territory.
+        "Bavaria": {"score": 0.05, "sympathy": "Austria", "rebels": "Tyroleans", "armies": 2},
+        "Serbia": {"score": 0.05, "sympathy": "Russia", "rebels": "Serbs", "armies": 2},
+    },
+    # Britain's unrest under the generic system: +1 a turn, +1 more as income leader or when
+    # not holding all home (the larger, or both with `nations.unrest_add`), +1 more with French
+    # troops holding British home territory.
+    "unrest": {"Britain": {"rebels": "Radicals", "rise": 1, "leader_rise": 1, "home_rise": 1, "invader_rise": 1,
+                           "threshold": 6, "armies": 3}},
+    # Historical starting relationships (β offsets, row toward column; `nations.relations`).
+    "relations": {
+        "Austria": {"Prussia": 0.1, "Britain": 0.2, "Russia": 0.2, "France": -0.1},
+        "Prussia": {"Austria": 0.1},
+        "Britain": {"Austria": 0.2, "Russia": 0.2, "France": -0.3},
+        "Russia": {"Britain": 0.2, "Austria": 0.2, "France": -0.1},
+        "France": {"Britain": -0.3, "Spain": 0.1},
+        "Spain": {"France": 0.2},
+    },
+    "subsidisers": ["Britain"],
+    # Spain's Bourbon decay: an income penalty until reformed (like Russia and the Ottomans).
+    "decay": {"Spain": {"penalty": 1, "cost": 4}},
+    # Reform after defeat (Prussia after Jena, Austria after 1805): unlocked by losing the
+    # capital or half the starting armies.
+    "defeat_reform": {
+        "Austria": {"capital": "Austria", "army_drop": 0.5, "income": 1, "militia": 4, "cost": 3},
+        "Prussia": {"capital": "Brandenburg", "army_drop": 0.5, "income": 1, "militia": 4, "cost": 3},
+    },
+}
+EUROPE_1805["nations"] += EUROPE_1805_REBELS
+EUROPE_1805["politics"] = EUROPE_1805_POLITICS
+
+
 def europe(src_dir, out_dir):
     m = json.load(open(os.path.join(src_dir, "europe-napoleonic.json")))
     ids = {t["name"]: t["id"] for t in m["territories"]}

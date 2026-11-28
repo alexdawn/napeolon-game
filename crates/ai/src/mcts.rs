@@ -369,6 +369,8 @@ impl MctsAgent {
                 Action::Reform => true,
                 // Domestic unrest: paying what keeps this turn safe, or not (a revolt).
                 Action::Appease { amount } => amount == s.appease_needed(s.current),
+                // Subsidies: the heuristic's choice (attitude-blind here), or none.
+                Action::Subsidy { .. } => crate::util::subsidy_action(s, scratch, None) == Some(a),
             };
             if keep {
                 out.push(a);

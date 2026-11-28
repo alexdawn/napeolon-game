@@ -8,6 +8,7 @@
 use ai::features::{self, NAMES, NUM};
 use engine::cards::Card;
 use engine::{Event, GameState, Map, RulesConfig, Ship};
+use engine::politics::ReformKind;
 use serde::Deserialize;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -120,7 +121,8 @@ fn apply_typed(s: &mut GameState, e: &Event) {
         }
         Event::ArmyLosses { territory, by_unit: Some(k), .. }
         | Event::Pursuit { territory, by_unit: Some(k), .. }
-        | Event::Attrition { territory, by_unit: Some(k), .. } => change(*territory, k, -1),
+        | Event::Attrition { territory, by_unit: Some(k), .. }
+        | Event::Uprising { territory, by_unit: Some(k), .. } => change(*territory, k, -1),
         _ => {}
     }
 }
@@ -178,7 +180,44 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
             s.round = *round;
         }
         Event::GameOver { .. } | Event::NavalBattle { .. } | Event::TradeIncome { .. } => {}
-        Event::Reformed { player, failed, .. } => s.reformed[*player as usize] = !*failed,
+        Event::Reformed { player, failed: false, reform, .. } => {
+            let i = *player as usize;
+            match reform {
+                None | Some(ReformKind::Standard) => s.reformed[i] = true,
+                Some(ReformKind::Decay) => s.nations.decay_reformed[i] = true,
+                Some(ReformKind::Defeat) => s.nations.defeat_reformed[i] = true,
+            }
+        }
+        Event::Reformed { .. } | Event::Subsidy { .. } | Event::SubsidyReceived { .. } => {}
+        Event::ReformUnlocked { player, .. } => s.nations.defeat_unlocked[*player as usize] = true,
+        // Uprisings (phase 5b).
+        Event::Uprising { player, rebels, territory, armies, losses, taken, .. } => {
+            let t = *territory as usize;
+            if *taken {
+                s.owner[t] = *rebels;
+                s.territory_count[*player as usize] -= 1;
+                s.territory_count[*rebels as usize] += 1;
+                s.armies[t] = *armies;
+                s.alive[*rebels as usize] = true;
+                if !s.cavalry.is_empty() {
+                    s.cavalry[t] = 0;
+                    s.artillery[t] = 0;
+                }
+            } else {
+                s.armies[t] -= losses;
+            }
+        }
+        Event::Liberated { player, territory, rebels, joined, .. } => {
+            let t = *territory as usize;
+            s.owner[t] = *player;
+            s.territory_count[*player as usize] += 1;
+            s.territory_count[*rebels as usize] -= 1;
+            s.armies[t] = *joined;
+            if !s.cavalry.is_empty() {
+                s.cavalry[t] = 0;
+                s.artillery[t] = 0;
+            }
+        }
         Event::Unrest { player, level, .. } | Event::Appeased { player, level, .. } => s.unrest[*player as usize] = *level,
         Event::Revolt { player, rebels, territory, armies, .. } => {
             let t = *territory as usize;

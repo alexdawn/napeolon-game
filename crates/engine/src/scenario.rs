@@ -30,6 +30,10 @@ pub struct ScenarioDef {
     /// Victory cities: territory name to city name, 1 VP each (`scenario_rules.victory_vp`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub victory_cities: BTreeMap<String, String>,
+    /// Nation mechanics of phase 5b (uprisings, relations, subsidies, decay, reform after
+    /// defeat): `crate::politics`. Kept in its own block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub politics: Option<crate::politics::PoliticsDef>,
 }
 
 fn two() -> u32 {
@@ -84,6 +88,19 @@ pub struct UnrestDef {
     pub threshold: u32,
     #[serde(default = "three")]
     pub armies: u32,
+    /// Generic uprisings (`nations.uprisings`): the extra rise when the nation doesn't hold all
+    /// of its home territories (with `leader_rise`: the larger, or both with
+    /// `nations.unrest_add`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub home_rise: u32,
+    /// Generic uprisings: the extra rise when the rebels' sympathy nation holds one of the
+    /// nation's home territories (French troops ashore in Britain or Ireland).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub invader_rise: u32,
+}
+
+fn is_zero(x: &u32) -> bool {
+    *x == 0
 }
 
 fn six() -> u32 {
@@ -164,6 +181,8 @@ pub struct Scenario {
     pub unrest: Vec<Option<(UnrestDef, PlayerId)>>,
     /// Per seat: a rebel seat (no starting territories; asleep until a revolt).
     pub rebels: Vec<bool>,
+    /// The compiled politics block (phase 5b nation mechanics; empty without one).
+    pub politics: crate::politics::Politics,
 }
 
 impl Scenario {
@@ -185,8 +204,8 @@ impl Scenario {
             (0..map.num_seas() as SeaId).find(|&z| map.sea_name(z) == name).ok_or_else(|| format!("unknown sea '{name}'"))
         };
         let seats = def.nations.len();
-        if !(2..=16).contains(&seats) {
-            return Err(format!("{seats} nations; 2..=16 supported"));
+        if !(2..=crate::game::MAX_PLAYERS).contains(&seats) {
+            return Err(format!("{seats} nations; 2..={} supported", crate::game::MAX_PLAYERS));
         }
         if def.nations.iter().skip_while(|x| !x.minor).any(|x| !x.minor) {
             return Err("minor powers must come after the major powers".into());
@@ -211,6 +230,12 @@ impl Scenario {
                 unrest[p] = Some((u.clone(), r as PlayerId));
             }
         }
+        // Rebel seats of the politics block (phase 5b) may also start with nothing.
+        let politics_rebels: Vec<bool> = def.nations.iter().map(|x| def.politics.as_ref().is_some_and(|pd| {
+            pd.rebels.contains_key(&x.name)
+                || pd.resistance.values().any(|r| r.rebels == x.name)
+                || pd.unrest.values().any(|u| u.rebels == x.name)
+        })).collect();
         let mut owner = vec![PlayerId::MAX; n];
         let mut armies = vec![0u32; n];
         let (mut marshals, mut marshal_names, mut ships) = (Vec::new(), Vec::new(), Vec::new());
@@ -230,7 +255,7 @@ impl Scenario {
                 armies[t as usize] = a;
                 mine.push(t);
             }
-            if mine.is_empty() && !rebels[p as usize] {
+            if mine.is_empty() && !rebels[p as usize] && !politics_rebels[p as usize] {
                 return Err(format!("{} has no territories", nat.name));
             }
             mine.sort();
@@ -282,6 +307,17 @@ impl Scenario {
                 home[*r as usize] = home[p].clone();
             }
         }
+        let politics = crate::politics::Politics::compile(def.politics.as_ref(), &def.nations, map, &owner, &armies)?;
+        for (r, h) in politics.rebel_home.iter().enumerate() {
+            if politics.rebels[r] {
+                rebels[r] = true;
+                let mut all = std::mem::take(&mut home[r]);
+                all.extend(h.iter().copied());
+                all.sort();
+                all.dedup();
+                home[r] = all;
+            }
+        }
         let trade = def.trade_zones.iter().map(|(k, &v)| Ok((sid(k)?, v))).collect::<Result<Vec<_>, String>>()?;
         let mut vp: Vec<(TerritoryId, String)> =
             def.victory_cities.iter().map(|(k, v)| Ok((tid(k)?, v.clone()))).collect::<Result<Vec<_>, String>>()?;
@@ -306,6 +342,7 @@ impl Scenario {
             minor_income_per: def.minor_income_per.max(1),
             unrest,
             rebels,
+            politics,
         })
     }
 }

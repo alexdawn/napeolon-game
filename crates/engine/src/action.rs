@@ -4,6 +4,7 @@ use crate::cards::Card;
 use crate::map::{SeaId, TerritoryId};
 use crate::marshal::{Fate, MarshalId, Skill};
 use crate::naval::{ShipId, ShipKind};
+use crate::politics::{ReformKind, UnlockReason};
 use crate::units::{Kinds, UnitKind};
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +59,9 @@ pub enum Action {
     /// Domestic unrest (`scenario_rules.unrest`): spend `amount` points from the reinforcement
     /// pool to lower the seat's unrest by as much.
     Appease { amount: u32 },
+    /// Subsidies (`nations.subsidies`): a subsidiser pays `amount` points from its pool to
+    /// major power `to`, which receives them at the start of its next turn.
+    Subsidy { to: PlayerId, amount: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +213,12 @@ pub enum Event {
         cost: u32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         failed: bool,
+        /// Nation mechanics: which reform, when not the scenario's own (decay, defeat).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reform: Option<ReformKind>,
+        /// A reform after defeat: militia added to the pool at once.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        militia: u32,
     },
     /// Scenario: at the start of `player`'s turn, it controls trade zone `zone` and gains
     /// `amount` (already part of the turn's `reinforcements`).
@@ -222,6 +232,12 @@ pub enum Event {
         level: u32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         leader: bool,
+        /// Generic uprisings: the rise for not holding all home territories.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        home: bool,
+        /// Generic uprisings: the rise for the rebels' sympathy nation holding home territory.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        invaded: bool,
     },
     /// Domestic unrest: `player` paid `amount` (`Action::Appease`); unrest is now `level`.
     Appeased { player: PlayerId, amount: u32, level: u32 },
@@ -230,6 +246,38 @@ pub enum Event {
     /// armies there is gone, and unrest drops to 0. (An `eliminated` event follows if it was
     /// `player`'s last territory.)
     Revolt { player: PlayerId, rebels: PlayerId, territory: TerritoryId, armies: u32, lost: u32 },
+    /// Uprising (`nations.uprisings`), at the end of `player`'s turn: its `territory` rose for
+    /// the `rebels` seat with `armies` partisans. `taken`: the rebels hold it with `armies`
+    /// (the garrison of `losses` is gone); otherwise the garrison lost `losses` units
+    /// (`armies[territory] -= losses`; `by_unit` with unit types). An `eliminated` event
+    /// follows if it was `player`'s last territory.
+    Uprising {
+        player: PlayerId,
+        rebels: PlayerId,
+        territory: TerritoryId,
+        armies: u32,
+        losses: u32,
+        taken: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by_unit: Option<Kinds>,
+    },
+    /// Uprisings: `player` walked into `territory` held by `rebels` who side with it. No fight:
+    /// the territory passes to `player` with `joined` partisans as its garrison
+    /// (`armies[territory] = joined`, all infantry); `disbanded` go home. The action then goes
+    /// on as a move into an own territory (a march or an unload); an attack ends here.
+    Liberated { player: PlayerId, territory: TerritoryId, rebels: PlayerId, joined: u32, disbanded: u32 },
+    /// Subsidies: `player` paid `amount` to `to` (received at `to`'s next turn).
+    Subsidy { player: PlayerId, to: PlayerId, amount: u32 },
+    /// Subsidies: at the start of its turn (after `turn_started`), `player` received `amount`
+    /// (added to the pool on top of the `reinforcements` of `turn_started`).
+    SubsidyReceived { player: PlayerId, amount: u32 },
+    /// Reform after defeat: unlocked at the start of `player`'s turn (`reason`: its capital
+    /// lost, or its armies down to a share of their start).
+    ReformUnlocked { player: PlayerId, reason: UnlockReason },
+}
+
+fn is_zero(x: &u32) -> bool {
+    *x == 0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

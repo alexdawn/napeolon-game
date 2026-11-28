@@ -1,5 +1,5 @@
 // Side panels: action log (virtualised list), decision panel, legends, result banner.
-import { describeAction, describeActionObject, actionCategory, totals, vpCounts } from './log.js';
+import { describeAction, describeActionObject, actionCategory, totals, vpCounts, politicsText } from './log.js';
 import { seatColor, regionColor } from './colors.js';
 import { shipCountsBySeat, navalEventText, SHIP_ICON } from './naval.js';
 
@@ -243,6 +243,14 @@ export function eventText(e, namer) {
     case 'eliminated': return `${player(e.player)} eliminated by ${player(e.by)}${e.cards_taken != null ? `, ${Array.isArray(e.cards_taken) ? e.cards_taken.length : e.cards_taken} cards taken` : ''}`;
     case 'unrest': return `${player(e.player)}'s unrest rose by ${e.rise} to ${e.level}${e.leader ? ' (highest income)' : ''}`;
     case 'appeased': return `${player(e.player)} paid ${e.amount} to calm unrest (now ${e.level})`;
+    case 'uprising': return e.taken
+      ? `Uprising in ${terr(e.territory)}: ${player(e.rebels)} take it from ${player(e.player)} with ${e.armies} partisans; a garrison of ${e.losses} is lost`
+      : `Uprising in ${terr(e.territory)}: ${e.armies} ${player(e.rebels)} partisans kill ${e.losses} of ${player(e.player)}'s garrison`;
+    case 'liberated': return `${player(e.rebels)} in ${terr(e.territory)} welcome ${player(e.player)}: ${e.joined} join its army, ${e.disbanded} go home`;
+    case 'subsidy': return `${player(e.player)} paid a subsidy of ${e.amount} to ${player(e.to)}`;
+    case 'subsidy_received': return `${player(e.player)} received subsidies of ${e.amount}`;
+    case 'reform_unlocked': return `${player(e.player)} may now reform after defeat (${e.reason === 'capital' ? 'its capital is lost' : 'its army is broken'})`;
+    case 'reformed': return `${player(e.player)} ${e.failed ? 'failed to reform' : 'reformed'}${e.reform ? ` (${e.reform})` : ''} for ${e.cost}${e.militia ? `, +${e.militia} militia` : ''}`;
     case 'revolt': return `Revolt in ${terr(e.territory)}: ${player(e.rebels)} take it from ${player(e.player)} with ${e.armies} armies; a garrison of ${e.lost} is lost`;
     case 'turn_started': return `Turn ${e.turn} started for ${player(e.player)} (round ${e.round}, ${e.reinforcements} reinforcements)`;
     case 'game_over': return `Game over: ${e.reason}`;
@@ -413,7 +421,8 @@ export class PlayerLegend {
     this.rows.forEach(({ row, st }, s) => {
       const ships = [sh.fleets[s] ? `${SHIP_ICON.fleet}${sh.fleets[s]}` : '', sh.transports[s] ? `${SHIP_ICON.transport}${sh.transports[s]}` : ''].filter(Boolean).join(' ');
       const un = this.unrest?.get(s) != null ? `⚑ unrest ${state.unrest?.[s] ?? 0}/${this.unrest.get(s)} · ` : '';
-      st.textContent = `${vp ? `★${vp[s]} VP · ` : ''}${un}${t.territories[s]} terr · ${t.armies[s]} armies${state.cards[s] ? ` · ${state.cards[s]} cards` : ''}${ships ? ` · ${ships}` : ''}`;
+      const pol = politicsText(state, s);
+      st.textContent = `${vp ? `★${vp[s]} VP · ` : ''}${un}${pol ? pol + ' · ' : ''}${t.territories[s]} terr · ${t.armies[s]} armies${state.cards[s] ? ` · ${state.cards[s]} cards` : ''}${ships ? ` · ${ships}` : ''}`;
       row.classList.toggle('out', state.alive[s] === false);
       row.classList.toggle('active', s === currentSeat);
     });
