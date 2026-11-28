@@ -198,6 +198,30 @@ Turn-limit rate in field A, esc / fixed: off .084 / .006, Easy .256 / .029, Norm
 - **Easy against MCTS is weak:** P still wins most games (the stand-in gets 8% with escalating cards and 34% with fixed, against 3% and 1% with no attitudes). The stand-in's placement score rises a lot (0.43 → 0.68), so MCTS lets it live but still wins. P weighs a friend's P(win) at β ≤ 0.8 of its own and fades it near the end, while a heuristic's ×0.1 multiplier simply stops its attacks.
 - **Easy with escalating cards stalls a quarter of games.** The friendly AIs leave a weak human alone, and big stacks then trigger greedy's big-battle bug (below). Before the "friendship ends with two players left" rule it was 40%.
 
+### Calibration with fixed cards (branch `difficulty`)
+
+Fixed cards only, the four usual maps, 4 players, the big-stack fix in. Stand-in `greedy:human=LEVEL` (no attitudes of its own). Win rate = conquest wins / games. Runs in `runs/diff/` (`cal.sh`, `final.sh`, `h2.sh`; logs gzipped).
+
+- **H** (heuristic AIs, the standard field without MCTS): greedy neutral, wolf neutral, greedy vengeful; 800 games per cell.
+- **M** (with MCTS): P, greedy and wolf, all neutral; P = `mcts:selection=puct,rollout_policy=greedy,eval=learned`. 384 games for Easy and Normal (final values), 192 otherwise.
+- **H2** (stress test, wolf-heavy): greedy trusting, wolf opportunist, wolf balancer; 800 games.
+
+| level | H | M | M placement score | H2 |
+|---|---|---|---|---|
+| off (no attitudes) | .179 | .005 | .368 | .140 |
+| Easy | **.627** | **.641** | .870 | .260 |
+| Normal | **.246** | **.247** | .646 | .109 |
+| Hard (unbiased) | .145 | .031 | .491 | .141 |
+| Expert | .062 | .005 | .247 | .048 |
+
+Standard errors: ±.017 (H, H2), ±.025 (M at 384 games), ±.013 near 0.03 at 192. Turn limits stay rare: at most 3 of 800 in H; 10 (Easy) and 7 (Normal) of 384 in M.
+
+- **Targets met in H and M:** Easy about 60%, Normal about a fair share, Expert well below Hard (in M the win rates are both near zero, but the placement score halves, .49 → .25).
+- **Hard (unbiased)** gives the stand-in .145 against heuristics, a bit below no attitudes (.179): the leader term gangs up on it as on any AI. Against MCTS it wins 3%.
+- **What moved:** Easy's old values gave .81 in H with fixed cards (the first calibration averaged both card rules, and fixed cards were the generous half), Normal's .43. The leader term is the strongest lever: Easy now has leader pressure × 0.5 (× 0 gave .73–.81 for every range tried), and Normal rest 0 with the full [−0.3, 0.3] range and leader × 0.6 (× 1, i.e. Hard, gives .145; × 0.5 gives .241).
+- **MCTS needed the mercy term.** Without it the levels barely moved the stand-in against MCTS (Easy .10–.13 even with β scaled ×10 for MCTS; Normal .005). 70% of Easy games ended in a duel the stand-in lost to MCTS. With mercy m the response is steep: Easy m = 0.3 / 0.45 / 0.6 / 1 gave .23 / .53 / .77 / .85; Normal m = 0.3 / 0.6 / 1 / 1.5 gave .04 / .06 / .29 / .59 (192 games each). Normal needs a larger m because its β sits near 0 or below (κ_harm × 1.5) and the heuristic AIs don't spare the human.
+- **Field dependence (open):** in the wolf-heavy H2 the levels are much weaker (Easy .26, Normal .11, below Hard's .14). Wolf's attitude term is small by design (a blitz gains (attack_mult − 1) · P(win) · 0.1), a balancer has leader pressure 1.5, and at Hard a trusting AI stays warmer to the human than Normal's fixed range allows. Easy with no leader pressure reaches .44 in H2. Making the biased levels offsets from each AI's personality (instead of fixed ranges), or giving wolf a stronger attitude response, would reduce this; neither is done.
+
 ### Issues found
 
 - **Fixed on branch `difficulty`** (see docs/notes.md): survivors beyond the table are now extrapolated. The original note:

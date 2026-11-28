@@ -828,3 +828,19 @@ Effect, paired seeds, clamped → fixed:
 | greedy only | escalating | 800 | 59.5% | 462 → 162 (58% → 20%) |
 
 Scores barely move (greedy vs wolf .428 → .429; P .936 → .936). Under fixed cards the fix removes every turn-limit game in these fields. No golden log changed (no battle in the golden games goes beyond the table). Wolf, the naval invasion planner and retreat odds also call `expected_survivors`, so they get the same correction.
+
+### Difficulty: four levels, MCTS mercy, fixed-card calibration
+
+Details and tables: docs/attitudes.md ("Difficulty" and "Calibration with fixed cards").
+
+- **Levels:** Easy, Normal (the default), Hard, Expert. **Hard is unbiased**: each AI treats a human exactly as another AI, with its own personality. **Expert** is the old Hard (rest −0.15, [−0.4, −0.05], leader × 1.5). Easy is now rest 0.3, [0.15, 0.6], leader × 0.5; Normal rest 0, [−0.3, 0.3], leader × 0.6 (both slower to trust, quicker to blame).
+- **MCTS mercy:** the utility term can't make MCTS spare a human (in the final duel `pᵢ + w·pⱼ` ranks moves as pᵢ does for any w < 1; scaling β ×10 for MCTS moved Easy from .10 to .13). Biased levels add a root term instead: root actions attacking the human are credited `mercy · max(0, 1 − p_h/0.9) · (1 − pᵢ) · max(0, 1 + β − leader·L_h)` less (Easy 0.5, Normal 0.9, Hard and Expert 0). The (1 − pᵢ) factor lets a dominant AI finish: a constant penalty sent 64% of games to the turn limit.
+- **Calibration** (greedy stand-in as human, fixed cards; H = greedy, wolf, greedy heuristic AIs, 800 games; M = P, greedy, wolf, 384 games): Easy .627 / .641, Normal .246 / .247, Hard .145 / .031, Expert .062 / .005 (no attitudes: .179 / .005). Open: a wolf-heavy field (H2) gives much weaker levels (Easy .26, Normal .11, Hard .14).
+
+### Fixed cards as the standard rules
+
+`RulesConfig::standard()` (the defaults with fixed cards) is what the arena (`play`, `tournament`) and the play server use when no rules are given, and `RulesConfig::from_json_standard` fills any partial rules JSON from it, so a JSON without `card_bonus` means fixed cards. The play form defaults to Fixed. `RulesConfig::default()` stays escalating: changing it would silently reinterpret every stored `--rules '{}'`, rules block and map ruleset written so far (serde fills missing fields from `Default`), and would need the golden logs and many engine tests pinned to escalating; keeping the engine default and switching the setup layer touches three call sites and no golden. `arena bench` and the arena's position sampler keep the engine default, so throughput numbers stay comparable.
+
+### Standard field
+
+greedy, wolf and P (see "Standard analysis setup" at the top). hahn, aggressive, passive and random stay for tests and occasional reference. No tracked script defined a default field (the tournament scripts live in the untracked `runs/`); the README example now uses the standard setup.
