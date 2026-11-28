@@ -342,8 +342,12 @@ impl MctsAgent {
                 None
             }
         };
+        // Uprisings: the heuristic garrison against a likely uprising (one unit, wherever
+        // placing is allowed) is offered besides the full-pool placements.
+        let garrison = if trade.is_none() { crate::util::uprising_garrison_action(s, scratch) } else { None };
         for &a in scratch.iter() {
-            let keep = match a {
+            // Uprisings: liberating rebels who side with us is free, whatever the odds.
+            let keep = s.liberation_target(&a).is_some() || Some(a) == garrison || match a {
                 Action::TradeCards { .. } => Some(a) == trade,
                 Action::Place { territory, count } => {
                     // City-only recruiting: every city (they are few), with all the pool
