@@ -30,6 +30,18 @@ pub struct ScenarioDef {
     /// Victory cities: territory name to city name, 1 VP each (`scenario_rules.victory_vp`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub victory_cities: BTreeMap<String, String>,
+    /// Recruiting towns besides the victory cities: territory name to town name
+    /// (`scenario_rules.city_recruiting`: units are placed only in cities).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cities: BTreeMap<String, String>,
+    /// Province income (`scenario_rules.province_income`): a province's base value, paid to
+    /// whoever holds it. Provinces not listed are worth 0.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub province_values: BTreeMap<String, u32>,
+    /// Province income: the home bonus is a nation's home provinces still held, divided by
+    /// this, rounded up (2: half an army per home province).
+    #[serde(default = "two")]
+    pub home_income_per: u32,
 }
 
 fn two() -> u32 {
@@ -164,6 +176,15 @@ pub struct Scenario {
     pub unrest: Vec<Option<(UnrestDef, PlayerId)>>,
     /// Per seat: a rebel seat (no starting territories; asleep until a revolt).
     pub rebels: Vec<bool>,
+    /// Per territory: base value under province income (`province_values`).
+    pub value: Vec<u32>,
+    /// Per territory: a city (victory city or recruiting town), and its name ("" if none).
+    pub city: Vec<bool>,
+    pub city_names: Vec<String>,
+    /// Per territory: the seat whose home it is (`PlayerId::MAX`: nobody's). A rebel seat
+    /// shares its nation's home; this records the nation.
+    pub home_of: Vec<PlayerId>,
+    pub home_income_per: u32,
 }
 
 impl Scenario {
@@ -286,6 +307,26 @@ impl Scenario {
         let mut vp: Vec<(TerritoryId, String)> =
             def.victory_cities.iter().map(|(k, v)| Ok((tid(k)?, v.clone()))).collect::<Result<Vec<_>, String>>()?;
         vp.sort();
+        let mut value = vec![0u32; n];
+        for (k, &v) in &def.province_values {
+            value[tid(k)? as usize] = v;
+        }
+        let mut city = vec![false; n];
+        let mut city_names = vec![String::new(); n];
+        for (k, v) in def.victory_cities.iter().chain(def.cities.iter()) {
+            let t = tid(k)? as usize;
+            city[t] = true;
+            city_names[t] = v.clone();
+        }
+        let mut home_of = vec![PlayerId::MAX; n];
+        for (p, h) in home.iter().enumerate() {
+            if rebels[p] {
+                continue;
+            }
+            for &t in h {
+                home_of[t as usize] = p as PlayerId;
+            }
+        }
         Ok(Scenario {
             key: key.to_string(),
             def: def.clone(),
@@ -306,6 +347,11 @@ impl Scenario {
             minor_income_per: def.minor_income_per.max(1),
             unrest,
             rebels,
+            value,
+            city,
+            city_names,
+            home_of,
+            home_income_per: def.home_income_per.max(1),
         })
     }
 }

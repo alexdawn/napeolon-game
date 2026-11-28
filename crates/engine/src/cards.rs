@@ -37,6 +37,8 @@ pub enum CardBonus {
     /// Infantry set 4, cavalry 6, artillery 8, one of each 10. A wild counts as whichever kind
     /// gives the best set.
     Fixed,
+    /// No cards: none are drawn, so none are traded (the Europe game without Risk cards).
+    None,
 }
 
 /// Is this a valid set: three of a kind, or one of each kind? Wild cards stand in for any kind.

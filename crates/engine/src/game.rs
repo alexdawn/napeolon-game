@@ -314,13 +314,28 @@ impl GameState {
         }
         let base = (self.territory_count[p as usize] / self.rules.territory_divisor)
             .max(self.rules.min_reinforcement);
-        let bonus: u32 = (0..self.map.num_regions() as u16)
-            .filter(|&r| self.owns_region(p, r))
-            .map(|r| self.map.region_bonus(r))
-            .sum();
+        let bonus: u32 = if self.rules.region_bonuses {
+            (0..self.map.num_regions() as u16).filter(|&r| self.owns_region(p, r)).map(|r| self.map.region_bonus(r)).sum()
+        } else {
+            0
+        };
         let mut income = base + bonus;
         if let Some(sc) = &self.scenario {
-            if sc.minor[p as usize] {
+            if self.rules.scenario_rules.province_income {
+                // Province income: base values held, plus the home bonus (home provinces
+                // still held, per `home_income_per`, rounded up), plus region bonuses if on.
+                let (value, home) = self.province_income(p);
+                income = value + home;
+                if !sc.minor[p as usize] {
+                    income += bonus;
+                    income = income.max(self.rules.min_reinforcement) + self.trade_income(p);
+                    if let Some(r) = sc.reform[p as usize] {
+                        if !self.reformed[p as usize] {
+                            income = income.saturating_sub(r.penalty).max(1);
+                        }
+                    }
+                }
+            } else if sc.minor[p as usize] {
                 // A minor power: its home territories still held, per `minor_income_per`.
                 let held = sc.home[p as usize].iter().filter(|&&t| self.owner[t as usize] == p).count() as u32;
                 income = held.div_ceil(sc.minor_income_per);
@@ -336,6 +351,144 @@ impl GameState {
         match self.rules.upkeep {
             0 => income,
             d => income.saturating_sub(self.army_total(p) / d).max(1),
+        }
+    }
+
+    /// Province income parts for `p` (`scenario_rules.province_income`): the base values of
+    /// the provinces it holds, and its home bonus (its own home provinces held, divided by
+    /// `home_income_per`, rounded up). A rebel seat's home is its nation's.
+    pub fn province_income(&self, p: PlayerId) -> (u32, u32) {
+        let Some(sc) = &self.scenario else { return (0, 0) };
+        let mut value = 0;
+        for t in self.owned_by(p) {
+            value += sc.value[t as usize];
+        }
+        let held = sc.home[p as usize].iter().filter(|&&t| self.owner[t as usize] == p).count() as u32;
+        (value, held.div_ceil(sc.home_income_per))
+    }
+
+    /// Is `t` one of `p`'s home provinces (its starting territories in the scenario)?
+    pub fn is_home(&self, p: PlayerId, t: TerritoryId) -> bool {
+        self.scenario.as_ref().is_some_and(|sc| sc.home[p as usize].binary_search(&t).is_ok())
+    }
+
+    /// Is city-only recruiting in force (`scenario_rules.city_recruiting` with a scenario)?
+    #[inline]
+    pub fn city_recruiting(&self) -> bool {
+        self.rules.scenario_rules.city_recruiting && self.scenario.is_some()
+    }
+
+    /// Is `t` a city (victory city or recruiting town) of the scenario?
+    pub fn is_city(&self, t: TerritoryId) -> bool {
+        self.scenario.as_ref().is_some_and(|sc| sc.city[t as usize])
+    }
+
+    /// The cost multiplier for `p` placing units on `t`: `None` if it can't (not its
+    /// territory; under city-only recruiting, not a city), 2 for a city outside its home
+    /// under city-only recruiting, else 1.
+    pub fn recruit_factor(&self, p: PlayerId, t: TerritoryId) -> Option<u32> {
+        if (t as usize) >= self.owner.len() || self.owner[t as usize] != p {
+            return None;
+        }
+        if !self.city_recruiting() {
+            return Some(1);
+        }
+        if !self.is_city(t) {
+            return None;
+        }
+        Some(if self.is_home(p, t) { 1 } else { 2 })
+    }
+
+    /// The territories where `p` may place units (every owned territory unless city-only
+    /// recruiting is on).
+    pub fn recruit_sites(&self, p: PlayerId) -> Vec<TerritoryId> {
+        self.owned_by(p).filter(|&t| self.recruit_factor(p, t).is_some()).collect()
+    }
+
+    /// Most infantry the current player can place on `t` from its pool (0 if it can't place
+    /// there).
+    pub fn place_cap(&self, t: TerritoryId) -> u32 {
+        self.recruit_factor(self.current, t).map_or(0, |f| self.pool / f)
+    }
+
+    /// The recruiting site of `p` nearest to `t` by steps through `p`'s own territories,
+    /// preferring the cheaper (home) site at equal distance, then the lower id; else the
+    /// cheapest site anywhere. `None` if `p` has no site.
+    pub fn nearest_recruit_site(&self, p: PlayerId, t: TerritoryId) -> Option<TerritoryId> {
+        if self.recruit_factor(p, t).is_some() {
+            return Some(t);
+        }
+        let n = self.map.num_territories();
+        let mut seen = vec![false; n];
+        let mut frontier = vec![t];
+        seen[t as usize] = true;
+        while !frontier.is_empty() {
+            let mut next = Vec::new();
+            for &u in &frontier {
+                for &m in self.map.neighbours(u) {
+                    if !seen[m as usize] && self.owner[m as usize] == p {
+                        seen[m as usize] = true;
+                        next.push(m);
+                    }
+                }
+            }
+            if let Some(best) = next.iter().copied().filter_map(|m| self.recruit_factor(p, m).map(|f| (f, m))).min() {
+                return Some(best.1);
+            }
+            frontier = next;
+        }
+        self.recruit_sites(p).into_iter().min_by_key(|&m| (self.recruit_factor(p, m).unwrap_or(9), m))
+    }
+
+    /// The cost multiplier for `p` building a ship in sea `z` (`None` if it can't: no own
+    /// coast, or under city-only recruiting no own city on that sea; 2 if only cities outside
+    /// its home touch it).
+    pub fn build_factor(&self, z: SeaId, p: PlayerId) -> Option<u32> {
+        if self.enemy_fleets_in(z, p) {
+            return None;
+        }
+        self.map.sea_coasts(z).iter().filter_map(|&t| self.recruit_factor(p, t)).min()
+    }
+
+    /// Reinforcement points a ship of `kind` costs the current player in sea `z` (the base
+    /// cost times `build_factor`; the base cost if it can't build there).
+    pub fn build_cost(&self, z: SeaId, kind: ShipKind) -> u32 {
+        self.ship_cost(kind) * self.build_factor(z, self.current).unwrap_or(1)
+    }
+
+    /// Can the current player still spend its pool (under city-only recruiting a pool may
+    /// buy nothing: no city held, or only a point left for a doubled cost)?
+    fn can_spend_pool(&self) -> bool {
+        let p = self.current;
+        if self.pool == 0 {
+            return false;
+        }
+        if !cards::valid_sets(&self.hands[p as usize]).is_empty() {
+            return true;
+        }
+        if self.owned_by(p).any(|t| self.place_cap(t) > 0) {
+            return true;
+        }
+        if self.map.has_seas()
+            && (0..self.map.num_seas() as SeaId)
+                .any(|z| self.build_factor(z, p).is_some_and(|f| self.pool >= f * self.ship_cost(ShipKind::Transport).min(self.ship_cost(ShipKind::Fleet))))
+        {
+            return true;
+        }
+        self.reform_open(p).is_some_and(|r| self.pool >= r.cost) || self.appease_max(p) > 0
+    }
+
+    /// City-only recruiting: if the pool can't be spent, it is lost and the turn moves on to
+    /// attacking. A no-op otherwise (so other rules play exactly as before).
+    fn settle_pool<S: EventSink>(&mut self, sink: &mut S) {
+        if !self.city_recruiting() || !matches!(self.phase, Phase::Reinforce | Phase::PlaceAfterTrade) {
+            return;
+        }
+        if self.pool > 0 && !self.can_spend_pool() {
+            let (p, count) = (self.current, self.pool);
+            sink.emit(|| Event::ReinforcementsLost { player: p, count });
+            self.pool = 0;
+            self.phase = Phase::Attack;
         }
     }
 
@@ -472,8 +625,9 @@ impl GameState {
     }
 
     /// Can `p` build in sea `z`: next to a territory `p` owns, and free of enemy fleets?
+    /// Under city-only recruiting, an own city must touch the sea (`build_factor`).
     pub fn can_build_in(&self, z: SeaId, p: PlayerId) -> bool {
-        self.map.sea_coasts(z).iter().any(|&t| self.owner[t as usize] == p) && !self.enemy_fleets_in(z, p)
+        self.build_factor(z, p).is_some()
     }
 
     pub fn ship_cost(&self, kind: ShipKind) -> u32 {
@@ -690,8 +844,14 @@ impl GameState {
     fn push_placements(&self, out: &mut Vec<Action>) {
         let p = self.current;
         for t in self.owned_by(p) {
-            out.push(Action::Place { territory: t, count: self.pool });
-            if self.pool > 1 {
+            // All that the pool buys there (the pool itself unless city-only recruiting
+            // doubles the cost), and 1.
+            let max = self.place_cap(t);
+            if max == 0 {
+                continue;
+            }
+            out.push(Action::Place { territory: t, count: max });
+            if max > 1 {
                 out.push(Action::Place { territory: t, count: 1 });
             }
         }
@@ -707,7 +867,9 @@ impl GameState {
                 continue;
             }
             for t in self.owned_by(p) {
-                out.push(Action::Raise { territory: t, unit, count: 1 });
+                if self.recruit_factor(p, t).is_some_and(|f| self.pool >= f * self.unit_cost(unit)) {
+                    out.push(Action::Raise { territory: t, unit, count: 1 });
+                }
             }
         }
     }
@@ -740,7 +902,7 @@ impl GameState {
         for z in 0..self.map.num_seas() as SeaId {
             if self.can_build_in(z, p) {
                 for kind in [ShipKind::Fleet, ShipKind::Transport] {
-                    if self.pool >= self.ship_cost(kind) {
+                    if self.pool >= self.build_cost(z, kind) {
                         out.push(Action::Build { zone: z, ship_kind: kind });
                     }
                 }
@@ -847,7 +1009,9 @@ impl GameState {
                     err("must trade cards first")
                 } else if !own(territory) {
                     err("not your territory")
-                } else if count == 0 || count > self.pool {
+                } else if self.recruit_factor(p, territory).is_none() {
+                    err("units are recruited only in cities")
+                } else if count == 0 || count > self.place_cap(territory) {
                     err("bad count")
                 } else {
                     Ok(())
@@ -862,7 +1026,11 @@ impl GameState {
                     err("must trade cards first")
                 } else if !own(territory) {
                     err("not your territory")
-                } else if count == 0 || count.saturating_mul(self.unit_cost(unit)) > self.pool {
+                } else if self.recruit_factor(p, territory).is_none() {
+                    err("units are recruited only in cities")
+                } else if count == 0
+                    || count.saturating_mul(self.unit_cost(unit)).saturating_mul(self.recruit_factor(p, territory).unwrap_or(1)) > self.pool
+                {
                     err("bad count (not enough reinforcements)")
                 } else {
                     Ok(())
@@ -946,7 +1114,7 @@ impl GameState {
                     err("no such sea")
                 } else if !self.can_build_in(zone, p) {
                     err("build next to your own coast, away from enemy fleets")
-                } else if self.pool < self.ship_cost(kind) {
+                } else if self.pool < self.build_cost(zone, kind) {
                     err("not enough reinforcements")
                 } else {
                     Ok(())
@@ -1114,25 +1282,30 @@ impl GameState {
                 {
                     self.phase = if self.pool > 0 { Phase::PlaceAfterTrade } else { Phase::Attack };
                 }
+                self.settle_pool(sink);
             }
             (_, Action::Place { territory, count }) => {
+                let cost = count * self.recruit_factor(p, territory).expect("checked");
                 if self.marshals_on() {
                     self.muster(territory, INF, count, PlaceSource::Pool, true, sink);
                 } else {
                     self.armies[territory as usize] += count;
                     sink.emit(|| Event::Placed { player: p, territory, count, source: PlaceSource::Pool, unit: None });
                 }
-                self.pool -= count;
+                self.pool -= cost;
                 if self.pool == 0 {
                     self.phase = Phase::Attack;
                 }
+                self.settle_pool(sink);
             }
             (_, Action::Raise { territory, unit, count }) => {
+                let cost = count * self.unit_cost(unit) * self.recruit_factor(p, territory).expect("checked");
                 self.muster(territory, unit.index(), count, PlaceSource::Pool, true, sink);
-                self.pool -= count * self.unit_cost(unit);
+                self.pool -= cost;
                 if self.pool == 0 {
                     self.phase = Phase::Attack;
                 }
+                self.settle_pool(sink);
             }
             (_, Action::Attack { from, to, .. }) if self.units_on() => self.skirmish(from, to, false, dice, sink),
             (_, Action::Blitz { from, to }) if self.units_on() => self.skirmish(from, to, true, dice, sink),
@@ -1209,6 +1382,7 @@ impl GameState {
                 if self.pool == 0 {
                     self.phase = Phase::Attack;
                 }
+                self.settle_pool(sink);
             }
             (_, Action::Appease { amount }) => {
                 self.pool -= amount;
@@ -1218,9 +1392,10 @@ impl GameState {
                 if self.pool == 0 {
                     self.phase = Phase::Attack;
                 }
+                self.settle_pool(sink);
             }
             (_, Action::Build { zone, ship_kind: kind }) => {
-                self.pool -= self.ship_cost(kind);
+                self.pool -= self.build_cost(zone, kind);
                 let id = self.next_ship_id;
                 self.next_ship_id += 1;
                 self.ships.push(Ship { id, owner: p, kind, zone, cargo: 0, moves_left: 0, moved: false, loaded_turn: 0 });
@@ -1232,6 +1407,7 @@ impl GameState {
                 if self.pool == 0 {
                     self.phase = Phase::Attack;
                 }
+                self.settle_pool(sink);
             }
             (_, Action::Load { ship, from, count }) => {
                 self.armies[from as usize] -= count;
@@ -1309,6 +1485,7 @@ impl GameState {
         let armies = match self.rules.card_bonus {
             CardBonus::Escalating => cards::escalating_value(self.trades),
             CardBonus::Fixed => cards::set_value_fixed([traded[0], traded[1], traded[2]]).unwrap(),
+            CardBonus::None => 0,
         };
         self.trades += 1;
         self.pool += armies;
@@ -1676,6 +1853,7 @@ impl GameState {
                 sink.emit(|| Event::TradeIncome { player: p, zone, amount });
             }
         }
+        self.settle_pool(sink);
     }
 
     /// Armies territory `t` can feed this round (forage ruleset; `u32::MAX` when off).
@@ -1737,7 +1915,7 @@ impl GameState {
         if timing == Some(AttritionTiming::EndOfTurn) {
             self.apply_attrition(p, sink);
         }
-        if self.conquered_this_turn && !self.is_minor(p) {
+        if self.conquered_this_turn && !self.is_minor(p) && self.rules.card_bonus != CardBonus::None {
             if self.deck.is_empty() {
                 self.deck.append(&mut self.discard);
             }

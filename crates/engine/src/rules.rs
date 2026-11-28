@@ -90,6 +90,14 @@ pub struct RulesConfig {
     /// when default.
     #[serde(skip_serializing_if = "ScenarioRules::is_default")]
     pub scenario_rules: ScenarioRules,
+    /// Region bonuses count towards income (the classic rule). `false` drops them (the Europe
+    /// game's province economy). Left out of serialised configs when on.
+    #[serde(skip_serializing_if = "is_true")]
+    pub region_bonuses: bool,
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 /// Scenario options (`docs/europe.md`, sections 1 and 3). Every default leaves the game as
@@ -119,6 +127,22 @@ pub struct ScenarioRules {
     /// territory revolts to a rebel minor seat.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unrest: bool,
+    /// Province income (`docs/europe.md`, "Economy"): instead of territories ÷ 3, a player
+    /// earns the base value of every province it holds (`ScenarioDef::province_values`), plus
+    /// a home bonus of its own home provinces still held ÷ `home_income_per` (rounded up), plus
+    /// trade, minus a reform penalty. Minor powers earn the same way. Usually paired with
+    /// `region_bonuses: false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub province_income: bool,
+    /// City-only recruiting: units (and ships) are placed only in cities the player holds
+    /// (victory cities and the scenario's `cities`); outside the player's home (its starting
+    /// territories) they cost double.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub city_recruiting: bool,
+    /// Minor powers turtle (`minor` agent): they stack on their capital and threatened home
+    /// provinces and fortify within home instead of standing still.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub minor_turtle: bool,
 }
 
 /// Named game lengths (`ScenarioRules::length`): victory cities with sudden death at a VP
@@ -155,7 +179,17 @@ impl GameLength {
 
 impl Default for ScenarioRules {
     fn default() -> Self {
-        ScenarioRules { length: None, victory_vp: 0, trade_vp: 0, reform_success: 1.0, reform_cost_factor: 1.0, unrest: false }
+        ScenarioRules {
+            length: None,
+            victory_vp: 0,
+            trade_vp: 0,
+            reform_success: 1.0,
+            reform_cost_factor: 1.0,
+            unrest: false,
+            province_income: false,
+            city_recruiting: false,
+            minor_turtle: false,
+        }
     }
 }
 
@@ -455,6 +489,7 @@ impl Default for RulesConfig {
             battles: BattleRules::default(),
             units: UnitRules::default(),
             scenario_rules: ScenarioRules::default(),
+            region_bonuses: true,
         }
     }
 }
