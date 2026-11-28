@@ -29,7 +29,8 @@ pub const FORAGE_TURNS: f64 = 2.0;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GreedyConfig {
-    /// Minimum P(conquer) to start a blitz.
+    /// Minimum P(conquer) to start a blitz. Default 0.7 since 2026-11-28 (was 0.6; always
+    /// serialised, so logged configs keep their value).
     pub attack_threshold: f64,
     /// Weight on completing a region (times the region bonus).
     pub region_weight: f64,
@@ -148,8 +149,9 @@ pub struct GreedyConfig {
     pub raise_retreat: f64,
     /// Weight on keeping the territory compact: a conquest scores this much more for each of
     /// our border territories it removes (a neighbour that becomes interior), and this much
-    /// less if the conquered territory itself becomes a border. 0 is off.
-    #[serde(skip_serializing_if = "is_zero_f")]
+    /// less if the conquered territory itself becomes a border. 0 is off. Default 1 since
+    /// 2026-11-28 (it was 0, and was then left out of serialised configs): it is always
+    /// serialised now, and a logged greedy config without it means 0.
     pub compact_weight: f64,
     /// Victory cities (scenario rules `length` or `victory_vp`): a city is worth this many territories
     /// more as a target, and its defence pressure counts `1 + vp_weight / 3` times. Taking
@@ -172,10 +174,6 @@ fn is_default_vp_weight(x: &f64) -> bool {
 }
 fn is_default_trade_weight(x: &f64) -> bool {
     *x == TRADE_WEIGHT
-}
-
-fn is_zero_f(x: &f64) -> bool {
-    *x == 0.0
 }
 
 pub(crate) const RAISE_RETREAT: f64 = 0.3;
@@ -245,7 +243,7 @@ fn is_default_discount(x: &f64) -> bool {
 impl Default for GreedyConfig {
     fn default() -> Self {
         GreedyConfig {
-            attack_threshold: 0.6,
+            attack_threshold: 0.7,
             region_weight: 1.0,
             progress_weight: 0.5,
             break_weight: 0.7,
@@ -281,7 +279,7 @@ impl Default for GreedyConfig {
             inv_safety: 1.0,
             raise: true,
             raise_retreat: RAISE_RETREAT,
-            compact_weight: 0.0,
+            compact_weight: 1.0,
             vp_weight: VP_WEIGHT,
             trade_weight: TRADE_WEIGHT,
         }

@@ -58,8 +58,10 @@ result
 ```json
 {"type":"header","version":1,"ruleset":"risk","map_id":"twin-seas","map_file":"maps/twin-seas.json",
  "seed":42,"rules":{ "...": "rules config object, informational" },
- "players":[{"seat":0,"name":"greedy#0","agent":"greedy","config":{"attack_threshold":0.6}}]}
+ "players":[{"seat":0,"name":"greedy#0","agent":"greedy","config":{"attack_threshold":0.7,"compact_weight":1.0,"...":"..."}}]}
 ```
+
+`config` is the agent's effective parameters. Some fields at their default value are left out, so a missing field means that field's default *when the log was written*. So changing such a default means writing that field always from then on. That happened once: greedy's `compact_weight` was left out at 0 until 2026-11-28, when the defaults became `compact_weight=1, attack_threshold=0.7`. It is always written now, so a greedy config without `compact_weight` (an older log) means 0. `attack_threshold` was always written. The MCTS config doesn't record the greedy used for its rollouts and priors: before 2026-11-28 it was the old default greedy.
 
 `map_file` is relative to the repository root. A viewer should also let the user load the map by hand.
 
