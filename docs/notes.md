@@ -923,3 +923,25 @@ Phase 3 of `docs/europe.md` (victory cities) together with the user's answers to
 - **Stronger marshals make games less decisive, not more:** battle dice 1 and 2 raise the turn limit from 37% to 44% and 52%. The bonus also goes to defending marshals, who level from defensive wins, and agents' attack odds don't count it, so attacks on experienced defenders fail more. Permanent death changes nothing measurable (killed marshals ~5 a game, mostly late; a nation keeps the others).
 - **Reform:** at a 50% success chance agents still reform Russia at once (round 3.2 mean to succeed, 372 of 400 games; ~1 failure per game), with the Ottomans the same; Russia's score .562 → .527. At double cost (12 and 8) Russia reforms in only 91 of 400 games (round 6.9) and drops to .371, while the Ottomans (8 points) still reform in 398 games at round 6. The payback rule still says yes (2 × 10 > 12), but Russia's pool is 6 with the penalty, so it can reform only in a turn with card trades or more land: a doubled cost turns the reform from a first-turn tax into something Russia mostly never affords.
 - **Trade VP:** decides 81% of games, but Britain starts with 4 VP and wins 205 of 325: it amplifies the strongest nation. Not recommended now.
+
+**Measurements, mixed field** (greedy, wolf, `mcts:eval=learned,iterations=100`; 30 deals in all 7 rotations, 210 games each, seed 42; about 2.5 minutes a run):
+
+| run | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott | Britain invaded | greedy / MCTS / wolf |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| phase 1 (no VP, no trade job) | 96% | 30.8 | .436 | .742 | .243 | .306 | .495 | .673 | .605 | 70 | .403 / .527 / .617 |
+| **VP 9 (preset)** | **17%** | **21.2** | .353 | .623 | .231 | .302 | .557 | .775 | .659 | 17 | .420 / .525 / .595 |
+| VP 9 + battle dice 1 + dead stay dead | 19% | 21.1 | .392 | .627 | .210 | .271 | .565 | .783 | .652 | 10 | .409 / .536 / .600 |
+| VP 9 + colonies | 19% | 20.7 | .390 | .649 | .200 | .257 | .557 | .772 | .674 | 23 | .441 / .505 / .584 |
+| VP 9 + reform 50% | 20% | 21.5 | .371 | .647 | .223 | .275 | .546 | .785 | .652 | 19 | .420 / .521 / .600 |
+
+- With MCTS and wolf in the field, **83% of games end by sudden death**, at round 19 on average. Winners: Spain 67, Ottomans 47, Russia 41, France 11, Britain 5, Prussia 3, Austria 1. Britain's place score falls into the target (.62); Spain (.78) is now the strongest and Austria (.23) and Prussia (.30) stay weakest (balance, phase 5).
+- Colonies in the mixed field: Spain raids the West Indies 2.4 turns a game, the Ottomans 0.5, France 0.3; Britain holds it 13 turns and still gains (.623 → .649, sudden-death wins 5 → 15).
+- Marshal options: no measurable effect on decisiveness in the mixed field either (TL 17% → 19%).
+- Reform timing: MCTS reforms Russia in 22 of 60 games (round 9.5) and the Ottomans in 21 of 60 (round 15) with certain reform; with 50% risk, 12 of 60 (round 10.8, 2 failures) and 8 of 60 (11 failures). Greedy and wolf keep reforming early (Russia round 2.4–2.9 to succeed, about one failure in two games).
+
+**Recommendations:**
+1. **Victory cities at 9 VP: keep** (in the preset). They take the turn limit from 94–96% to 37% (7 greedy) and 17% (mixed). 8 VP decides more (27% with 7 greedy) if shorter games are wanted.
+2. **The Americas as built: keep off.** It's a gift to Britain, not a distraction: nobody has the fleets to raid it, and greedy won't build them. To make it work, one of: (a) a privateering rule (an enemy fleet in the box, even outnumbered, stops Britain's colonial income without needing to win a battle), so a single French or Spanish fleet distracts several British ones; (b) give France and Spain colonial squadrons and teach greedy to build raiders (tried: one raider never reaches the attack threshold, so it needs (a) or group fleets from phase 4); (c) wait for phase 4 (ship groups) and redo.
+3. **Stronger marshals (battle dice): don't adopt.** They make games less decisive (TL 37% → 44% at 1 die, 52% at 2), because defending marshals level too and agents' attack odds ignore the bonus. An attacker-only bonus would be the variant to try if wanted. **Dead stay dead: neutral** (no measurable effect); adopt only for flavour.
+4. **Trade:** keep greedy's hold-or-raid job (it holds the North Atlantic 23 turns a game instead of 9) and `trade_share` at weight 0 until a refit. **Trade VP: don't adopt** (Britain starts at 4 VP and wins half the games). Note the side effect: with British fleets holding the home zones, **invasions of Britain drop** from 194 to 12–24 of 400 (7 greedy) and to 17 of 210 (mixed); the user wanted invasions kept, so `trade_weight` may need lowering, or the Channel's value balancing against the invasion threat.
+5. **Reform: risky reform at 50%** is the gentler change: heuristic agents still reform early but lose about one turn of points in two games, and MCTS mostly declines. Doubling the cost makes Russia's reform nearly unaffordable (91 of 400 games) and sinks Russia (.56 → .37), so if costs rise, rise less (×1.5: Russia 9, Ottomans 6).
