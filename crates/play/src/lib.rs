@@ -10,5 +10,6 @@
 pub mod api;
 pub mod attitudes;
 pub mod http;
+pub mod napoleonic;
 pub mod prompt;
 pub mod session;
