@@ -346,7 +346,19 @@ fn spain_decays_until_it_reforms() {
     let off = game_with(|_| {});
     let mut s = game_with(|r| r.nations.decay = true);
     let spain = seat(&s, "Spain");
+    // The preset's round 5a economy: the decay is a separate term on top of province income.
+    assert!(s.rules.scenario_rules.province_income && !s.rules.region_bonuses);
     assert_eq!(s.reinforcement(spain), off.reinforcement(spain) - 1);
+    // And on the classic income (territories / 3 and region bonuses) too.
+    let classic = |r: &mut RulesConfig| {
+        r.scenario_rules.province_income = false;
+        r.region_bonuses = true;
+    };
+    let (c_off, c_on) = (game_with(classic), game_with(|r| {
+        classic(r);
+        r.nations.decay = true;
+    }));
+    assert_eq!(c_on.reinforcement(spain), c_off.reinforcement(spain) - 1);
     assert_eq!(s.reform_kind_open(spain).map(|x| x.0), Some(ReformKind::Decay));
     let mut dice = RngDice::for_game(2);
     let mut ev = Vec::new();

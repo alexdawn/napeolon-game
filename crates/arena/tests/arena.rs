@@ -803,7 +803,7 @@ fn scenario_tournament_rotates_majors_and_adds_minors() {
     let text = std::fs::read_to_string(&log).unwrap();
     let header: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
     let players = header["players"].as_array().unwrap();
-    assert_eq!(players.len(), 16);
+    assert_eq!(players.len(), 20, "7 majors, 8 minors, 5 rebel seats");
     assert!(players[7..].iter().all(|p| p["minor"] == true && p["agent"] == "minor"));
     assert!(players[..7].iter().all(|p| p.get("minor").is_none()));
     let setup: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
