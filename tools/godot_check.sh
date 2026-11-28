@@ -3,7 +3,9 @@
 #  - godot/tests/smoke.gd: loads and draws every map in maps/ and checks node counts (M1);
 #  - godot/tests/replay_check.gd: ReplayLog and the replay scene against the engine's own
 #    re-simulation of fresh game logs, written with reference states by the replay_fixtures
-#    binary into a temporary directory, plus every sample log in viewer/samples (M2).
+#    binary into a temporary directory (owners, armies, unit types, marshals), plus every sample
+#    log in viewer/samples, scenario fields (VP, labels), paced playback, the retry stub, the
+#    recent-logs list and input while a scene has no camera (M2 and its follow-up).
 #   tools/godot_check.sh            (GODOT=/path/to/godot to override the binary)
 #   tools/godot_check.sh --no-build (skip cargo for the library; fixtures are still generated)
 set -euo pipefail

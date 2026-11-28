@@ -42,9 +42,19 @@ territory's name, region and neighbours; click to select (the id goes to the sta
 
 Replay viewer: same pan and zoom. `Left`/`Right` step, `Shift+Left`/`Shift+Right` previous/next
 turn, `Space` play/pause, `Home`/`End`, `O` open a log (or drop a file on the window), `F` fit.
-The slider scrubs, the speed menu paces playback (1 s, 0.4 s, 0.12 s, 0.03 s per action), and
-clicking a line in the action log jumps there. Hover a territory for its owner and armies (with
-the unit mix when the game has unit types).
+"Recent" lists the last 10 logs opened (also "Recent logs" in the map browser; stored in
+`user://recent_logs.cfg`). The slider scrubs, the speed menu sets the base delay (1 s, 0.4 s,
+0.12 s, 0.03 s per action), scaled by the kind of action (`PACE` in `replay.gd`: marshal battles
+2.5x, conquests 1.8x, failed battles 0.7x, other moves 0.5x). Clicking a line in the action log
+jumps there.
+
+Players are named by nation in scenario logs ("France (vengeful)"), otherwise "Player 2 — greedy
+(vengeful)"; hover a name for the full agent spec. Scenario logs with victory cities add a VP
+column. On the map, a gold-ringed disc marks a marshal's army (its initial, or the count when
+several share a territory), and a small bar under the badge splits armies into infantry (white),
+cavalry (gold) and artillery (dark red) where there is any cavalry or artillery. Hover a
+territory for its owner, armies and unit mix, marshals and victory city. The "Retry from here"
+button and its seat picker are a disabled placeholder for M4 (`retry_requested` signal).
 
 ## Layout
 
@@ -52,12 +62,15 @@ the unit mix when the game has unit types).
 - `scripts/map_camera.gd` (`MapCamera`): pan, zoom, fit to the area the UI leaves free.
 - `scripts/replay.gd` (`scenes/replay.tscn`): the replay viewer. All state comes from
   `ReplayLog` (Rust): `state(pos)` per position, `texts()` for the log, `turn_starts()`.
-- `scripts/badge_layer.gd`: army count badges (`_draw()`, constant screen size).
+- `scripts/badge_layer.gd`: army count badges, unit bars, marshal markers (`_draw()`, constant
+  screen size).
+- `scripts/recent_logs.gd` (`RecentLogs`): the recent-logs list in `user://`.
 - `scripts/map_view.gd` (`MapView`): builds the map nodes from `MapData`: a `Polygon2D` per
   filled piece (holes already cut by Rust), `Line2D` outlines, coasts and region borders, labels.
 - `scripts/link_layer.gd`: `_draw()` for edges, nodes (maps without shapes), sea zones and links.
 - `tests/smoke.gd`, `tests/replay_check.gd`: the headless tests run by `tools/godot_check.sh`.
   The replay check needs `REPLAY_FIXTURES`: the script plays fresh games with the current engine
   (`cargo run -p strategy-godot --bin replay_fixtures -- DIR`), which also writes the engine's
-  re-simulated owners and armies at several positions to `DIR/reference.json`.
+  re-simulated owners, armies, unit types and marshal territories at several positions to
+  `DIR/reference.json`.
 - `strategy.gdextension`: points at `bin/libstrategy_godot.so` (not committed).
