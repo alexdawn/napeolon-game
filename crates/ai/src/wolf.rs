@@ -330,7 +330,7 @@ impl WolfAgent {
         let scored = legal.iter().filter_map(|a| {
             let v = match (*a, s.phase) {
                 // One-Max: the whole pool on one territory.
-                (Action::Place { territory, count }, Phase::Reinforce | Phase::PlaceAfterTrade) if count == s.pool => {
+                (Action::Place { territory, count }, Phase::Reinforce | Phase::PlaceAfterTrade) if count == s.pool || (s.city_recruiting() && count == s.place_cap(territory)) => {
                     after(a) + if near_target(territory) { self.cfg.w_plan_continent } else { 0.0 }
                 }
                 (Action::Place { count: 1, .. }, Phase::SetupPlace) => after(a),
@@ -393,11 +393,12 @@ impl Agent for WolfAgent {
                 return Decision::new(a);
             }
         }
-        Decision::new(match self.best(s, legal) {
+        let a = match self.best(s, legal) {
             Action::Place { territory, count } if s.phase != Phase::SetupPlace => {
                 Action::Place { territory, count: crate::marshal_util::place_count(s, territory, count) }
             }
             other => other,
-        })
+        };
+        Decision::new(crate::util::legalize_placement(s, a, legal))
     }
 }

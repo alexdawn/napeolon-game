@@ -9,6 +9,10 @@
 //!   it holds fewer than `goal.max_extra` territories beyond its home. It never expands
 //!   otherwise, and it never fortifies.
 //!
+//! Turtle mode (rule `scenario_rules.minor_turtle`): reinforcements stack on the capital and
+//! the threatened home provinces (forage limits bend a little), and in the fortify phase
+//! units move from quiet territories to the most threatened home province.
+//!
 //! No search and no randomness: MCTS uses the same `choose` to model minor seats without
 //! branching on them.
 
@@ -37,6 +41,48 @@ fn targets(s: &GameState, p: PlayerId) -> Vec<(TerritoryId, f64)> {
     out
 }
 
+/// The minor's capital: its first home city (a victory city or recruiting town), else its
+/// first home territory. `None` without a scenario.
+pub fn capital(s: &GameState, p: PlayerId) -> Option<TerritoryId> {
+    let sc = s.scenario.as_ref()?;
+    let home = &sc.home[p as usize];
+    home.iter().copied().find(|&t| sc.city[t as usize] && sc.vp_cities.contains(&t))
+        .or_else(|| home.iter().copied().find(|&t| sc.city[t as usize]))
+        .or_else(|| home.first().copied())
+}
+
+/// Turtle fortify: the move (all it can) from a quiet own territory to the own home
+/// province that most needs it (threat over garrison, the capital counting double), if the
+/// source faces clearly less danger than the destination.
+fn turtle_fortify(s: &GameState, legal: &[Action]) -> Option<Action> {
+    let p = s.current;
+    let sc = s.scenario.as_ref()?;
+    let home = &sc.home[p as usize];
+    let cap = capital(s, p);
+    let danger = |t: TerritoryId| {
+        let d = threat(s, t) as f64 / s.armies[t as usize].max(1) as f64;
+        if Some(t) == cap { d * 2.0 + 0.5 } else { d }
+    };
+    let mut best: Option<(f64, u32, Action)> = None;
+    for &a in legal {
+        let (from, to, count) = match a {
+            Action::Fortify { from, to, count } => (from, to, count),
+            _ => continue,
+        };
+        if !home.contains(&to) || s.armies[to as usize] >= s.forage_limit(to) + 2 {
+            continue;
+        }
+        let gain = danger(to) - danger(from);
+        if gain <= 0.3 {
+            continue;
+        }
+        if best.is_none_or(|b| gain > b.0 || (gain == b.0 && count > b.1)) {
+            best = Some((gain, count, a));
+        }
+    }
+    best.map(|b| b.2)
+}
+
 /// The minor policy: the action a minor seat plays in `s`.
 pub fn choose(s: &GameState, legal: &[Action]) -> Action {
     let p = s.current;
@@ -47,13 +93,22 @@ pub fn choose(s: &GameState, legal: &[Action]) -> Action {
                 return a;
             }
             let goals = targets(s, p);
+            let turtle = s.rules.scenario_rules.minor_turtle;
+            let capital = capital(s, p);
             let score = |t: TerritoryId| -> f64 {
                 let a = s.armies[t as usize] as f64;
-                let mut need = threat(s, t) as f64 * 0.5 - a;
+                let mut need = threat(s, t) as f64 * if turtle { 0.8 } else { 0.5 } - a;
                 if goals.iter().any(|&(g, _)| s.map.adjacent(t, g)) {
                     need += 3.0;
                 }
-                if s.armies[t as usize] >= s.forage_limit(t) {
+                // Turtle: the capital is the keep, and a little attrition is worth paying.
+                let slack = if turtle && Some(t) == capital {
+                    need += 2.0;
+                    2
+                } else {
+                    0
+                };
+                if s.armies[t as usize] >= s.forage_limit(t) + slack {
                     need -= 100.0; // already at its forage limit: attrition
                 }
                 need
@@ -94,6 +149,9 @@ pub fn choose(s: &GameState, legal: &[Action]) -> Action {
             });
             counts.get(counts.len() / 2).copied().unwrap_or(legal[0])
         }
+        Phase::Fortify if s.rules.scenario_rules.minor_turtle => turtle_fortify(s, legal)
+            .or_else(|| pick(&|a| *a == Action::EndTurn))
+            .unwrap_or(legal[0]),
         Phase::Fortify => pick(&|a| *a == Action::EndTurn).unwrap_or(legal[0]),
         Phase::Battle => pick(&|a| *a == Action::RetreatBattle).unwrap_or(legal[0]),
         Phase::Join => pick(&|a| *a == Action::ContinueBattle).unwrap_or(legal[0]),

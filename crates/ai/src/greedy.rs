@@ -525,6 +525,8 @@ impl GreedyAgent {
         if s.phase == Phase::SetupPlace {
             return pool;
         }
+        // City-only recruiting: no more than the pool buys there.
+        let pool = if s.city_recruiting() { pool.min(s.place_cap(t)).max(1) } else { pool };
         // Marshal ruleset: no more than the territory can muster.
         let room = s.muster_room(t);
         if !s.rules.forage.enabled {
@@ -575,9 +577,12 @@ impl GreedyAgent {
         // Marshal ruleset: only territories with room to muster: borders with room, else any
         // territory with room, else (nothing has room; the units are lost) the usual set.
         let room = |t: TerritoryId| !s.marshals_on() || s.muster_room(t) > 0;
-        let border_room = any_border && s.owned_by(me).any(|t| is_border(s, t) && room(t));
-        let any_room = s.owned_by(me).any(room);
-        s.owned_by(me).filter(move |&t| {
+        // City-only recruiting: only the cities where the pool buys a unit.
+        let city = s.city_recruiting();
+        let site = move |t: TerritoryId| !city || s.place_cap(t) > 0;
+        let border_room = any_border && s.owned_by(me).any(|t| site(t) && is_border(s, t) && room(t));
+        let any_room = s.owned_by(me).any(|t| site(t) && room(t));
+        s.owned_by(me).filter(move |&t| site(t)).filter(move |&t| {
             if border_room {
                 is_border(s, t) && room(t)
             } else if any_room {
@@ -601,7 +606,7 @@ impl GreedyAgent {
             .iter()
             .filter_map(|a| match *a {
                 Action::Build { zone, ship_kind } => {
-                    let left = s.pool - s.ship_cost(ship_kind);
+                    let left = s.pool.saturating_sub(s.build_cost(zone, ship_kind));
                     let base = match reduced.iter().find(|x| x.0 == left) {
                         Some(x) => x.1,
                         None => {
@@ -747,6 +752,24 @@ impl GreedyAgent {
     }
 
     fn decide(&self, s: &GameState, legal: &[Action], explain: bool) -> Choice {
+        let choice = self.decide_any(s, legal, explain);
+        if !s.city_recruiting() || !matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) {
+            return choice;
+        }
+        // City-only recruiting: a placement aimed off the cities goes to the nearest city.
+        let fix = |a: Action| crate::util::legalize_placement(s, a, legal);
+        match choice {
+            Choice::Fixed(a) => Choice::Fixed(fix(a)),
+            Choice::Scored(mut c) => {
+                for x in c.iter_mut() {
+                    x.action = fix(x.action);
+                }
+                Choice::Scored(c)
+            }
+        }
+    }
+
+    fn decide_any(&self, s: &GameState, legal: &[Action], explain: bool) -> Choice {
         // Marshal ruleset: levels won are spent first.
         if let Some(l) = self.best_level_up(s, legal) {
             return Choice::Fixed(l);
