@@ -70,7 +70,13 @@ export function parseLog(text, { onWarn = (m) => console.warn('[log] ' + m), shi
         break;
       case 'setup':
         if (out.setup) w.warn('dupsetup', `line ${lineNo}: duplicate setup ignored`);
-        else out.setup = obj;
+        else {
+          out.setup = obj;
+          // Scenario setups start with ships at sea.
+          for (const sh of Array.isArray(obj.ships) ? obj.ships : []) {
+            shipIndex.set(sh.id, { kind: sh.kind === 'fleet' ? 'fleet' : 'transport', owner: sh.owner, zone: sh.zone, cargo: 0 });
+          }
+        }
         break;
       case 'action':
         if (!Array.isArray(obj.events)) obj.events = [];
@@ -153,9 +159,47 @@ export function initialState(log) {
     alive: new Array(nSeats).fill(true),
     cards: new Array(nSeats).fill(0), // hand sizes, tracked from card events
     gameOver: null,
-    ships: new Map(), // naval: ship id -> {id, owner, kind, zone, cargo}
+    ships: setupShips(setup.ships), // naval: ship id -> {id, owner, kind, zone, cargo}
     marshals: marshalsFrom(setup.marshals), // marshal ruleset: id -> army (armies.js)
   };
+}
+
+/** Ships at the start (scenario setups list them; other setups start with none). */
+function setupShips(list) {
+  const m = new Map();
+  for (const sh of Array.isArray(list) ? list : []) {
+    m.set(sh.id, { id: sh.id, owner: sh.owner, kind: sh.kind === 'fleet' ? 'fleet' : 'transport', zone: sh.zone, cargo: 0 });
+  }
+  return m;
+}
+
+/**
+ * Victory cities from a scenario log's setup line: Map territory id -> city name, or null
+ * when the game has none.
+ */
+export function victoryCities(log) {
+  const v = log && log.setup && log.setup.victory_cities;
+  if (!Array.isArray(v) || !v.length) return null;
+  return new Map(v.filter((c) => Number.isInteger(c.territory)).map((c) => [c.territory, String(c.city ?? '')]));
+}
+
+/** VP held per seat in `state` (cities only; trade-zone VP aren't counted here). */
+export function vpCounts(state, cities, nSeats) {
+  const out = new Array(nSeats).fill(0);
+  for (const id of cities?.keys() || []) {
+    const o = state.owner[id];
+    if (o >= 0 && o < nSeats) out[o]++;
+  }
+  return out;
+}
+
+/**
+ * Scenario nations per seat from the setup line ([{name, colour, minor?}]), or null for logs
+ * without a scenario.
+ */
+export function nationsOf(log) {
+  const n = log && log.setup && log.setup.nations;
+  return Array.isArray(n) && n.length ? n : null;
 }
 
 export function cloneState(s) {
@@ -251,7 +295,7 @@ export function applyEvent(state, ev, warn = defaultWarn) {
     case 'game_over':
       state.gameOver = ev.reason ?? 'unknown';
       break;
-    case 'turn_started':
+    case 'turn_started': case 'trade_income': case 'reformed':
       break;
     default:
       if (applyNavalEvent(state, ev, warn)) break;
@@ -340,7 +384,8 @@ export function totals(state, nSeats) {
 
 // ---------- human-readable text ----------
 
-export function makeNamer(map, header) {
+export function makeNamer(map, header, setup = null) {
+  const nations = setup && Array.isArray(setup.nations) ? setup.nations : null;
   const terr = (t) => {
     if (t === null || t === undefined) return '?';
     const m = map ? (map._byId ? map._byId.get(t) : (map.territories || []).find((x) => x.id === t)) : null;
@@ -348,6 +393,7 @@ export function makeNamer(map, header) {
   };
   const player = (p) => {
     if (p === null || p === undefined) return '?';
+    if (nations && nations[p] && nations[p].name) return nations[p].name;
     const pl = header && Array.isArray(header.players) ? header.players.find((x) => x.seat === p) ?? header.players[p] : null;
     return pl && pl.name ? pl.name : `Seat ${p}`;
   };
@@ -358,7 +404,7 @@ export function makeNamer(map, header) {
 const VERBS = {
   place: 'places', trade_cards: 'trades cards', attack: 'attacks', blitz: 'blitzes', end_attack: 'ends attacks',
   occupy: 'occupies', fortify: 'fortifies', end_turn: 'ends turn',
-  raise: 'raises', occupy_units: 'occupies', fortify_units: 'fortifies',
+  raise: 'raises', occupy_units: 'occupies', fortify_units: 'fortifies', reform: 'reforms',
 };
 
 /** Unit types: a composition [infantry, cavalry, artillery] as "8i 2c 2a". */
@@ -384,6 +430,7 @@ export function describeActionObject(a, namer) {
     case 'raise': return `raise ${a.count ?? '?'} ${a.unit ?? '?'} on ${terr(a.territory)}`;
     case 'occupy_units': return `occupy with ${kindsText(a.units)}`;
     case 'fortify_units': return `fortify ${kindsText(a.units)} from ${terr(a.from)} to ${terr(a.to)}`;
+    case 'reform': return 'reform';
     default: return navalActionObjectText(a, namer) ?? String(a.kind ?? '?');
   }
 }
@@ -421,6 +468,13 @@ export function describeAction(line, namer) {
       break;
     }
     case 'fortify_units': body = `${who} fortifies ${terr(a.to)} with ${kindsText(a.units)} from ${terr(a.from)}`; break;
+    case 'reform': {
+      const r = evs.find((e) => e.kind === 'reformed');
+      body = r && r.failed
+        ? `${who} tries to reform for ${r.cost} points, but the reform fails`
+        : `${who} reforms${r ? ` for ${r.cost} points` : ''}, ending its income penalty`;
+      break;
+    }
     default: body = describeNavalBody(line, namer) ?? `${who} ${VERBS[a.kind] ?? String(a.kind ?? 'does something')}`;
   }
   const naval = navalExtras(line, namer);

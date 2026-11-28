@@ -330,6 +330,9 @@ EUROPE_SEAS = [
     ("Aegean Sea", 765, 900, ["Greece", "Macedonia", "Rumelia", "Anatolia"]),
     ("Black Sea", 830, 735, ["Rumelia", "Moldavia", "Crimea and the Steppe", "Anatolia"]),
     ("Baltic Sea", 565, 405, ["Denmark", "Sweden", "Brandenburg", "Pomerania and Posen", "East Prussia", "Lithuania", "Livonia", "Finland", "Ingria"]),
+    # Off-map box for the Americas (docs/europe.md, "The Americas"): no coasts, reached from
+    # the Atlantic seas. Last, so the other seas keep their ids.
+    ("West Indies", 35, 650, []),
 ]
 EUROPE_SEA_ADJ = [
     ("North Atlantic", "Irish Sea"), ("North Atlantic", "North Sea"), ("North Atlantic", "English Channel"),
@@ -338,6 +341,7 @@ EUROPE_SEA_ADJ = [
     ("Iberian Atlantic", "Western Mediterranean"), ("Western Mediterranean", "Tyrrhenian Sea"),
     ("Western Mediterranean", "Ionian Sea"), ("Tyrrhenian Sea", "Ionian Sea"), ("Adriatic Sea", "Ionian Sea"),
     ("Ionian Sea", "Aegean Sea"), ("Aegean Sea", "Black Sea"), ("North Sea", "Baltic Sea"),
+    ("West Indies", "North Atlantic"), ("West Indies", "Iberian Atlantic"),
 ]
 # Land links over long water that ships now take over (short straits stay).
 EUROPE_DROP = [
@@ -345,6 +349,98 @@ EUROPE_DROP = [
     ("Southern England", "Holland"), ("Ireland", "Wales"), ("Finland", "Livonia"), ("Brandenburg", "Sweden"),
     ("Naples", "Albania and Epirus"), ("Denmark", "Norway"), ("Illyria", "Papal States"), ("Piedmont", "Sardinia"),
 ]
+
+# The 1805 scenario on europe-naval (docs/europe.md, section 1): seven major powers, then the
+# minor powers (one seat each, run by the `minor` agent). Territory -> starting armies.
+def _nation(name, colour, territories, marshals=(), ships=(), **extra):
+    d = {"name": name, "colour": colour, "territories": territories}
+    if marshals:
+        d["marshals"] = [{"name": n, "at": t, "army": a} for n, t, a in marshals]
+    if ships:
+        d["ships"] = []
+        for k, z, c, *col in ships:
+            sh = {"kind": k, "sea": z}
+            if c > 1:
+                sh["count"] = c
+            if col:
+                sh["colonial_sea"] = col[0]
+            d["ships"].append(sh)
+    d.update(extra)
+    return d
+
+
+def _minor(name, colour, territories, goal=None):
+    d = {"name": name, "colour": colour, "minor": True, "territories": territories}
+    if goal:
+        d["goal"] = goal
+    return d
+
+
+EUROPE_1805 = {
+    "name": "Europe 1805",
+    "minor_income_per": 2,
+    "trade_zones": {"English Channel": 1, "North Sea": 1, "North Atlantic": 1, "Iberian Atlantic": 1},
+    # Colonial trade (rule `scenario_rules.colonies`): the off-map West Indies pays its
+    # controller if it has any port.
+    "colonies": {"West Indies": 2},
+    # Victory cities (docs/europe.md, section 3): territory -> city, 1 VP each.
+    "victory_cities": {
+        "Île-de-France and Picardy": "Paris", "Southern England": "London", "Austria": "Vienna",
+        "Brandenburg": "Berlin", "Ingria": "St Petersburg", "Muscovy": "Moscow", "New Castile": "Madrid",
+        "Portugal": "Lisbon", "Holland": "Amsterdam", "Lombardy-Venetia": "Milan", "Papal States": "Rome",
+        "Naples": "Naples", "Warsaw": "Warsaw", "Bavaria": "Munich", "Denmark": "Copenhagen",
+        "Rumelia": "Constantinople"},
+    "nations": [
+        _nation("France", "#2c4f9e", {
+            "Île-de-France and Picardy": 11, "Brabant and Flanders": 9, "Lombardy-Venetia": 8, "Aquitaine": 1,
+            "Brittany and Normandy": 1, "Burgundy and Lyonnais": 1, "Champagne and Lorraine": 1, "Languedoc": 1,
+            "Provence and Corsica": 1, "Holland": 2, "Piedmont": 2},
+            marshals=[("Napoleon", "Île-de-France and Picardy", 9), ("Davout", "Brabant and Flanders", 7),
+                      ("Masséna", "Lombardy-Venetia", 6)],
+            ships=[("fleet", "Bay of Biscay", 1)]),
+        _nation("Britain", "#c0392b", {
+            "Southern England": 7, "Northern England": 5, "Scotland": 2, "Ireland": 1, "Wales": 1},
+            marshals=[("Wellington", "Southern England", 5), ("Moore", "Northern England", 4)],
+            ships=[("fleet", "English Channel", 2), ("transport", "English Channel", 2), ("fleet", "North Sea", 1),
+                   ("fleet", "North Atlantic", 1, "West Indies")]),
+        _nation("Austria", "#d8b04a", {
+            "Austria": 9, "Bohemia": 9, "Illyria": 6, "Hungary": 4, "Transylvania": 2},
+            marshals=[("Archduke Charles", "Austria", 7), ("Mack", "Bohemia", 7), ("Archduke John", "Illyria", 5)]),
+        _nation("Prussia", "#3b4650", {
+            "Brandenburg": 7, "Pomerania and Posen": 6, "Saxony": 6, "East Prussia": 2, "Silesia": 2, "Warsaw": 1},
+            marshals=[("Brunswick", "Brandenburg", 5), ("Blücher", "Pomerania and Posen", 5),
+                      ("Hohenlohe", "Saxony", 4)]),
+        _nation("Russia", "#2e7d4f", {
+            "White Russia": 7, "Lithuania": 7, "Kyiv and Volhynia": 8, "Ingria": 3, "Livonia": 3, "Muscovy": 4,
+            "Crimea and the Steppe": 2},
+            marshals=[("Kutuzov", "White Russia", 5), ("Bagration", "Lithuania", 5),
+                      ("Bennigsen", "Kyiv and Volhynia", 6)],
+            ships=[("fleet", "Baltic Sea", 1)],
+            reform={"penalty": 2, "cost": 6}),
+        _nation("Spain", "#e2a13b", {
+            "Andalusia": 5, "León and Galicia": 4, "Aragon and Catalonia": 4, "New Castile": 2, "Portugal": 2,
+            "Morocco": 1},
+            marshals=[("Castaños", "Andalusia", 4), ("Blake", "León and Galicia", 3),
+                      ("Palafox", "Aragon and Catalonia", 3)],
+            ships=[("fleet", "Iberian Atlantic", 1), ("fleet", "Western Mediterranean", 1)]),
+        _nation("Ottomans", "#1f8a8a", {
+            "Rumelia": 7, "Anatolia": 6, "Albania and Epirus": 5, "Macedonia": 2, "Greece": 2, "Serbia": 2,
+            "Moldavia": 1, "Wallachia": 1},
+            marshals=[("Mustafa Bayraktar", "Rumelia", 5), ("Kör Yusuf Pasha", "Anatolia", 4),
+                      ("Ali Pasha", "Albania and Epirus", 4)],
+            ships=[("fleet", "Aegean Sea", 1)],
+            reform={"penalty": 1, "cost": 4}),
+        _minor("Sweden", "#8c8c8c", {"Sweden": 3, "Finland": 2},
+               goal={"targets": ["Norway"], "ratio": 2.0, "max_extra": 1}),
+        _minor("Denmark", "#9a9a9a", {"Denmark": 3, "Norway": 2}),
+        _minor("Hanover", "#a6a6a6", {"Westphalia and Hanover": 3}),
+        _minor("Bavaria", "#858585", {"Bavaria": 4, "Baden and the Palatinate": 3}),
+        _minor("Switzerland", "#b0b0b0", {"Switzerland": 3}),
+        _minor("Papal States", "#939393", {"Papal States": 2, "Tuscany": 2}),
+        _minor("Naples", "#7c7c7c", {"Naples": 3, "Sicily": 3}),
+        _minor("Sardinia", "#a0a0a0", {"Sardinia": 2}),
+    ],
+}
 
 
 def europe(src_dir, out_dir):
@@ -360,6 +456,7 @@ def europe(src_dir, out_dir):
     m["sea_adjacency"] = sorted(sorted([sid[a], sid[b]]) for a, b in EUROPE_SEA_ADJ)
     m["id"] = "europe-naval"
     m["name"] = "Europe (naval)"
+    m["scenarios"] = {"1805": EUROPE_1805}
     write(m, out_dir)
     shapes = json.load(open(os.path.join(src_dir, "europe-napoleonic.shapes.json")))
     shapes["id"] = "europe-naval"
@@ -379,8 +476,9 @@ def write(m, out_dir):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="maps")
+    ap.add_argument("--only-europe", action="store_true", help="rebuild europe-naval only")
     a = ap.parse_args()
-    for spec, seed in SPECS:
+    for spec, seed in ([] if a.only_europe else SPECS):
         write(build(spec, seed), a.out)
     europe("maps", a.out)
 

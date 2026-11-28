@@ -60,6 +60,10 @@ pub struct MapDef {
     /// Edges between sea zones, along which ships move.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sea_adjacency: Vec<[SeaId; 2]>,
+    /// Named scenarios: fixed starts with nations, marshals, ships and scenario rules
+    /// (`crate::scenario`, `docs/europe.md`). Used by `SetupMode::Scenario`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub scenarios: std::collections::BTreeMap<String, crate::scenario::ScenarioDef>,
 }
 
 fn default_width() -> f32 {
@@ -88,6 +92,7 @@ pub enum MapError {
     DuplicateSeaEdge([SeaId; 2]),
     IsolatedSea(SeaId),
     Disconnected { reachable: usize, total: usize },
+    Scenario(String),
 }
 
 impl fmt::Display for MapError {
@@ -110,6 +115,8 @@ pub struct Map {
     coast_seas: Vec<Vec<SeaId>>,
     sea_coasts: Vec<Vec<TerritoryId>>,
     sea_neighbours: Vec<Vec<SeaId>>,
+    /// Compiled `def.scenarios`, in key order.
+    scenarios: Vec<std::sync::Arc<crate::scenario::Scenario>>,
 }
 
 impl Map {
@@ -238,7 +245,22 @@ impl Map {
                 return Err(MapError::EmptyRegion(r as RegionId));
             }
         }
-        Ok(Map { def, neighbours, region_of, region_members, adj, coast_seas, sea_coasts, sea_neighbours })
+        let mut map = Map { def, neighbours, region_of, region_members, adj, coast_seas, sea_coasts, sea_neighbours, scenarios: Vec::new() };
+        let mut compiled = Vec::new();
+        for (k, d) in &map.def.scenarios {
+            let sc = crate::scenario::Scenario::compile(k, d, &map).map_err(|e| MapError::Scenario(format!("{k}: {e}")))?;
+            compiled.push(std::sync::Arc::new(sc));
+        }
+        map.scenarios = compiled;
+        Ok(map)
+    }
+
+    /// The scenario named `key`, or the first one (in key order) when `key` is `None`.
+    pub fn scenario(&self, key: Option<&str>) -> Option<&std::sync::Arc<crate::scenario::Scenario>> {
+        match key {
+            Some(k) => self.scenarios.iter().find(|s| s.key == k),
+            None => self.scenarios.first(),
+        }
     }
 
     #[inline]
@@ -322,6 +344,7 @@ mod tests {
             seas: Vec::new(),
             coasts: Vec::new(),
             sea_adjacency: Vec::new(),
+            scenarios: Default::default(),
         }
     }
 

@@ -291,3 +291,34 @@ fn replay(m: &mut [Kinds], e: &Event) {
         _ => {}
     }
 }
+
+/// `marshals.battle_dice`: the lead marshal adds that many melee dice per level gained.
+#[test]
+fn marshal_levels_add_battle_dice() {
+    let b = s_neighbour();
+    let mut losses = Vec::new();
+    for bonus in [0u32, 1] {
+        let mut s = duel(0, b);
+        let mut r = (*s.rules).clone();
+        r.marshals.battle_dice = bonus;
+        s.rules = Arc::new(r);
+        set(&mut s, 0, [4, 0, 0]);
+        s.marshals[0].set_kinds(&[3, 0, 0]);
+        s.marshals[0].movement = 2;
+        s.marshals[0].supply = 1;
+        s.marshals[0].moves_left = 2;
+        set(&mut s, b, [8, 0, 0]);
+        s.marshals[3].set_kinds(&[7, 0, 0]);
+        assert_eq!(s.marshal_level(0), 2);
+        assert_eq!(s.marshal_level(3), 0);
+        let mut ev = Vec::new();
+        s.apply(Action::MarchArmy { marshal: 0, to: b }, &mut AllHit(true), &mut ev).unwrap();
+        let d = ev.iter().find_map(|e| match e {
+            Event::Battle { defender_losses, .. } => Some(*defender_losses),
+            _ => None,
+        });
+        losses.push(d.unwrap());
+    }
+    // Every die hits: 3 infantry dice, plus 2 bonus dice (level 2) with the rule.
+    assert_eq!(losses, vec![3, 5]);
+}

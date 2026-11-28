@@ -17,6 +17,10 @@ pub enum SetupMode {
     /// On an archipelago whose island count is a multiple of the players, everyone starts on
     /// islands of their own, so every conquest needs ships.
     DealRegions,
+    /// The map's scenario (`RulesConfig::scenario`, `crate::scenario`): fixed territories,
+    /// armies, marshals and ships per seat, nation names, minor powers, trade zones and
+    /// reforms. The number of players must match the scenario's seats.
+    Scenario,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +36,10 @@ pub enum FortifyMode {
 #[serde(default)]
 pub struct RulesConfig {
     pub setup: SetupMode,
+    /// The scenario key for `SetupMode::Scenario` (`None`: the map's first scenario). Left
+    /// out of serialised configs when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<String>,
     /// Starting armies per player. `None` means the classic table (35/30/25/20 for 3/4/5/6
     /// players, 40 for 2), scaled by map size relative to 42 territories.
     pub initial_armies: Option<u32>,
@@ -77,6 +85,43 @@ pub struct RulesConfig {
     /// when default.
     #[serde(skip_serializing_if = "UnitRules::is_default")]
     pub units: UnitRules,
+    /// Scenario rules (`docs/europe.md`): victory cities, colonial trade, risky or costlier
+    /// reforms. They only matter with `SetupMode::Scenario`. Left out of serialised configs
+    /// when default.
+    #[serde(skip_serializing_if = "ScenarioRules::is_default")]
+    pub scenario_rules: ScenarioRules,
+}
+
+/// Scenario options (`docs/europe.md`, sections 1 and 3). Every default leaves the game as
+/// before (phase 1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScenarioRules {
+    /// Victory cities: a major power holding at least this many VP at the end of a round wins
+    /// (`EndReason::Victory`), and at the round limit placements go by VP first. 0 is off.
+    pub victory_vp: u32,
+    /// Each trade zone a player gains income from counts as this many VP (0: none).
+    pub trade_vp: u32,
+    /// The scenario's colonial trade zones (`ScenarioDef::colonies`, the off-map box) and the
+    /// ships that start in them are in play.
+    pub colonies: bool,
+    /// A `reform` succeeds with this chance; on a failure the points are spent and the
+    /// penalty stays (the reform can be tried again).
+    pub reform_success: f64,
+    /// Reform costs are multiplied by this (rounded).
+    pub reform_cost_factor: f64,
+}
+
+impl Default for ScenarioRules {
+    fn default() -> Self {
+        ScenarioRules { victory_vp: 0, trade_vp: 0, colonies: false, reform_success: 1.0, reform_cost_factor: 1.0 }
+    }
+}
+
+impl ScenarioRules {
+    pub fn is_default(&self) -> bool {
+        *self == ScenarioRules::default()
+    }
 }
 
 /// Unit types (`docs/rules-napoleonic.md`, "Unit types: implemented (step 4)").
@@ -190,6 +235,19 @@ pub struct MarshalRules {
     /// Owner's turns before a lost marshal returns (with an empty army) at the owner's
     /// largest territory.
     pub return_turns: u8,
+    /// Extra melee dice per marshal level (unit types): the attacking lead army's marshal and
+    /// the defending marshal each add `battle_dice * level` dice hitting on 2 (infantry
+    /// value), where level is the skill levels gained, `movement - 1 + supply + pending`.
+    /// 0 is off.
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub battle_dice: u32,
+    /// A marshal killed in battle never returns (a captured one still does).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dead_stay_dead: bool,
+}
+
+fn is_zero_u32(x: &u32) -> bool {
+    *x == 0
 }
 
 impl Default for MarshalRules {
@@ -204,6 +262,8 @@ impl Default for MarshalRules {
             supply_max: 3,
             movement_max: 4,
             return_turns: 3,
+            battle_dice: 0,
+            dead_stay_dead: false,
         }
     }
 }
@@ -322,6 +382,7 @@ impl Default for RulesConfig {
     fn default() -> Self {
         RulesConfig {
             setup: SetupMode::DealAndRandomPlace,
+            scenario: None,
             initial_armies: None,
             card_bonus: CardBonus::Escalating,
             wild_cards: 2,
@@ -338,9 +399,13 @@ impl Default for RulesConfig {
             marshals: MarshalRules::default(),
             battles: BattleRules::default(),
             units: UnitRules::default(),
+            scenario_rules: ScenarioRules::default(),
         }
     }
 }
+
+/// Named rule presets (`RulesConfig::preset`).
+pub const PRESETS: &[&str] = &["napoleonic-europe"];
 
 impl RulesConfig {
     /// The standard rules where games are set up (the arena CLI, the play server): the default
@@ -360,6 +425,47 @@ impl RulesConfig {
         serde_json::from_value(v)
     }
 
+    /// A named preset, expanded to an ordinary config (which logs record in full).
+    /// `napoleonic-europe`: the 1805 scenario on `europe-naval` (`docs/europe.md`, section 2)
+    /// with fixed cards, forage, marshals, battles and unit types, transports of 3, and the
+    /// 30-round limit, and victory cities (sudden death at 9 VP).
+    pub fn preset(name: &str) -> Option<RulesConfig> {
+        match name {
+            "napoleonic-europe" => Some(RulesConfig {
+                setup: SetupMode::Scenario,
+                scenario: Some("1805".into()),
+                card_bonus: CardBonus::Fixed,
+                max_rounds: 30,
+                naval: NavalRules { transport_capacity: 3, ..Default::default() },
+                forage: ForageRules { enabled: true, ..Default::default() },
+                marshals: MarshalRules { enabled: true, ..Default::default() },
+                battles: BattleRules { enabled: true, ..Default::default() },
+                units: UnitRules { enabled: true, ..Default::default() },
+                scenario_rules: ScenarioRules { victory_vp: 9, ..Default::default() },
+                ..Default::default()
+            }),
+            _ => None,
+        }
+    }
+
+    /// Parse a `--rules` argument: a preset name, or a JSON object of `RulesConfig` fields
+    /// (missing fields from `standard()`, so fixed cards unless `card_bonus` is given). A JSON
+    /// object may also name a `"preset"` to start from.
+    pub fn parse_arg(s: &str) -> Result<RulesConfig, String> {
+        let s = s.trim();
+        if !s.starts_with('{') {
+            return RulesConfig::preset(s).ok_or_else(|| format!("unknown rules preset '{s}', known: {PRESETS:?}"));
+        }
+        let mut v: serde_json::Value = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        if let Some(name) = v.as_object_mut().and_then(|o| o.remove("preset")) {
+            let name = name.as_str().ok_or("preset must be a string")?;
+            let base = RulesConfig::preset(name).ok_or_else(|| format!("unknown rules preset '{name}'"))?;
+            let mut b = serde_json::to_value(base).unwrap();
+            merge(&mut b, v);
+            return serde_json::from_value(b).map_err(|e| e.to_string());
+        }
+        RulesConfig::from_json_standard(&v).map_err(|e| e.to_string())
+    }
     pub fn starting_armies(&self, players: usize, territories: usize) -> u32 {
         if let Some(n) = self.initial_armies {
             return n;
@@ -375,5 +481,17 @@ impl RulesConfig {
         // Always at least one army per dealt territory plus a few to place.
         let per_player_territories = territories.div_ceil(players) as u32;
         scaled.max(per_player_territories + 3)
+    }
+}
+
+/// Merge JSON objects recursively (`b` wins).
+fn merge(a: &mut serde_json::Value, b: serde_json::Value) {
+    match (a, b) {
+        (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+            for (k, v) in b {
+                merge(a.entry(k).or_insert(serde_json::Value::Null), v);
+            }
+        }
+        (a, b) => *a = b,
     }
 }

@@ -141,7 +141,7 @@ export class MapView {
       const name = el('text', { x: 0, y: 0, class: 'name', style: `font-size:${this.nameFont}px` }, nameG);
       name.textContent = t.name ?? `#${t.id}`;
       g.addEventListener('click', (e) => this.onTerritoryClick && this.onTerritoryClick(t.id, e));
-      this.nodes.set(t.id, { g, body, count, nameG, t });
+      this.nodes.set(t.id, { g, body, count, nameG, name, t });
     }
     // Naval maps: sea zones, coast links and ship badges (seamap.js).
     this.seas = hasSeas(map)
@@ -220,6 +220,29 @@ export class MapView {
     o.append(owner >= 0 ? this.namer.player(owner) : 'unowned');
     hel('div', 'tip-armies', tip).textContent = `${armies} armies`;
     for (const m of armiesByTerritory(this.state).get(id) || []) hel('div', 'tip-ship', tip).textContent = armyLine(m, trainOf(m, this.header));
+  }
+
+  /**
+   * Victory cities (scenario logs): a star on each city's territory and the city in its label.
+   * `cities` is a Map territory id -> city name (log.js `victoryCities`), or null.
+   */
+  setVictoryCities(cities) {
+    for (const n of this.nodes.values()) {
+      n.star?.remove();
+      n.star = null;
+      n.name.textContent = n.t.name ?? `#${n.t.id}`;
+      n.name.classList.remove('vp-name');
+    }
+    for (const [id, city] of cities || []) {
+      const n = this.nodes.get(id);
+      if (!n) continue;
+      const star = el('text', { x: (this.r * 0.85).toFixed(1), y: (-this.r * 0.75).toFixed(1), class: 'vp-star', style: `font-size:${(this.r * 0.9).toFixed(1)}px` }, n.g);
+      star.textContent = '★';
+      el('title', {}, star).textContent = `${city} (victory city, 1 VP)`;
+      n.star = star;
+      n.name.textContent = `★ ${city} · ${n.t.name ?? '#' + n.t.id}`;
+      n.name.classList.add('vp-name');
+    }
   }
 
   /** Resize badges, names and labels for the zoom level, and redraw the trail to match. */

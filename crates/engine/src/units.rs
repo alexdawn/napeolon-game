@@ -139,7 +139,7 @@ pub fn allocate(contribs: &[Kinds], hits: u32) -> Vec<Kinds> {
 
 /// `n` dice hitting on `value` or less. Rolled through `Dice::fleet_hits` (hitting on
 /// `7 - value` or more is the same chance), which real game dice roll on their dice stream.
-fn roll<D: Dice + ?Sized>(dice: &mut D, n: u32, value: u32) -> u32 {
+pub(crate) fn roll<D: Dice + ?Sized>(dice: &mut D, n: u32, value: u32) -> u32 {
     if n == 0 || value == 0 {
         return 0;
     }

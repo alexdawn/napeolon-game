@@ -15,6 +15,7 @@ pub mod greedy_units;
 pub mod hahn;
 pub mod marshal_util;
 pub mod mcts;
+pub mod minor;
 pub mod retreat_odds;
 pub mod sea;
 pub mod util;
@@ -140,7 +141,7 @@ impl AgentSpec {
     }
 }
 
-pub const AGENT_KINDS: &[&str] = &["random", "passive", "aggressive", "greedy", "mcts", "hahn", "wolf"];
+pub const AGENT_KINDS: &[&str] = &["random", "passive", "aggressive", "greedy", "mcts", "hahn", "wolf", "minor"];
 
 /// Build an agent from its spec. Attitude keys (`personality`, `attitudes`, `att_*`, `human`;
 /// see `attitudes::split_spec`) wrap the agent in an `attitudes::AttitudeAgent`.
@@ -164,6 +165,7 @@ fn build_plain(spec: &AgentSpec, params: JsonMap<String, Value>) -> Result<Box<d
         "mcts" => Box::new(mcts::MctsAgent::try_new(serde_json::from_value(params).map_err(bad)?)?),
         "hahn" => Box::new(hahn::HahnAgent::new(serde_json::from_value(params).map_err(bad)?)),
         "wolf" => Box::new(wolf::WolfAgent::new(serde_json::from_value(params).map_err(bad)?)),
+        "minor" => Box::new(minor::MinorAgent),
         other => return Err(format!("unknown agent kind '{other}', known: {AGENT_KINDS:?}")),
     })
 }

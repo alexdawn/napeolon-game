@@ -428,6 +428,36 @@ impl GreedyAgent {
         fleet_battle(s, e, mine).0 * mine as f64 * self.ship_value(s, ShipKind::Fleet, 0)
     }
 
+    /// "Hold or raid trade": the change in trade income (ours at full weight, an enemy's
+    /// denied at half) if we had `delta` more (or fewer) fleets in trade zone `z`, assuming any
+    /// enemy fleets there are gone when `cleared`. Times `trade_weight`; 0 off trade zones.
+    fn trade_value(&self, s: &GameState, v: &NavalView, z: SeaId, delta: i32, cleared: bool) -> f64 {
+        let w = self.cfg.trade_weight;
+        if w == 0.0 || s.scenario.is_none() {
+            return 0.0;
+        }
+        let Some(&(_, pays)) = s.trade_zones().iter().find(|x| x.0 == z) else { return 0.0 };
+        let me = s.current;
+        let mut others: Vec<engine::PlayerId> =
+            s.ships.iter().filter(|x| x.zone == z && x.kind == ShipKind::Fleet && x.owner != me).map(|x| x.owner).collect();
+        others.sort_unstable();
+        others.dedup();
+        let pays = pays as f64;
+        let earn = |mine: i32, others: &[engine::PlayerId]| -> f64 {
+            match (mine > 0, others) {
+                (true, []) if s.trade_port(me, z) => pays,
+                (false, [o]) if s.trade_port(*o, z) => -0.5 * pays,
+                _ => 0.0,
+            }
+        };
+        let mine = v.my_fleets[z as usize] as i32;
+        let now = earn(mine, &others);
+        if cleared {
+            others.clear();
+        }
+        w * (earn((mine + delta).max(0), &others) - now)
+    }
+
     /// Cargo of all our transports in `z` (`unloadable`: only those that can land this turn).
     /// Landings from several transports on one coast wear the defenders down one after
     /// another, so a sea's transports are planned as one group.
@@ -700,6 +730,8 @@ impl GreedyAgent {
         let prey: f64 = s.ships.iter().filter(|x| x.zone == to && x.owner != me).map(|x| self.ship_value(s, x.kind, x.cargo)).sum();
         let mine = v.my_fleets[to as usize] + 1;
         let fleet_value = self.ship_value(s, ShipKind::Fleet, 0);
+        // Chance that `to` is ours alone after the move (trade).
+        let mut p_clear = 1.0;
         let battle = if prey == 0.0 {
             0.0
         } else if enemy_fleets == 0 {
@@ -715,6 +747,7 @@ impl GreedyAgent {
             if pc < self.cfg.attack_threshold {
                 return 0.0;
             }
+            p_clear = pc;
             // Roughly one of ours lost per defender in an even exchange.
             pc * prey - k.min(enemy_fleets) as f64 * fleet_value
         } else {
@@ -722,6 +755,7 @@ impl GreedyAgent {
             if pw < self.cfg.attack_threshold {
                 return 0.0;
             }
+            p_clear = pw;
             let lose = 1.0 - pw - pd;
             pw * prey - (lose + pd) * mine as f64 * fleet_value
         };
@@ -731,6 +765,8 @@ impl GreedyAgent {
             self.plan_value_loaded(s, v, z, g, 0, false, delta).0 - self.plan_value_loaded(s, v, z, g, 0, false, 0).0
         };
         let mut score = battle + self.cfg.naval_weight * (escort_at(to, 1) + escort_at(from, -1));
+        // Hold or raid trade: income gained (or denied) at `to`, lost where we leave.
+        score += p_clear * self.trade_value(s, v, to, 1, enemy_fleets > 0) + self.trade_value(s, v, from, -1, false);
         if let Some(sea) = v.sea.as_ref().filter(|_| self.cfg.fleet_jobs) {
             // Hunt: unescorted transports one more move away.
             if sh.moves_left > 1 && enemy_fleets == 0 {
