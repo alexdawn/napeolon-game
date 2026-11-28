@@ -168,7 +168,7 @@ pub struct GreedyConfig {
 
 pub(crate) const VP_WEIGHT: f64 = 3.0;
 pub(crate) const VP_DECISIVE: f64 = 10.0;
-pub(crate) const TRADE_WEIGHT: f64 = 2.0;
+pub(crate) const TRADE_WEIGHT: f64 = 1.0;
 fn is_default_vp_weight(x: &f64) -> bool {
     *x == VP_WEIGHT
 }
