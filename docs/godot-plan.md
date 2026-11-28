@@ -1,6 +1,6 @@
 # Plan: a Godot front end for the Rust engine and agents
 
-Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5, M6 (2026-11-28) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
+Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5, M6, M7 Linux (2026-11-28) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
 
 Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, then (2) plays every ruleset the engine has (classic, naval, Napoleonic, later the Europe scenario) with humans and AI seats. The Rust crates stay the only implementation of the rules and the agents. The arena keeps running headless from the same crates.
 
@@ -101,6 +101,13 @@ Built and checked:
 - **Checks:** `play_check.gd` plays two Napoleonic games on Twin Seas with a scripted human using the scene's handlers (marches, march attacks, press on, retreats, joins, raises, typed occupies, level-ups), checks the logs replay, the forage overlay and the rules dialog, and plays 60 human moves of the Europe 1805 preset as France (VP column, nation names). 238 + 187 + 53 checks pass; `cargo test --release -p play` passes.
 
 Not done in M6: per-round dice animation (the panel shows the round's result line); the retreat destination is the engine's choice (the action has no destination); the defender's joins follow the standing rule (no defender prompt, a known engine gap); typed odds for garrison attacks use the classic table.
+
+### M7 (branch `godot`, 2026-11-28): Linux export
+
+- **`tools/godot_export.sh`** builds the release library, exports with the installed 4.6.1 templates (`godot/export_presets.cfg`, preset "Linux", x86_64, pck embedded, `tests/` excluded), strips the library's debug info (105 MB to 7.5 MB), and lays out `build/linux/`: `strategy-game.x86_64`, `libstrategy_godot.so` next to it, and the data the Rust side reads from disk with real paths (`maps/*.json`, `docs/rules-*.md`, `viewer/samples/*.jsonl`) plus `runs/human/` for logs and a `README.txt`. It then runs the exported binary's self-test headless and packs `build/strategy-game-linux-x86_64.tar.gz` (30 MB). `build/` is ignored by git.
+- **`Paths.repo_root()`** (`scripts/paths.gd`): the repository root when run from the source tree, the executable's directory in an exported build (`OS.has_feature("template")`), or `STRATEGY_ROOT`. Every scene uses it instead of `res://..`.
+- **`-- --smoke`** (in `main.gd`): loads every map, replays `sample-game.jsonl`, plays an AI-only game (greedy against MCTS) through `GameSession` to the end, exits 0 on success. The exported build passes it (13 maps, 713-action replay, a finished game); the exported map browser renders (screenshot checked).
+- **Windows: not done.** Neither the `x86_64-pc-windows-gnu` Rust target nor a MinGW linker is installed here (the Windows export templates are). The path: `rustup target add x86_64-pc-windows-gnu`, install `mingw-w64`, add `windows.release.x86_64 = "res://bin/strategy_godot.dll"` to `strategy.gdextension` and a Windows preset; `Paths` and the scripts are already platform-neutral.
 
 ### Retry from a replay position (future, M4 or later)
 

@@ -14,7 +14,7 @@ Environment: `CARGO_TARGET_DIR=target-feat`, cargo at `~/.cargo/bin`, Godot 4.6.
 | M4 classic play | done |
 | M5 naval play | done |
 | M6 Napoleonic play | done |
-| M7 Linux export | not started |
+| M7 Linux export | done (Windows not done: no Rust Windows target / MinGW installed) |
 
 ## M3 (done)
 
@@ -58,6 +58,16 @@ Known gaps: "Retry from here" still disabled; no animation tweens.
 
 Known gaps: no dice animation; retreat destination and defender joins are the engine's.
 
-## Next step
+## M7 (done, Linux)
 
-M7: Linux export (export_presets.cfg, release .so, `tools/godot_export.sh`).
+- `tools/godot_export.sh`: release library (stripped), export with the 4.6.1 templates,
+  `build/linux/` with maps, rules docs, sample logs, `runs/human/`; self-test `-- --smoke`;
+  tarball `build/strategy-game-linux-x86_64.tar.gz`.
+- `Paths.repo_root()`: exe dir in exported builds (or `STRATEGY_ROOT`).
+
+## Next steps
+
+- Windows export: `rustup target add x86_64-pc-windows-gnu`, mingw-w64, a `windows.*` line in
+  `strategy.gdextension`, a Windows preset.
+- "Retry from here" (plan: `GameSession::from_log` re-simulating to action k).
+- Animation tweens; dice animation in the battle panel; defender prompts (engine gap).

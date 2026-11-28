@@ -21,6 +21,8 @@ mkdir -p "$out"
 "$godot" --headless --path "$root/godot" --export-release "Linux" "$out/strategy-game.x86_64"
 # Godot copies the GDExtension library next to the executable; make sure it is the release one.
 cp "$root/godot/bin/libstrategy_godot.so" "$out/libstrategy_godot.so"
+# The release profile keeps debug info (about 100 MB); the shipped library doesn't need it.
+strip --strip-debug "$out/libstrategy_godot.so" 2>/dev/null || true
 mkdir -p "$out/maps" "$out/docs" "$out/viewer/samples" "$out/runs/human"
 cp "$root"/maps/*.json "$out/maps/"
 cp "$root"/docs/rules-napoleonic.md "$root"/docs/rules-naval.md "$out/docs/"

@@ -18,7 +18,9 @@ $GODOT --path godot -- --play maps/twin-seas.json --ai greedy,mcts:time_ms=500  
 tools/godot_check.sh                 # headless checks: every map (M1), replays vs the engine (M2)
 ```
 
-`tools/godot_build.sh --release` builds the optimised library instead. Both scripts honour
+`tools/godot_build.sh --release` builds the optimised library instead. `tools/godot_export.sh`
+makes a self-contained Linux build in `build/linux/` (and `build/strategy-game-linux-x86_64.tar.gz`)
+and runs its self-test (`./strategy-game.x86_64 --headless -- --smoke`); see its README.txt. Both scripts honour
 `CARGO_TARGET_DIR`. Rebuild the library after changing Rust; the editor hot-reloads it.
 
 Command-line options for the map browser (after `--`):
