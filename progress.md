@@ -13,7 +13,7 @@ Environment: `CARGO_TARGET_DIR=target-feat`, cargo at `~/.cargo/bin`, Godot 4.6.
 | M3 full viewer set | done |
 | M4 classic play | done |
 | M5 naval play | done |
-| M6 Napoleonic play | not started |
+| M6 Napoleonic play | done |
 | M7 Linux export | not started |
 
 ## M3 (done)
@@ -46,8 +46,18 @@ Known gaps: "Retry from here" still disabled; no animation tweens.
   unload / land queued as per-ship actions; fleet battle and landing odds. `play_check.gd`
   plays naval games through the scene.
 
-## M6 (in progress)
+## M6 (done)
 
-- Rust prompt fields done (`crates/play/src/napoleonic.rs`, tested against legal actions).
-- Next: the play UI (armies, battle panel, joining, raise, typed occupy/fortify, forage
-  overlay, rules help, reform/appease/subsidy, VP column).
+- Rust prompt fields (`crates/play/src/napoleonic.rs`), tested against the engine's legal
+  actions under the Napoleonic rules and the Europe preset.
+- `parse_rules` accepts the Napoleonic sections; scenarios may use all their seats; the HTTP
+  API still refuses Napoleonic rules (frozen web page).
+- Play UI: armies and marches with odds and attrition, battle/join panel, raise, typed
+  occupy/fortify, level-ups, forage overlay (G), rules help (H), reform/appease/subsidy, VP.
+- Try: `$GODOT --path godot -- --play maps/europe-naval.json --ai greedy,greedy,greedy,greedy,greedy,greedy --rules '{"preset":"napoleonic-europe"}'`
+
+Known gaps: no dice animation; retreat destination and defender joins are the engine's.
+
+## Next step
+
+M7: Linux export (export_presets.cfg, release .so, `tools/godot_export.sh`).

@@ -86,6 +86,17 @@ phase click a sea with your ships to select them as one group (untick ships in t
 split it), then click a ringed sea to sail, a green coast to load, or a coast to unload or land
 (the odds are shown before you confirm). Each group order is sent as one action per ship.
 
+Napoleonic rules and the Europe 1805 preset (M6): pick "Napoleonic Europe 1805" with the Europe
+map in the new-game screen, or `-- --play maps/europe-naval.json --ai greedy,greedy,greedy,greedy,greedy,greedy
+--rules '{"preset":"napoleonic-europe"}'` (you are France). In the attack phase click a
+gold-ringed territory with your army to select it, then a green territory to march or a red one
+to attack (both sides and the odds are shown first). Battles open a panel: press on, retreat, or
+(before the fight) join with other armies in reach. With unit types, clicking a ringed territory
+in the reinforce phase offers infantry, cavalry and artillery; occupy and fortify have a "By
+type" toggle. Level-ups show as buttons. `G` shows how many armies each territory can feed
+(forage), `H` the rules. Reform, appeasing unrest and subsidies appear in the reinforce panel
+when the scenario offers them.
+
 ## Layout
 
 - `scripts/main.gd`: map picker, input, tooltip, screenshots.
