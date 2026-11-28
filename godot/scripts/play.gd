@@ -10,6 +10,10 @@
 ##
 ## Keys: E end the phase, Esc cancel the selection, Enter confirm, S skip to my turn, T trail,
 ## F fit. Shift-click places one army.
+##
+## Naval maps (M5): click a sea to select your ships there as one group (untick ships to split
+## it), then a ringed sea to sail the group, a green coast to load, or a coast to unload or land
+## (with the odds). Build ships in the reinforce phase by clicking a ringed sea.
 extends Node2D
 
 const RecentLogsScript := preload("res://scripts/recent_logs.gd")
@@ -51,6 +55,14 @@ var last_human := -1  ## the human whose turn was last started (hot seat)
 var state := {}
 var sel_from := -1
 var sel_to := -1
+## Naval (M5): the selected ship group (own ships in one sea; a group is one counter on the
+## map, split by unticking ships) and the actions queued for it: a group move or unload is one
+## action per ship underneath, submitted one prompt at a time.
+var sel_zone := -1
+var sel_ships: Array = []  # ship ids
+var sel_land := -1  # unload / landing target awaiting confirmation
+var sel_load := -1  # territory to load from, awaiting a count
+var pending: Array = []
 var _acc := 0.0
 var _ui_prompt_id := -2
 var _board := false
@@ -358,9 +370,39 @@ func _update_prompt_ui() -> void:
 	if pid == _ui_prompt_id:
 		return
 	_ui_prompt_id = pid
+	if pid < 0:
+		_rebuild_prompt()
+		return
+	if not pending.is_empty():
+		_run_pending()
+		return
 	sel_from = -1
 	sel_to = -1
+	sel_land = -1
+	sel_load = -1
+	if _group_ships(sel_zone).is_empty() and _build_zone(sel_zone).is_empty():
+		sel_zone = -1
+		sel_ships = []
+	else:
+		var ids := []
+		for sh in _group_ships(sel_zone):
+			ids.append(int(sh.ship))
+		sel_ships = sel_ships.filter(func(x): return ids.has(x))
+		if sel_ships.is_empty():
+			sel_zone = -1
 	_rebuild_prompt()
+
+
+## Submit the next queued per-ship action, if it is still offered; else drop the queue.
+func _run_pending() -> void:
+	var a: Dictionary = pending.pop_front()
+	if not _offered(a):
+		pending.clear()
+		_ui_prompt_id = -2
+		return
+	var e := act(a, true)
+	if e != "":
+		pending.clear()
 
 
 func _clear(box: Container) -> void:
@@ -395,9 +437,15 @@ func _rebuild_prompt() -> void:
 	_fill_hand(p)
 	match phase:
 		"setup_place", "reinforce", "place_after_trade", "forced_trade":
-			_prompt_place(p)
+			if sel_zone >= 0 and _build_zone(sel_zone).size() > 0:
+				_prompt_build(p)
+			else:
+				_prompt_place(p)
 		"attack":
-			_prompt_attack(p)
+			if sel_zone >= 0:
+				_prompt_group(p)
+			else:
+				_prompt_attack(p)
 		"occupy":
 			_prompt_occupy(p)
 		"fortify":
@@ -454,6 +502,8 @@ func _prompt_place(p: Dictionary) -> void:
 		prompt_hint.text = "Trade a set of cards." if p.get("trade") != null else ""
 		return
 	prompt_hint.text = "%d armies to place. Click a territory with a ring (shift-click: 1)." % int(p.pool)
+	if p.get("build") != null and not (p.build.zones as Array).is_empty():
+		prompt_hint.text += "\nShips: click a ringed sea to build (fleet %d, transport %d points)." % [int(p.build.fleet_cost), int(p.build.transport_cost)]
 	var row := HBoxContainer.new()
 	prompt_box.add_child(row)
 	var l := Label.new()
@@ -469,6 +519,8 @@ func _prompt_place(p: Dictionary) -> void:
 func _prompt_attack(p: Dictionary) -> void:
 	if sel_from < 0:
 		prompt_hint.text = "Pick a territory to attack from (gold rings), or end attacks."
+		if not _own_ship_zones().is_empty():
+			prompt_hint.text += "\nShips: click a sea with your ships to select them."
 		return
 	var a := _attack_from(sel_from)
 	if sel_to < 0:
@@ -590,6 +642,276 @@ func _update_rings() -> void:
 				if sel_to >= 0:
 					r[sel_to] = RING_SELECTED
 	view.badges.set_rings(r)
+	_update_sea_rings(r)
+
+
+func _update_sea_rings(r: Dictionary) -> void:
+	var sr := {}
+	if can_act():
+		var phase := str(prompt.phase)
+		if phase in ["reinforce", "place_after_trade"] and prompt.get("build") != null:
+			for z in prompt.build.zones:
+				sr[int(z.zone)] = RING_FRIEND
+		if phase == "attack":
+			if sel_zone < 0:
+				for z in _own_ship_zones():
+					sr[z] = RING_SOURCE
+			else:
+				for sh in _selected():
+					for m in sh.get("moves", []):
+						sr[int(m.to)] = RING_TARGET if m.get("battle") != null or int(m.get("sinks", 0)) > 0 else RING_SOURCE
+					for l in sh.get("load", []):
+						r[int(l.from)] = RING_FRIEND
+					for u in sh.get("unload", []):
+						r[int(u.to)] = RING_TARGET if u.get("landing") != null else RING_FRIEND
+				if sel_land >= 0:
+					r[sel_land] = RING_SELECTED
+				if sel_load >= 0:
+					r[sel_load] = RING_SELECTED
+				view.badges.set_rings(r)
+		if sel_zone >= 0:
+			sr[sel_zone] = RING_SELECTED
+	view.ships.set_rings(sr)
+
+
+# ------------------------------------------------------------------------- naval (M5)
+
+
+## The prompted seat's ships in zone z (prompt.ships entries).
+func _group_ships(z: int) -> Array:
+	var out := []
+	if prompt == null or z < 0:
+		return out
+	for sh in prompt.get("ships", []):
+		if int(sh.zone) == z:
+			out.append(sh)
+	return out
+
+
+func _selected() -> Array:
+	return _group_ships(sel_zone).filter(func(sh): return sel_ships.has(int(sh.ship)))
+
+
+## Seas holding own ships that can do something now.
+func _own_ship_zones() -> Array:
+	var out := []
+	if prompt == null:
+		return out
+	for sh in prompt.get("ships", []):
+		var z := int(sh.zone)
+		if not out.has(z) and (not (sh.get("moves", []) as Array).is_empty() or not (sh.get("load", []) as Array).is_empty()
+				or not (sh.get("unload", []) as Array).is_empty()):
+			out.append(z)
+	return out
+
+
+func _build_zone(z: int) -> Dictionary:
+	if prompt == null or prompt.get("build") == null:
+		return {}
+	for bz in prompt.build.zones:
+		if int(bz.zone) == z:
+			return bz
+	return {}
+
+
+## Is this action among the current prompt's options? (Queued per-ship actions are rechecked.)
+func _offered(a: Dictionary) -> bool:
+	if prompt == null:
+		return false
+	for sh in prompt.get("ships", []):
+		if int(sh.ship) != int(a.get("ship", -1)):
+			continue
+		match str(a.kind):
+			"move_ship":
+				return (sh.get("moves", []) as Array).any(func(m): return int(m.to) == int(a.to))
+			"unload":
+				return (sh.get("unload", []) as Array).any(func(u): return int(u.to) == int(a.to))
+			"load":
+				return (sh.get("load", []) as Array).any(func(l): return int(l.from) == int(a.from) and int(l.max) >= int(a.count))
+	return false
+
+
+func _prompt_build(p: Dictionary) -> void:
+	var bz := _build_zone(sel_zone)
+	var f := maxi(1, int(bz.get("cost_factor", 1)))
+	prompt_hint.text = "Build in %s (%d points left)." % [data.sea_name(sel_zone), int(p.pool)]
+	if int(bz.get("sinks", 0)) > 0:
+		prompt_hint.text += " A fleet here sinks %d enemy transport(s)." % int(bz.sinks)
+	var row := HBoxContainer.new()
+	prompt_box.add_child(row)
+	for k in bz.kinds:
+		var b := Button.new()
+		var cost := (int(p.build.fleet_cost) if str(k) == "fleet" else int(p.build.transport_cost)) * f
+		b.text = "Build %s (%d)" % [k, cost]
+		b.pressed.connect(func(): act({"kind": "build", "zone": sel_zone, "ship_kind": str(k)}))
+		row.add_child(b)
+	row.add_child(_cancel_button())
+
+
+## The selected group: a checkbox per ship (untick to split), then what the group can do.
+func _prompt_group(p: Dictionary) -> void:
+	var ships := _group_ships(sel_zone)
+	prompt_hint.text = "Ships in %s: click a ringed sea to sail, a green coast to load, a coast to unload or land." % data.sea_name(sel_zone)
+	for sh in ships:
+		var cb := CheckBox.new()
+		var id := int(sh.ship)
+		var t := "#%d %s · %d move%s" % [id, sh.kind, int(sh.moves_left), "" if int(sh.moves_left) == 1 else "s"]
+		if str(sh.kind) == "transport":
+			t += " · %d/%d aboard" % [int(sh.cargo), int(sh.capacity)]
+			if sh.get("loaded_this_turn", false):
+				t += " (loaded this turn)"
+		cb.text = t
+		cb.button_pressed = sel_ships.has(id)
+		cb.focus_mode = Control.FOCUS_NONE
+		cb.toggled.connect(func(on: bool):
+			if on and not sel_ships.has(id):
+				sel_ships.append(id)
+			elif not on:
+				sel_ships.erase(id)
+			sel_land = -1
+			sel_load = -1
+			_rebuild_prompt())
+		prompt_box.add_child(cb)
+	var sel := _selected()
+	# Battle odds for the moves on offer.
+	var odds := PackedStringArray()
+	var seen := {}
+	for sh in sel:
+		for m in sh.get("moves", []):
+			if m.get("battle") != null and not seen.has(int(m.to)):
+				seen[int(m.to)] = true
+				odds.append("%s: sea battle %d vs %d, %d%% to win" % [data.sea_name(int(m.to)), int(m.battle.attackers), int(m.battle.defenders), roundi(float(m.battle.p_win) * 100)])
+			elif int(m.get("sinks", 0)) > 0 and not seen.has(int(m.to)):
+				seen[int(m.to)] = true
+				odds.append("%s: sinks %d transport(s)" % [data.sea_name(int(m.to)), int(m.sinks)])
+	if not odds.is_empty():
+		var l := Label.new()
+		l.text = "\n".join(odds)
+		l.add_theme_font_size_override("font_size", 13)
+		prompt_box.add_child(l)
+	if sel_load >= 0:
+		var total := 0
+		for sh in sel:
+			for lf in sh.get("load", []):
+				if int(lf.from) == sel_load:
+					total += int(lf.max)
+		var h := Label.new()
+		h.text = "Load from %s:" % data.territory_name(sel_load)
+		prompt_box.add_child(h)
+		_count_row(1, maxi(1, total), maxi(1, total), "Load", func(n): queue_load(sel_load, n))
+	elif sel_land >= 0:
+		var h := Label.new()
+		var landing = null
+		for sh in sel:
+			for u in sh.get("unload", []):
+				if int(u.to) == sel_land and u.get("landing") != null:
+					landing = u.landing
+		if landing != null:
+			h.text = "Land on %s: %d vs %d, %d%% to conquer, expect %.1f to survive." % [data.territory_name(sel_land),
+				int(landing.attackers), int(landing.defenders), roundi(float(landing.p_win) * 100), float(landing.expected_left)]
+		else:
+			h.text = "Unload onto %s." % data.territory_name(sel_land)
+		h.autowrap_mode = TextServer.AUTOWRAP_WORD
+		prompt_box.add_child(h)
+		var b := Button.new()
+		b.name = "Confirm"
+		b.text = ("Land" if landing != null else "Unload") + " (Enter)"
+		b.pressed.connect(func(): queue_unload(sel_land))
+		prompt_box.add_child(b)
+	var row := HBoxContainer.new()
+	prompt_box.add_child(row)
+	row.add_child(_button("Deselect ships (Esc)", func():
+		sel_zone = -1
+		sel_ships = []
+		sel_land = -1
+		sel_load = -1
+		_rebuild_prompt()))
+
+
+## Select own ships in a sea (or the build sea in reinforce). Also called by tests.
+func click_sea(z: int) -> void:
+	if not can_act() or z < 0:
+		return
+	var phase := str(prompt.phase)
+	if phase in ["reinforce", "place_after_trade"]:
+		if not _build_zone(z).is_empty():
+			sel_zone = z
+			_rebuild_prompt()
+		return
+	if phase != "attack":
+		return
+	if sel_zone >= 0 and z != sel_zone:
+		# A move target for the group: every selected ship that can sail there.
+		var acts := []
+		for sh in _selected():
+			if (sh.get("moves", []) as Array).any(func(m): return int(m.to) == z):
+				acts.append({"kind": "move_ship", "ship": int(sh.ship), "to": z})
+		if not acts.is_empty():
+			queue_actions(acts)
+			sel_zone = z
+			return
+	var ships := _group_ships(z)
+	if ships.is_empty():
+		return
+	sel_zone = z
+	sel_ships = []
+	for sh in ships:
+		sel_ships.append(int(sh.ship))
+	sel_from = -1
+	sel_to = -1
+	sel_land = -1
+	sel_load = -1
+	_rebuild_prompt()
+
+
+## With a group selected, a territory click loads or unloads; returns true if it was naval.
+func _group_click(t: int) -> bool:
+	if sel_zone < 0:
+		return false
+	for sh in _selected():
+		if (sh.get("load", []) as Array).any(func(l): return int(l.from) == t):
+			sel_load = t
+			sel_land = -1
+			_rebuild_prompt()
+			return true
+		if (sh.get("unload", []) as Array).any(func(u): return int(u.to) == t):
+			sel_land = t
+			sel_load = -1
+			_rebuild_prompt()
+			return true
+	return false
+
+
+## Load n armies from t onto the selected transports, filling them in order.
+func queue_load(t: int, n: int) -> void:
+	var acts := []
+	var left := n
+	for sh in _selected():
+		for lf in sh.get("load", []):
+			if int(lf.from) == t and left > 0:
+				var k := mini(left, int(lf.max))
+				acts.append({"kind": "load", "ship": int(sh.ship), "from": t, "count": k})
+				left -= k
+	queue_actions(acts)
+
+
+## Unload (or land) every selected transport that can reach t.
+func queue_unload(t: int) -> void:
+	var acts := []
+	for sh in _selected():
+		if (sh.get("unload", []) as Array).any(func(u): return int(u.to) == t):
+			acts.append({"kind": "unload", "ship": int(sh.ship), "to": t})
+	queue_actions(acts)
+
+
+## Submit the first action now and the rest one prompt at a time.
+func queue_actions(acts: Array) -> void:
+	if acts.is_empty():
+		return
+	var first: Dictionary = acts[0]
+	var rest := acts.slice(1)
+	if act(first) == "":
+		pending = rest
 
 
 ## A territory was clicked (also called by tests).
@@ -597,6 +919,10 @@ func click_territory(t: int, shift := false) -> void:
 	if not can_act() or t < 0:
 		return
 	var phase := str(prompt.phase)
+	if phase == "attack" and _group_click(t):
+		return
+	if phase in ["reinforce", "place_after_trade"] and sel_zone >= 0:
+		sel_zone = -1
 	match phase:
 		"setup_place", "reinforce", "place_after_trade":
 			var pl = prompt.get("place")
@@ -613,6 +939,7 @@ func click_territory(t: int, shift := false) -> void:
 			elif not _attack_from(t).is_empty():
 				sel_from = t
 				sel_to = -1
+				sel_zone = -1
 			else:
 				return
 			_rebuild_prompt()
@@ -628,7 +955,13 @@ func click_territory(t: int, shift := false) -> void:
 
 
 func cancel() -> void:
-	if sel_to >= 0:
+	if sel_land >= 0 or sel_load >= 0:
+		sel_land = -1
+		sel_load = -1
+	elif sel_zone >= 0:
+		sel_zone = -1
+		sel_ships = []
+	elif sel_to >= 0:
 		sel_to = -1
 	else:
 		sel_from = -1
@@ -651,12 +984,15 @@ func confirm() -> void:
 
 
 ## Submit an action; on rejection the error shows and the prompt stays.
-func act(action: Dictionary) -> String:
+func act(action: Dictionary, from_queue := false) -> String:
 	if not can_act():
 		return "not your move"
+	if not from_queue:
+		pending.clear()
 	var e := session.submit(action, prompt_id)
 	if e != "":
 		error_label.text = e
+		pending.clear()
 		return e
 	prompt = null
 	_ui_prompt_id = -2
@@ -666,7 +1002,13 @@ func act(action: Dictionary) -> String:
 func _click(screen_pos: Vector2) -> void:
 	if data == null or screen_pos.x > get_viewport_rect().size.x - PANEL_W:
 		return
-	var t := data.territory_at(camera.screen_to_map(screen_pos))
+	var mp := camera.screen_to_map(screen_pos)
+	if data.sea_count() > 0:
+		var z := data.sea_at(mp, 20.0 / camera.zoom.x)
+		if z >= 0:
+			click_sea(z)
+			return
+	var t := data.territory_at(mp)
 	click_territory(t, Input.is_key_pressed(KEY_SHIFT))
 
 
@@ -702,6 +1044,15 @@ func _hover(screen_pos: Vector2) -> void:
 	var mp := camera.screen_to_map(screen_pos)
 	var t := data.territory_at(mp)
 	view.set_hovered(t)
+	var z := data.sea_at(mp, 20.0 / camera.zoom.x) if data.sea_count() > 0 else -1
+	if z >= 0 and screen_pos.x < get_viewport_rect().size.x - PANEL_W and not cover.visible:
+		var sl := PackedStringArray([data.sea_name(z)])
+		sl.append_array(view.ships.zone_lines(z, names))
+		tooltip_text.text = "\n".join(sl)
+		tooltip.reset_size()
+		tooltip.position = screen_pos + Vector2(14, 14)
+		tooltip.visible = true
+		return
 	if t < 0 or screen_pos.x > get_viewport_rect().size.x - PANEL_W or cover.visible:
 		tooltip.visible = false
 		return

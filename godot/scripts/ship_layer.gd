@@ -11,6 +11,13 @@ var data: MapData
 var zoom := 1.0
 ## zone -> Array of {owner, fleets, transports, cargo, colour}
 var groups := {}
+## Play: rings around sea markers, zone -> Color (selected group, move targets, build seas).
+var rings := {}
+
+
+func set_rings(r: Dictionary) -> void:
+	rings = r
+	queue_redraw()
 
 
 ## ships: [{id, owner, kind, zone, cargo}]; colours per seat.
@@ -68,6 +75,9 @@ func _draw() -> void:
 		return
 	var font := ThemeDB.fallback_font
 	var inv := Vector2.ONE / zoom
+	for z in rings:
+		draw_set_transform(data.sea_position(z), 0.0, inv)
+		draw_arc(Vector2.ZERO, 17.0, 0, TAU, 32, rings[z], 3.0, true)
 	for z in groups:
 		var list: Array = groups[z]
 		var base := data.sea_position(z)

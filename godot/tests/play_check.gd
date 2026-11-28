@@ -9,6 +9,7 @@ extends SceneTree
 var failures := 0
 var checks := 0
 var runs_dir := ""
+var naval_acts := [0]
 
 
 func check(ok: bool, what: String) -> void:
@@ -45,6 +46,41 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 	var tr = p.get("trade")
 	if tr != null and (tr.get("forced", false) or p.get("place") == null) and not (tr.sets as Array).is_empty():
 		return scene.act({"kind": "trade_cards", "cards": Array(tr.sets[0].cards)}) == ""
+	# Naval: build sometimes; in attacks, select a ship group and sail, load or unload.
+	if phase == "reinforce" and p.get("build") != null and not (p.build.zones as Array).is_empty() and rng.randf() < 0.3:
+		var bz: Dictionary = p.build.zones[rng.randi() % (p.build.zones as Array).size()]
+		scene.click_sea(int(bz.zone))
+		var row: Node = scene.prompt_box.get_child(0)
+		if row.get_child_count() > 1:
+			(row.get_child(rng.randi() % (row.get_child_count() - 1)) as Button).pressed.emit()
+			return true
+	if phase == "attack" and not scene._own_ship_zones().is_empty() and rng.randf() < 0.6:
+		var zones: Array = scene._own_ship_zones()
+		scene.click_sea(int(zones[rng.randi() % zones.size()]))
+		var sel: Array = scene._selected()
+		var loads := []
+		var unloads := []
+		var moves := []
+		for sh in sel:
+			for l in sh.get("load", []):
+				loads.append(int(l.from))
+			for u in sh.get("unload", []):
+				unloads.append(int(u.to))
+			for m in sh.get("moves", []):
+				moves.append(int(m.to))
+		var before: int = scene.steps
+		if not unloads.is_empty():
+			scene.click_territory(unloads[0])
+			scene.confirm()
+		elif not loads.is_empty() and rng.randf() < 0.7:
+			scene.click_territory(loads[0])
+			scene.confirm()
+		elif not moves.is_empty():
+			scene.click_sea(moves[rng.randi() % moves.size()])
+		if scene.prompt == null or scene.steps != before:
+			naval_acts[0] += 1
+			return true
+		scene.cancel()
 	match phase:
 		"setup_place", "reinforce", "place_after_trade", "forced_trade":
 			var pl = p.get("place")
@@ -227,6 +263,82 @@ func _initialize() -> void:
 	check(scene.finished, "hot-seat game finished (%s)" % scene.game_error)
 	check(covers >= 4 and cover_ok and not setup_cover, "a cover before each human turn (%d covers, alternating, none in setup)" % covers)
 	check(held_ok, "AI moves are held while the cover is up")
+
+	# 3b. Naval (M5): a scripted human builds, selects ship groups, sails, loads and lands.
+	scene.set_speed(scene.SPEEDS.size() - 1)
+	err = scene.start({"map": "maps/twin-seas-naval.json", "seed": 21, "rules": {"max_rounds": 14},
+		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}]}, runs_dir)
+	check(err == "", "naval game starts: %s" % err)
+	naval_acts[0] = 0
+	acted = drive(scene, 3)
+	check(scene.finished and scene.game_error == "", "naval game finished (%s)" % scene.game_error)
+	var counts := {}
+	var group_moves := 0
+	var prev := {}
+	for k in range(1, scene.session.step_count() + 1):
+		var l: Dictionary = scene.session.line(k)
+		if int(l.player) != 0:
+			prev = {}
+			continue
+		var kind := str(l.action.kind)
+		counts[kind] = counts.get(kind, 0) + 1
+		if kind == "move_ship" and prev.get("kind", "") == "move_ship" and int(prev.to) == int(l.action.to):
+			group_moves += 1
+		prev = l.action
+	check(counts.get("build", 0) > 0 and counts.get("move_ship", 0) > 0 and counts.get("load", 0) > 0 and counts.get("unload", 0) > 0,
+		"human naval actions through the scene: %s (%d group moves)" % [counts, group_moves])
+	var nrl := ReplayLog.open(scene._log_path(), repo)
+	check(nrl.is_ok() and nrl.turn_ends_mismatched() == 0 and nrl.step_count() == scene.session.step_count(), "naval log replays")
+	# A group of two or more ships sails with one click (one move_ship per ship underneath).
+	err = scene.start({"map": "maps/twin-seas-naval.json", "seed": 22,
+		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "passive"}]}, runs_dir)
+	var grouped := false
+	var tries := 0
+	rng.seed = 9
+	attacks = {}
+	while tries < 100000 and not grouped and not scene.finished:
+		tries += 1
+		tick(scene)
+		if not scene.can_act():
+			OS.delay_msec(1)
+			continue
+		var p: Dictionary = scene.prompt
+		if str(p.phase) == "reinforce" and p.get("build") != null and not (p.build.zones as Array).is_empty():
+			# Build every ship in one sea.
+			scene.click_sea(int(p.build.zones[0].zone))
+			var row: Node = scene.prompt_box.get_child(0)
+			(row.get_child(0) as Button).pressed.emit()
+			continue
+		if str(p.phase) == "attack":
+			for z in scene._own_ship_zones():
+				var ships: Array = scene._group_ships(int(z))
+				if ships.size() >= 2:
+					scene.click_sea(int(z))
+					var targets := {}
+					for sh in ships:
+						for m in sh.get("moves", []):
+							targets[int(m.to)] = targets.get(int(m.to), 0) + 1
+					for tz in targets:
+						if targets[tz] >= 2:
+							var before: int = scene.session.step_count()
+							scene.click_sea(int(tz))
+							for i in 400:
+								tick(scene)
+								if scene.pending.is_empty() and scene.can_act():
+									break
+								OS.delay_msec(1)
+							var moved := 0
+							for k in range(before + 1, scene.session.step_count() + 1):
+								if str(scene.session.line(k).action.kind) == "move_ship" and int(scene.session.line(k).action.to) == int(tz):
+									moved += 1
+							grouped = moved >= 2 and scene.sel_zone == int(tz)
+							break
+					break
+			if not grouped and scene.can_act():
+				scene.end_phase()
+			continue
+		human_move(scene, rng, attacks)
+	check(grouped, "a two-ship group sails with one click and stays selected")
 
 	# 4. Abandon: the game thread stops, the session says so, the log stays.
 	err = scene.start({"map": "maps/twin-seas.json", "seed": 13,
