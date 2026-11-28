@@ -51,6 +51,9 @@ pub struct BuildZone {
     pub zone: SeaId,
     /// Kinds affordable from the pool (fleet before transport).
     pub kinds: Vec<ShipKind>,
+    /// Cost multiplier (city-only recruiting: 2 when only cities outside home touch the sea).
+    #[serde(skip_serializing_if = "is_one")]
+    pub cost_factor: u32,
     /// Enemy transports in the sea (always unescorted here): a fleet built there sinks them.
     pub sinks: u32,
 }
@@ -248,13 +251,13 @@ fn enemy_transports(s: &GameState, z: SeaId, p: PlayerId) -> u32 {
 }
 
 fn build_info(s: &GameState, p: PlayerId) -> Option<BuildInfo> {
-    let kinds: Vec<ShipKind> = [ShipKind::Fleet, ShipKind::Transport].into_iter().filter(|&k| s.pool >= s.ship_cost(k)).collect();
-    if kinds.is_empty() {
-        return None;
-    }
     let zones: Vec<BuildZone> = (0..s.map.num_seas() as SeaId)
-        .filter(|&z| s.can_build_in(z, p))
-        .map(|z| BuildZone { zone: z, kinds: kinds.clone(), sinks: enemy_transports(s, z, p) })
+        .filter_map(|z| {
+            let f = s.build_factor(z, p)?;
+            let kinds: Vec<ShipKind> =
+                [ShipKind::Fleet, ShipKind::Transport].into_iter().filter(|&k| s.pool >= f * s.ship_cost(k)).collect();
+            (!kinds.is_empty()).then(|| BuildZone { zone: z, kinds, cost_factor: f, sinks: enemy_transports(s, z, p) })
+        })
         .collect();
     (!zones.is_empty()).then(|| BuildInfo {
         fleet_cost: s.ship_cost(ShipKind::Fleet),
@@ -353,9 +356,21 @@ pub struct TradeSet {
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct PlaceInfo {
+    /// Where units may be placed (under city-only recruiting, the cities held).
     pub territories: Vec<TerritoryId>,
-    /// Any count from 1 to `max` may be placed at once.
+    /// Any count from 1 to `max` may be placed at once (`max / away_factor`, rounded down,
+    /// on an `away` territory).
     pub max: u32,
+    /// City-only recruiting: the cities outside home, where each unit costs `away_factor`
+    /// points.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub away: Vec<TerritoryId>,
+    #[serde(skip_serializing_if = "is_one")]
+    pub away_factor: u32,
+}
+
+fn is_one(x: &u32) -> bool {
+    *x == 1
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -392,6 +407,7 @@ fn set_value(s: &GameState, p: PlayerId, hand: &[Card], set: [u8; 3]) -> (u32, O
     let armies = match s.rules.card_bonus {
         CardBonus::Escalating => cards::escalating_value(s.trades),
         CardBonus::Fixed => cards::set_value_fixed([traded[0], traded[1], traded[2]]).unwrap_or(0),
+        CardBonus::None => 0,
     };
     let bonus = if s.rules.card_territory_bonus > 0 {
         traded.iter().filter_map(|c| c.territory).find(|&t| s.owner[t as usize] == p)
@@ -437,7 +453,7 @@ impl Prompt {
             // Battle: the marshal rulesets aren't offered in human play yet (parse_rules rejects them).
             Phase::GameOver | Phase::Battle | Phase::Join => {}
             Phase::SetupPlace => {
-                out.place = Some(PlaceInfo { territories: owned, max: s.setup_pool[p as usize] });
+                out.place = Some(PlaceInfo { territories: owned, max: s.setup_pool[p as usize], away: Vec::new(), away_factor: 1 });
             }
             Phase::Reinforce | Phase::ForcedTrade | Phase::PlaceAfterTrade => {
                 let forced = match s.phase {
@@ -457,7 +473,12 @@ impl Prompt {
                     out.trade = Some(TradeInfo { sets, forced });
                 }
                 if !forced && s.pool > 0 {
-                    out.place = Some(PlaceInfo { territories: owned, max: s.pool });
+                    let sites: Vec<TerritoryId> = owned.iter().copied().filter(|&t| s.place_cap(t) > 0).collect();
+                    let away: Vec<TerritoryId> = sites.iter().copied().filter(|&t| s.recruit_factor(p, t) > Some(1)).collect();
+                    let away_factor = away.first().and_then(|&t| s.recruit_factor(p, t)).unwrap_or(1);
+                    if !sites.is_empty() {
+                        out.place = Some(PlaceInfo { territories: sites, max: s.pool, away, away_factor });
+                    }
                     out.build = build_info(s, p);
                 }
             }
@@ -510,7 +531,8 @@ impl Prompt {
         }
         if let Some(pl) = &self.place {
             for &t in &pl.territories {
-                v.extend((1..=pl.max).map(|count| Action::Place { territory: t, count }));
+                let max = if pl.away.contains(&t) { pl.max / pl.away_factor } else { pl.max };
+                v.extend((1..=max).map(|count| Action::Place { territory: t, count }));
             }
         }
         for a in &self.attack {

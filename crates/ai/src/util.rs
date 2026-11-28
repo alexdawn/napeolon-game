@@ -103,6 +103,7 @@ pub fn hand_armies(s: &GameState, p: PlayerId) -> f64 {
             .filter_map(|i| cards::set_value_fixed([hand[i[0] as usize], hand[i[1] as usize], hand[i[2] as usize]]))
             .max()
             .unwrap_or(7),
+        CardBonus::None => 0,
     };
     hand.len() as f64 * value as f64 / 3.0
 }
@@ -136,4 +137,38 @@ pub fn reform_action(s: &GameState, legal: &[Action]) -> Option<Action> {
     let left = (s.rules.max_rounds + 1).saturating_sub(s.round).min(REFORM_HORIZON);
     let p = s.rules.scenario_rules.reform_success.clamp(0.0, 1.0);
     ((r.penalty * left) as f64 * p > r.cost as f64).then_some(Action::Reform)
+}
+
+/// City-only recruiting (`scenario_rules.city_recruiting`): an agent's placement aimed at a
+/// territory where it can't recruit goes to its nearest recruiting city instead
+/// (`GameState::nearest_recruit_site`), with the count cut to what the pool buys there. If
+/// that is still not legal, the first legal placement (or `legal[0]`). Other actions, and
+/// every action without city-only recruiting, pass unchanged.
+pub fn legalize_placement(s: &GameState, a: Action, legal: &[Action]) -> Action {
+    if !s.city_recruiting() || s.check(&a).is_ok() {
+        return a;
+    }
+    let p = s.current;
+    let fixed = match a {
+        Action::Place { territory, count } => s.nearest_recruit_site(p, territory).and_then(|t| {
+            let cap = s.place_cap(t);
+            (cap > 0).then(|| Action::Place { territory: t, count: count.clamp(1, cap) })
+        }),
+        Action::Raise { territory, unit, .. } => s
+            .nearest_recruit_site(p, territory)
+            .map(|t| Action::Raise { territory: t, unit, count: 1 })
+            .filter(|r| s.check(r).is_ok())
+            .or_else(|| s.nearest_recruit_site(p, territory).map(|t| Action::Place { territory: t, count: s.place_cap(t).max(1) })),
+        _ => None,
+    };
+    match fixed {
+        Some(f) if s.check(&f).is_ok() => f,
+        _ => legal
+            .iter()
+            .copied()
+            .filter(|x| matches!(x, Action::Place { .. }))
+            .max_by_key(|x| if let Action::Place { count, .. } = x { *count } else { 0 })
+            .or_else(|| legal.iter().copied().find(|x| !matches!(x, Action::Place { .. } | Action::Raise { .. })))
+            .unwrap_or(legal[0]),
+    }
 }

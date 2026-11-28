@@ -58,8 +58,10 @@ result
 ```json
 {"type":"header","version":1,"ruleset":"risk","map_id":"twin-seas","map_file":"maps/twin-seas.json",
  "seed":42,"rules":{ "...": "rules config object, informational" },
- "players":[{"seat":0,"name":"greedy#0","agent":"greedy","config":{"attack_threshold":0.6}}]}
+ "players":[{"seat":0,"name":"greedy#0","agent":"greedy","config":{"attack_threshold":0.7,"compact_weight":1.0,"...":"..."}}]}
 ```
+
+`config` is the agent's effective parameters. Some fields at their default value are left out, so a missing field means that field's default *when the log was written*. So changing such a default means writing that field always from then on. That happened once: greedy's `compact_weight` was left out at 0 until 2026-11-28, when the defaults became `compact_weight=1, attack_threshold=0.7`. It is always written now, so a greedy config without `compact_weight` (an older log) means 0. `attack_threshold` was always written. The MCTS config doesn't record the greedy used for its rollouts and priors: before 2026-11-28 it was the old default greedy.
 
 `map_file` is relative to the repository root. A viewer should also let the user load the map by hand.
 
@@ -84,6 +86,8 @@ This is the state right after territories are dealt and before any decision.
 - `ships`: the ships at sea at the start, `[{id, owner, kind, zone}]` (`kind` is `fleet` or `transport`; no cargo). Other setups start with none, and every ship appears with `ship_built`.
 - `trade_zones`: `[{zone, amount}]`, the sea zones that pay their controller. (Phase 3 logs with `scenario_rules.colonies` also list the off-map West Indies, sea 13; the option and that sea were removed in round 4.)
 - `victory_cities`: `[{territory, city}]`, `victory_vp`, the sudden-death threshold (0: none, total domination), and `game_length` (`short`, `middle` or `total`, when the rules name one). Only when victory cities are in play (`scenario_rules.length`, or `scenario_rules.victory_vp` > 0).
+- `cities`: `[{territory, city}]`, only with `scenario_rules.city_recruiting`: every city where units may be placed (victory cities and towns; with `home_recruiting` also every home province, not listed). Outside the placing player's home a unit costs `rules.scenario_rules.away_cost` (2).
+- `province_values`: `[{territory, value}]` (provinces worth 0 left out) and `home_income_per`, only with `scenario_rules.province_income` (`docs/europe.md`, "Economy (round 5a)").
 - `unrest`: `[{player, rebels, rise, leader_rise, threshold, armies}]`, only with `scenario_rules.unrest`: the seats with domestic unrest, their rebel seat and the rule's numbers (`docs/europe.md`, "Domestic unrest").
 
 The `result` line's `placements` leave minor powers out (major seats only), and a conquest means one major power is left. Logs without these fields are read as before.
@@ -150,6 +154,7 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `marshal_victory` | `player`, `marshal` | none (a level to spend) |
 | `marshal_level` | `player`, `marshal`, `skill` (`movement`/`supply`), `level` | none |
 | `marshal_lost` | `player`, `marshal`, `territory`, optional `fate` (`captured`/`killed`, battle ruleset) | none (its units were already lost in the battle or with the territory) |
+| `army_size` | `player`, `marshal`, `units`, `kinds?` | none to totals: after an action (last in its events), an army on the map whose size changed by something other than a march (mustered units, battle losses, attrition, boarding a ship, joins and splits) now has `units` units; `kinds` (unit types) is its composition. Logs from 2026-11-28 (round 5a) on; older readers ignore it |
 | `marshal_placed` | `player`, `marshal`, `territory`, `units` | none (a returning marshal, with an empty army; or the initial placement after a placement setup) |
 | `army_joined` | `player`, `marshal`, `from`, `to`, `count` | none (battle ruleset: an army committed `count` units from `from` to the battle at `to`; the attacker's by `join_battle`, the defender's by its standing rule when the battle starts) |
 | `army_losses` | `player`, `marshal`, `territory`, `count` | `armies[territory] -= count` (battle ruleset: losses of an army that joined a battle from its own territory) |
@@ -172,6 +177,7 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `moved` | `units` | off `from`, onto `to` |
 | `army_moved` | `units` | off `from`, onto `to`; also the army's whole composition after the move |
 | `army_losses`, `pursuit`, `attrition` | `by_unit` | off `territory` |
+| `loaded` | `units` (logs from 2026-11-28 on) | off `from` (the cargo itself stays an untyped count) |
 
 With unit types on, these events always carry their typed field. The `marshals` snapshot gives each army's `cavalry` and `artillery` (left out when 0; the rest of `units` is infantry), and `turn_end` adds `units`: each player's units by type. `battle.rolls` counts the combat phases fought (opening salvo, ranged, melee). Naval cargo stays untyped (units loaded become plain counts and land as infantry); the Napoleonic rulesets are not meant for naval maps yet.
 
@@ -244,7 +250,7 @@ Games on a map with sea zones (see `docs/rules-naval.md`) write `"version": 2, "
 | kind | fields | state change |
 |---|---|---|
 | `ship_built` | `player`, `ship`, `ship_kind`, `zone` | new ship, empty, in `zone` |
-| `loaded` | `player`, `ship`, `from`, `count` | `armies[from] -= count`; cargo `+= count` |
+| `loaded` | `player`, `ship`, `from`, `count`, `units?` | `armies[from] -= count`; cargo `+= count` |
 | `ship_moved` | `player`, `ship`, `from`, `to` (seas) | ship's zone = `to` |
 | `naval_battle` | `zone`, `attacker`, `defender`, `attacker_losses`, `defender_losses`, `rounds` | none (summary; each lost ship has a `ship_sunk`) |
 | `ship_sunk` | `ship`, `owner`, `zone`, `cargo` | ship and its cargo removed |

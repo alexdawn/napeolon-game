@@ -90,6 +90,14 @@ pub struct RulesConfig {
     /// when default.
     #[serde(skip_serializing_if = "ScenarioRules::is_default")]
     pub scenario_rules: ScenarioRules,
+    /// Region bonuses count towards income (the classic rule). `false` drops them (the Europe
+    /// game's province economy). Left out of serialised configs when on.
+    #[serde(skip_serializing_if = "is_true")]
+    pub region_bonuses: bool,
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 /// Scenario options (`docs/europe.md`, sections 1 and 3). Every default leaves the game as
@@ -119,6 +127,33 @@ pub struct ScenarioRules {
     /// territory revolts to a rebel minor seat.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unrest: bool,
+    /// Province income (`docs/europe.md`, "Economy"): instead of territories ÷ 3, a player
+    /// earns the base value of every province it holds (`ScenarioDef::province_values`), plus
+    /// a home bonus of its own home provinces still held ÷ `home_income_per` (rounded up), plus
+    /// trade, minus a reform penalty. Minor powers earn the same way. Usually paired with
+    /// `region_bonuses: false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub province_income: bool,
+    /// City-only recruiting: units (and ships) are placed only in cities the player holds
+    /// (victory cities and the scenario's `cities`); outside the player's home (its starting
+    /// territories) they cost double.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub city_recruiting: bool,
+    /// With `city_recruiting`: every home province is a recruiting site too (at the home
+    /// price), so only conquests are limited to their cities (at double cost).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub home_recruiting: bool,
+    /// With `city_recruiting`: the cost multiplier for units placed outside home (2).
+    #[serde(skip_serializing_if = "is_two")]
+    pub away_cost: u32,
+    /// Minor powers turtle (`minor` agent): they stack on their capital and threatened home
+    /// provinces and fortify within home instead of standing still.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub minor_turtle: bool,
+    /// A minor power's capital is a fortress while the minor holds it: its garrison cap and
+    /// its forage limit are this much higher (0: off). Lets a minor turtle there.
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub minor_fortress: u32,
 }
 
 /// Named game lengths (`ScenarioRules::length`): victory cities with sudden death at a VP
@@ -155,7 +190,20 @@ impl GameLength {
 
 impl Default for ScenarioRules {
     fn default() -> Self {
-        ScenarioRules { length: None, victory_vp: 0, trade_vp: 0, reform_success: 1.0, reform_cost_factor: 1.0, unrest: false }
+        ScenarioRules {
+            length: None,
+            victory_vp: 0,
+            trade_vp: 0,
+            reform_success: 1.0,
+            reform_cost_factor: 1.0,
+            unrest: false,
+            province_income: false,
+            city_recruiting: false,
+            home_recruiting: false,
+            away_cost: 2,
+            minor_turtle: false,
+            minor_fortress: 0,
+        }
     }
 }
 
@@ -299,6 +347,10 @@ pub struct MarshalRules {
     /// A marshal killed in battle never returns (a captured one still does).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dead_stay_dead: bool,
+}
+
+fn is_two(x: &u32) -> bool {
+    *x == 2
 }
 
 fn is_zero_u32(x: &u32) -> bool {
@@ -455,6 +507,7 @@ impl Default for RulesConfig {
             battles: BattleRules::default(),
             units: UnitRules::default(),
             scenario_rules: ScenarioRules::default(),
+            region_bonuses: true,
         }
     }
 }
@@ -485,8 +538,11 @@ impl RulesConfig {
     /// `napoleonic-europe`: the 1805 scenario on `europe-naval` (`docs/europe.md`, section 2)
     /// with fixed cards, forage, marshals, battles and unit types, transports of 3, and the
     /// 30-round limit, victory cities with the middle game length, risky reform (90%) and
-    /// permanent marshal death. `napoleonic-europe-short`, `-middle` (the same as the plain
-    /// name) and `-total` pick the game length (`GameLength`).
+    /// permanent marshal death; and since round 5a the province economy: no region bonuses,
+    /// province income with the home bonus, no cards, minors turtling in fortress capitals
+    /// (+3). City-only recruiting stays an option (`docs/europe.md`, "Economy").
+    /// `napoleonic-europe-short`, `-middle` (the same as the plain name) and `-total` pick the
+    /// game length (`GameLength`).
     pub fn preset(name: &str) -> Option<RulesConfig> {
         let length = match name {
             "napoleonic-europe" | "napoleonic-europe-middle" => GameLength::Middle,
@@ -497,14 +553,22 @@ impl RulesConfig {
         Some(RulesConfig {
             setup: SetupMode::Scenario,
             scenario: Some("1805".into()),
-            card_bonus: CardBonus::Fixed,
+            card_bonus: CardBonus::None,
+            region_bonuses: false,
             max_rounds: 30,
             naval: NavalRules { transport_capacity: 3, ..Default::default() },
             forage: ForageRules { enabled: true, ..Default::default() },
             marshals: MarshalRules { enabled: true, dead_stay_dead: true, ..Default::default() },
             battles: BattleRules { enabled: true, ..Default::default() },
             units: UnitRules { enabled: true, ..Default::default() },
-            scenario_rules: ScenarioRules { length: Some(length), reform_success: 0.9, ..Default::default() },
+            scenario_rules: ScenarioRules {
+                length: Some(length),
+                reform_success: 0.9,
+                province_income: true,
+                minor_turtle: true,
+                minor_fortress: 3,
+                ..Default::default()
+            },
             ..Default::default()
         })
     }

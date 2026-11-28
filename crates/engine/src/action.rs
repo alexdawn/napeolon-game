@@ -114,7 +114,15 @@ pub enum Event {
     GameOver { reason: EndReason },
     // Naval ruleset.
     ShipBuilt { player: PlayerId, ship: ShipId, ship_kind: ShipKind, zone: SeaId },
-    Loaded { player: PlayerId, ship: ShipId, from: TerritoryId, count: u32 },
+    Loaded {
+        player: PlayerId,
+        ship: ShipId,
+        from: TerritoryId,
+        count: u32,
+        /// Unit types: the units that left `from` by type (cargo itself is untyped).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        units: Option<Kinds>,
+    },
     ShipMoved { player: PlayerId, ship: ShipId, from: SeaId, to: SeaId },
     /// Summary of a battle fought to the end; each lost ship also gets a `ShipSunk`.
     NavalBattle { zone: SeaId, attacker: PlayerId, defender: PlayerId, attacker_losses: u32, defender_losses: u32, rounds: u32 },
@@ -174,6 +182,17 @@ pub enum Event {
     /// Battle ruleset: a side retreated from the battle at `territory`; defending armies there
     /// withdraw to `to` (with `army_moved`), attackers stay where they attacked from.
     Retreat { player: PlayerId, territory: TerritoryId, attacker: bool, to: Option<TerritoryId> },
+    /// Marshal ruleset: after an action, an army on the map whose size changed (mustered
+    /// units, losses, attrition, boarding, joins and splits) now has `units` units (`kinds`
+    /// by type with unit types). Replays set the army to this; armies that only moved get
+    /// `army_moved` instead.
+    ArmySize {
+        player: PlayerId,
+        marshal: MarshalId,
+        units: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kinds: Option<Kinds>,
+    },
     /// A lost marshal returned, with an empty army (also used for the initial placement).
     MarshalPlaced { player: PlayerId, marshal: MarshalId, territory: TerritoryId, units: u32 },
     /// Reinforcements that could not be mustered anywhere (no garrison or army room).
@@ -245,11 +264,19 @@ pub enum EndReason {
 /// nothing in search inner loops, or a `Vec<Event>` to collect them.
 pub trait EventSink {
     fn emit(&mut self, e: impl FnOnce() -> Event);
+    /// Does this sink keep events? (`()` doesn't, so work done only to report can be skipped.)
+    fn enabled(&self) -> bool {
+        true
+    }
 }
 
 impl EventSink for () {
     #[inline(always)]
     fn emit(&mut self, _e: impl FnOnce() -> Event) {}
+    #[inline(always)]
+    fn enabled(&self) -> bool {
+        false
+    }
 }
 
 impl EventSink for Vec<Event> {

@@ -145,7 +145,7 @@ impl Difficulty {
     pub fn range(self) -> HumanRange {
         // Calibrated with a greedy stand-in for the human, fixed cards (docs/attitudes.md).
         let (rest, min, max, p_fade, leader_scale, mcts_mercy) = match self {
-            Difficulty::Easy => (0.3, 0.15, 0.6, 0.9, 0.5, 0.5),
+            Difficulty::Easy => (0.3, 0.15, 0.6, 0.9, 0.5, 0.55),
             Difficulty::Normal => (0.0, -0.3, 0.3, 0.6, 0.6, 0.9),
             // The neutral personality's values; with `unbiased` the AI's own personality is used.
             Difficulty::Hard => {

@@ -33,13 +33,51 @@ def files(args):
             yield a
 
 
+ADJ = None
+
+
+def adjacency():
+    """Land adjacency of europe-naval (for border share and spread)."""
+    global ADJ
+    if ADJ is None:
+        m = json.load(open(os.path.join(os.path.dirname(__file__), "..", "maps", "europe-naval.json")))
+        ADJ = defaultdict(set)
+        for a, b in m["adjacency"]:
+            ADJ[a].add(b)
+            ADJ[b].add(a)
+    return ADJ
+
+
+def shape(owner, p):
+    """(territories, border territories, connected pieces) of player p's land."""
+    adj = adjacency()
+    mine = [t for t, o in enumerate(owner) if o == p]
+    border = sum(1 for t in mine if any(owner[u] != p for u in adj[t]))
+    seen, pieces = set(), 0
+    for t in mine:
+        if t in seen:
+            continue
+        pieces += 1
+        stack = [t]
+        seen.add(t)
+        while stack:
+            u = stack.pop()
+            for w in adj[u]:
+                if owner[w] == p and w not in seen:
+                    seen.add(w)
+                    stack.append(w)
+    return len(mine), border, pieces
+
+
 def game(path):
     header = setup = result = None
     owner = None
+    last_round = 0
     g = {"battles_on_minor": 0, "minor_taken": 0, "minor_retaken": 0, "minor_goal": 0, "minor_elim": 0,
          "trade": Counter(), "reforms": [], "reform_fails": [], "britain_invaded": 0, "minor_lost_by": Counter(),
          "killed": 0, "captured": 0, "army_battles": 0, "britain_invasions": 0, "appeased": Counter(),
-         "revolts": [], "rebels_spread": 0, "rebels_retaken": 0, "rebels_elim_britain": 0, "rebels_lost_to_majors": 0}
+         "revolts": [], "rebels_spread": 0, "rebels_retaken": 0, "rebels_elim_britain": 0, "rebels_lost_to_majors": 0,
+         "income": defaultdict(list), "income1": {}, "shape": defaultdict(list), "lost_pool": Counter()}
     with open_log(path) as f:
         for line in f:
             v = json.loads(line)
@@ -60,6 +98,21 @@ def game(path):
             elif t == "action":
                 for e in v["events"]:
                     k = e["kind"]
+                    if k == "turn_started":
+                        if not minor[e["player"]]:
+                            g["income"][e["player"]].append(e["reinforcements"])
+                            if e["round"] == 1:
+                                g["income1"][e["player"]] = e["reinforcements"]
+                        if e["round"] != last_round:
+                            # Land shape of every major at the start of each round.
+                            last_round = e["round"]
+                            for q in range(len(minor)):
+                                if not minor[q]:
+                                    sh = shape(owner, q)
+                                    if sh[0]:
+                                        g["shape"][q].append(sh)
+                    elif k == "reinforcements_lost":
+                        g["lost_pool"][e["player"]] += e["count"]
                     if k == "battle" and owner is not None and minor[owner[e["to"]]]:
                         g["battles_on_minor"] += 1
                     elif k in ("conquered", "landed"):
@@ -123,6 +176,7 @@ def game(path):
     g["has_vp"] = bool(cities)
     g["unrest_on"] = bool(setup.get("unrest"))
     g["rebels_held"] = sum(1 for o in owner if rebels[o])
+    g["final_owner"] = list(owner)
     return g
 
 
@@ -245,6 +299,34 @@ def main():
           + f"; rebels spread {tot('rebels_spread') / G:.2f}/game, Britain retakes {tot('rebels_retaken') / G:.2f}/game, "
           f"majors take from rebels {tot('rebels_lost_to_majors') / G:.2f}/game, rebel territories at the end "
           f"{tot('rebels_held') / G:.2f}/game, Britain eliminated by rebels {tot('rebels_elim_britain')}")
+    # Minor survival (rebels excluded).
+    real_minors = [i for i, m in enumerate(games[0]["minor"]) if m and not games[0]["rebels"][i]]
+    alive = Counter()
+    for g in games:
+        for q in real_minors:
+            alive[q] += any(o == q for o in g["final_owner"])
+    w(f"minors surviving at the end: {sum(alive.values()) / G:.2f} of {len(real_minors)} per game; by minor: "
+      + ", ".join(f"{nations[q]} {alive[q] / G:.0%}" for q in real_minors))
+    # Income per turn (turn_started reinforcements, cards excluded) and pools lost.
+    def first(q):
+        xs = [g["income1"][q] for g in games if q in g["income1"]]
+        return f"{sum(xs) / len(xs):.1f}" if xs else "-"
+    w("income per turn (mean over the game; round 1, '-' when not logged): " + ", ".join(
+        f"{nations[q]} {sum(sum(g['income'][q]) for g in games) / max(1, sum(len(g['income'][q]) for g in games)):.1f} "
+        f"({first(q)})" for q in majors))
+    lp = Counter()
+    for g in games:
+        lp.update(g["lost_pool"])
+    w("reinforcements lost per game (no room or no city): " + ", ".join(f"{nations[q]} {lp[q] / G:.1f}" for q in majors)
+      + f"; minors {sum(lp[q] for q in real_minors) / G:.1f}")
+    # Border share (own territories next to someone else's) and spread (land pieces), over
+    # every round start, for majors still on the map.
+    terr = sum(x[0] for g in games for q in majors for x in g["shape"][q])
+    bord = sum(x[1] for g in games for q in majors for x in g["shape"][q])
+    pieces = [x[2] for g in games for q in majors for x in g["shape"][q]]
+    w(f"shape (majors, every round start): border share {bord / max(1, terr):.2f}, pieces mean {sum(pieces) / max(1, len(pieces)):.2f}; by nation: "
+      + ", ".join(f"{nations[q]} {sum(x[1] for g in games for x in g['shape'][q]) / max(1, sum(x[0] for g in games for x in g['shape'][q])):.2f}"
+                  for q in majors))
     w(f"marshals per game: killed {tot('killed') / G:.2f}, captured {tot('captured') / G:.2f}; army battles {tot('army_battles') / G:.1f}")
     if games[0]["has_vp"]:
         w("final VP (mean per game): " + ", ".join(f"{nations[s]} {sum(g['vp'][s] for g in games) / G:.2f}" for s in majors))
