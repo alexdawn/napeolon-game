@@ -894,6 +894,14 @@ pub fn resimulate(text: &str, map_path: &Path) -> Result<Vec<Snapshot>, String> 
     let rules: RulesConfig = serde_json::from_value(header.get("rules").cloned().ok_or("no rules")?).map_err(|e| format!("rules: {e}"))?;
     let np = header.get("players").and_then(Value::as_array).ok_or("no players")?.len() as u8;
     let map = Arc::new(Map::load(map_path).map_err(|e| e.to_string())?);
+    // A scenario log from before the scenario gained seats (e.g. the phase 5b rebel seats)
+    // can't be re-simulated: say so instead of tripping the engine's seat check.
+    if rules.setup == engine::rules::SetupMode::Scenario {
+        let seats = map.scenario(rules.scenario.as_deref()).map(|sc| sc.seats());
+        if seats != Some(np as usize) {
+            return Err(format!("the scenario now has {seats:?} seats, the log {np}"));
+        }
+    }
     let mut state = GameState::new(map, Arc::new(rules), np, seed);
     let mut dice = RngDice::for_game(seed);
     let setup: Value = serde_json::from_str(lines.next().ok_or("no setup")?).map_err(|e| e.to_string())?;
@@ -1009,6 +1017,43 @@ mod tests {
             }
         }
         assert!(simulated >= 1);
+    }
+
+    /// A fresh Europe log with every phase 5b nation option on: the replay knows every event
+    /// kind (uprisings, liberations, subsidies, reforms after defeat), its turn ends match, and
+    /// the board follows the engine re-simulating the game.
+    #[test]
+    fn nation_mechanics_log_replays() {
+        use arena::{job_paths, run_tournament, schedule, NamedMap, TournamentSpec};
+        let path = root().join("maps/europe-naval.json");
+        let map = Arc::new(Map::load(&path).unwrap());
+        let dir = std::env::temp_dir().join(format!("godot-nations-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rules = r#"{"preset": "napoleonic-europe", "max_rounds": 12, "nations": {"uprisings": true, "decay": true,
+            "defeat_reform": true, "relations": "historical", "subsidies": true}}"#;
+        let spec = TournamentSpec {
+            maps: vec![NamedMap { file: path.to_string_lossy().into(), map }],
+            agents: vec![ai::AgentSpec::parse("greedy").unwrap()],
+            players: 7,
+            deals: 1,
+            seed: 3,
+            rules: Arc::new(RulesConfig::parse_arg(rules).unwrap()),
+            log_dir: Some(dir.clone()),
+            trace: false,
+            resume: false,
+        };
+        let jobs = schedule(&spec);
+        run_tournament(&spec, &jobs[..1]).unwrap();
+        let (log, _) = job_paths(&spec, &dir, &jobs[0]);
+        let text = arena::read_log(&log).unwrap();
+        assert!(text.contains(r#""kind":"subsidy""#));
+        let r = Replay::open(&log, None, Some(&root())).unwrap();
+        assert!(r.warnings.iter().all(|w| !w.contains("not known")), "{:?}", r.warnings);
+        assert!(r.turn_ends_checked > 0);
+        assert_eq!(r.turn_ends_mismatched, 0, "{:?}", r.warnings);
+        let sim = resimulate(&text, &r.map_path).unwrap();
+        assert_matches_engine(&r, &sim, "nations log");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The Europe sample (victory cities, trade zones, nations): every event kind is known,
