@@ -444,6 +444,35 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
 - measure Europe without cards (game length, balance);
 - design events as a separate small system.
 
+**Phase 5b results (merged into master 2026-11-28).** Sanity runs: 7 × greedy, 150 games each, with the preset. Mean place score; 0.5 = even.
+
+| run | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|
+| preset | .35 | .72 | .09 | .24 | .55 | .75 | .80 |
+| uprisings | .32 | .69 | .09 | .28 | .51 | .78 | .82 |
+| Spain's decay | .35 | .74 | .10 | .27 | .55 | .73 | .77 |
+| reform after defeat | .30 | .72 | .14 | .31 | .48 | .75 | .80 |
+| subsidies | .35 | .60 | .10 | .21 | .71 | .78 | .75 |
+| all five | .29 | .58 | .24 | .17 | .79 | .77 | .67 |
+| attitudes, historical relations | .25 | .74 | .17 | .25 | .57 | .74 | .78 |
+
+- **Every mechanic fires:**
+  - about 5 risings a game, 3 of them successful;
+  - Spain liberates about 1.2 territories a game;
+  - Austria and Prussia make the reform after defeat in almost every game;
+  - Spain always makes its decay reform;
+  - Britain pays about 80 subsidy points a game, and spends about 23 on unrest with only rare revolts.
+- **Effect on balance:** reform after defeat helps both middle powers. Historical relations help Austria, but only for AIs with a personality, since they act through attitudes. Subsidies mostly feed Russia. With all five on, Austria reaches .24 but Prussia falls to .17, while Spain (.77) and Russia (.79) stay high.
+- **Left undone:**
+  - Garrisoning against uprisings is a one-unit placement, which city-only recruiting usually forbids.
+  - The aggressive, passive and random agents ignore the mechanics.
+  - Pre-5b sample logs (16 seats) replay from their events but can no longer be re-simulated from their seed (the scenario now has 20 seats).
+- **Open questions for the balance round:**
+  1. Should the subsidy "leader" be measured by VP or placement score rather than income? Income usually points at an edge power, so the money goes to Russia.
+  2. Should balance runs give greedy personalities, so historical relations take effect?
+  3. Should garrisoning against uprisings use fortify moves, given city-only recruiting?
+  4. Guerrillas in Spain hit Britain hardest: it lands there and loses about 0.9 provinces a game. Is that intended?
+
 **After round 5a (user, 2026-11-28):**
 - **Border gore:** set aside; it is a side effect of expansion. City recruiting stays an option, off.
 - **Greedy:** no further tuning for its own sake. It matters as MCTS's rollout and prior policy, and as the cheap reference agent. Fix it only where it plays new rules badly (e.g. city recruiting, logistics).
