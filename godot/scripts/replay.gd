@@ -142,6 +142,7 @@ func open_log(path: String) -> String:
 	_cities.clear()
 	for vc in hd.victory_cities:
 		_cities[int(vc.territory)] = vc.city
+	view.badges.set_vp(_cities)
 	RecentLogsScript.add(path)
 
 	file_label.text = path.get_file()

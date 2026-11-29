@@ -5,7 +5,9 @@
 extends Node2D
 
 const FONT_PX := 11
-const H_PX := 16.0
+const H_PX := 17.0
+const FLEET_COLOUR := Color("#b9cde0")
+const TRANSPORT_COLOUR := Color("#d9b77a")
 
 var data: MapData
 var zoom := 1.0
@@ -61,6 +63,19 @@ static func group_text(g: Dictionary) -> String:
 	return t
 
 
+## A strip along the pill's bottom edge: fleets (steel) and transports (sand), its length
+## growing with the number of ships (the navy's strength at a glance).
+func _composition_bar(rect: Rect2, g: Dictionary) -> void:
+	var n: int = int(g.fleets) + int(g.transports)
+	if n <= 0:
+		return
+	var w := rect.size.x * clampf(0.35 + 0.13 * n, 0.35, 1.0)
+	var y := rect.end.y - 3.0
+	var fw := w * float(g.fleets) / n
+	draw_rect(Rect2(rect.position.x, y, fw, 3.0), FLEET_COLOUR)
+	draw_rect(Rect2(rect.position.x + fw, y, w - fw, 3.0), TRANSPORT_COLOUR)
+
+
 ## The ship groups in zone z as text lines (for the tooltip).
 func zone_lines(z: int, names: PackedStringArray) -> PackedStringArray:
 	var out := PackedStringArray()
@@ -93,8 +108,9 @@ func _draw() -> void:
 			var rect := Rect2(x0, y, w, H_PX)
 			var col: Color = g.colour
 			draw_rect(rect, col.darkened(0.15))
+			_composition_bar(rect, g)
 			draw_rect(rect, Color.WHITE, false, 1.0)
 			var fg := Color.WHITE if col.get_luminance() < 0.62 else Color("#1d1d1b")
-			draw_string(font, Vector2(x0 + 5.0, y + H_PX * 0.5 + (font.get_ascent(FONT_PX) - font.get_descent(FONT_PX)) * 0.5),
+			draw_string(font, Vector2(x0 + 5.0, y + H_PX * 0.5 - 1.0 + (font.get_ascent(FONT_PX) - font.get_descent(FONT_PX)) * 0.5),
 				text, HORIZONTAL_ALIGNMENT_LEFT, -1, FONT_PX, fg)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

@@ -86,6 +86,20 @@ var _acc := 0.0
 var _ui_prompt_id := -2
 var _board := false
 var _result_shown := false
+## Playtest round (quick wins): the province income overlay (I), VP stars, saves, the battle
+## modal, the menu, drag-to-move.
+var income_on := false
+var _income := PackedInt32Array()  # per territory, scenario province values (empty: none)
+var _minors := {}  # seat -> true
+var saved_steps := -1  ## `steps` at the last save (-1: never saved)
+var watching := false  ## after a surrender: every seat is an AI
+## The human's current army battle, from the lines: {to, from, rounds: [[att_loss, def_loss]],
+## joined: [{marshal, from, count}], open}; empty when none.
+var battle_track := {}
+var _end_armed := false  ## "Finish attacking" pressed once with armies still able to move
+var _drag_from := -1  ## territory a piece drag started on (-1: none)
+var _drag_start := Vector2.ZERO
+var _drag_moved := false
 
 # UI
 var status: Label
@@ -111,6 +125,16 @@ var tooltip_text: Label
 var place_count: SpinBox
 var count_slider: HSlider
 var count_label: Label
+var pool_label: Label
+var end_panel: PanelContainer
+var battle_layer: Control  ## the battle modal (dims and blocks the map)
+var battle_title: RichTextLabel
+var battle_body: RichTextLabel
+var battle_box: HBoxContainer  ## the battle's buttons (join, fight, press on, retreat, close)
+var menu_layer: Control
+var menu_box: VBoxContainer
+var drag_ghost: Control
+var _bold: FontVariation
 
 
 func _ready() -> void:
@@ -183,6 +207,13 @@ func _begin(s: GameSession) -> String:
 	_board = false
 	_result_shown = false
 	_ui_prompt_id = -2
+	saved_steps = -1
+	watching = humans.is_empty()
+	battle_track = {}
+	battle_layer.visible = false
+	menu_layer.visible = false
+	_end_armed = false
+	_drag_from = -1
 	log_list.clear()
 	result_box.visible = false
 	cover.visible = false
@@ -246,9 +277,51 @@ func _setup_board() -> void:
 	for vc in hd.victory_cities:
 		_cities[int(vc.territory)] = vc.city
 	_has_vp = not _cities.is_empty()
+	_minors.clear()
+	var majors := 0
+	for i in (hd.players as Array).size():
+		if bool(hd.players[i].get("minor", false)):
+			_minors[i] = true
+		else:
+			majors += 1
+	view.badges.set_vp(_cities)
+	_income = province_values(hd)
+	set_income(income_on)
 	_build_legend()
 	_draw_position(0)
-	status.text = "%s · %s · %d players · log %s" % [data.get_name(), hd.ruleset, session.player_count(), session.log_file()]
+	# Minor powers don't count as players (playtest).
+	status.text = "%s · %s · %d players%s · log %s" % [data.get_name(), hd.ruleset, majors,
+		" + %d minors" % _minors.size() if not _minors.is_empty() else "", session.log_file()]
+	if watching:
+		status.text = "Watching (all AI) · " + status.text
+
+
+## Per territory: the scenario's province value (the income layer), or empty without one.
+func province_values(hd: Dictionary) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	var sc_name := str(hd.get("scenario", ""))
+	if sc_name == "" or sc_name == "<null>":
+		return out
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(session.map_path()))
+	if not (parsed is Dictionary) or not (parsed.get("scenarios") is Dictionary):
+		return out
+	var sc = parsed.scenarios.get(sc_name)
+	if sc == null:
+		# The header may carry the scenario's display name; take the only one then.
+		for k in parsed.scenarios:
+			if str(parsed.scenarios[k].get("name", "")) == sc_name or parsed.scenarios.size() == 1:
+				sc = parsed.scenarios[k]
+	if not (sc is Dictionary) or not (sc.get("province_values") is Dictionary):
+		return out
+	var pv: Dictionary = sc.province_values
+	for t in data.territory_count():
+		out.append(int(pv.get(data.territory_name(t), 0)))
+	return out
+
+
+func set_income(on: bool) -> void:
+	income_on = on and not _income.is_empty()
+	view.badges.set_income(_income if income_on else PackedInt32Array())
 
 
 # ------------------------------------------------------------------------- polling and pacing
@@ -328,11 +401,64 @@ func show_line(k: int) -> void:
 	var img := Image.create(10, 10, false, Image.FORMAT_RGBA8)
 	img.fill(seat_colour(int(l.player)))
 	icon = ImageTexture.create_from_image(img)
-	log_list.add_item(str(l.text), icon)
-	log_list.ensure_current_is_visible()
-	log_list.select(log_list.item_count - 1)
+	var i := log_list.add_item(str(l.text), icon)
+	if _is_battle_line(l):
+		log_list.set_item_custom_fg_color(i, Color("#f2c46b"))
+	log_list.select(i)
+	# Follow the newest line (deferred: the list lays out the new item first).
+	log_list.ensure_current_is_visible.call_deferred()
 	line_label.text = str(l.text)
+	_track_battle(l)
 	_draw_position(k)
+
+
+static func _is_battle_line(l: Dictionary) -> bool:
+	for e in l.get("events", []):
+		if str(e.get("kind", "")) in ["battle", "army_battle", "army_joined", "conquered"]:
+			return true
+	return false
+
+
+## Follow the human's army battle through the lines: rounds fought, armies that joined.
+func _track_battle(l: Dictionary) -> void:
+	if not is_human(int(l.player)):
+		return
+	var a: Dictionary = l.get("action", {})
+	var ak := str(a.get("kind", ""))
+	if not ak in ["march_army", "join_battle", "continue_battle", "retreat_battle"]:
+		return
+	var evs: Array = l.get("events", [])
+	if ak == "march_army":
+		var fought := false
+		for e in evs:
+			fought = fought or str(e.kind) in ["battle", "army_battle"]
+		var to := int(a.get("to", -1))
+		var from := -1
+		for m in state.marshals:
+			if int(m.id) == int(a.get("marshal", -1)) and m.get("territory") != null:
+				from = int(m.territory)
+		# A march into an enemy territory declares a battle (it may wait for joins).
+		if fought or (to >= 0 and to < (state.owner as PackedInt32Array).size() and int(state.owner[to]) != int(l.player)):
+			battle_track = {"to": to, "from": from, "lead": int(a.get("marshal", -1)), "rounds": [], "joined": [], "open": true,
+				"defender": int(state.owner[to]) if to >= 0 else -1, "outcome": ""}
+		else:
+			return
+	if battle_track.is_empty():
+		return
+	for e in evs:
+		match str(e.kind):
+			"battle":
+				if int(e.get("to", -1)) == int(battle_track.to):
+					(battle_track.rounds as Array).append([int(e.attacker_losses), int(e.defender_losses)])
+			"army_joined":
+				if int(e.get("player", -1)) == int(l.player):
+					(battle_track.joined as Array).append({"marshal": int(e.marshal), "from": int(e.from), "count": int(e.count)})
+			"conquered":
+				if int(e.get("to", -1)) == int(battle_track.to):
+					battle_track.outcome = "won"
+			"retreat":
+				if bool(e.get("attacker", false)) and int(e.get("player", -1)) == int(l.player):
+					battle_track.outcome = "retreated"
 
 
 func _draw_position(p: int) -> void:
@@ -351,7 +477,47 @@ func _draw_position(p: int) -> void:
 	view.badges.set_marshals(_marshal_markers())
 	view.trail.set_marks(session.marks(p), seat_colours)
 	view.ships.set_ships(state.ships, seat_colours)
+	_update_piece_marks()
 	_update_legend()
+
+
+## Warnings and hints on the counters: a red glow on the human's territories holding more than
+## their forage feeds; in the human's attack phase, darker counters for what can't move or
+## attack any more (spent armies, garrisons with no attack).
+func _update_piece_marks() -> void:
+	var warn := {}
+	var owner: PackedInt32Array = state.get("owner", PackedInt32Array())
+	var armies: PackedInt32Array = state.get("armies", PackedInt32Array())
+	if not _forage.is_empty():
+		for t in mini(owner.size(), _forage.size()):
+			if is_human(owner[t]) and armies[t] > _forage[t]:
+				warn[t] = true
+	view.badges.set_warnings(warn)
+	var dim := {}
+	var spent := {}
+	if can_act() and str(prompt.phase) == "attack" and prompt.get("marches") != null:
+		var seat := int(prompt.seat)
+		var live := {}
+		for m in prompt.get("marches", []):
+			if not (m.get("to", []) as Array).is_empty():
+				live[int(m.marshal)] = true
+		for m in state.marshals:
+			if int(m.get("owner", -1)) == seat and m.get("territory") != null and not live.has(int(m.id)):
+				spent[int(m.territory)] = true
+		for t in spent.keys():
+			if _has_march_from(t):
+				spent.erase(t)
+		for t in owner.size():
+			if owner[t] == seat and armies[t] > 1 and _attack_from(t).is_empty() and not _has_march_from(t):
+				dim[t] = true
+	view.badges.set_dimmed(dim, spent)
+
+
+func _has_march_from(t: int) -> bool:
+	for m in prompt.get("marches", []):
+		if int(m.from) == t and not (m.get("to", []) as Array).is_empty():
+			return true
+	return false
 
 
 ## territory -> {names, colour, units} for the marshal markers and army pills.
@@ -488,11 +654,24 @@ func _rebuild_prompt() -> void:
 	_clear(hand_box)
 	place_count = null
 	count_slider = null
-	end_btn.visible = false
+	end_panel.visible = false
+	_end_armed = false
+	pool_label.visible = false
 	error_label.text = ""
+	_clear(battle_box)
+	var keep_result := battle_layer.visible and battle_layer.has_meta("result")
+	if not keep_result:
+		battle_layer.visible = false
+	_update_piece_marks()
 	if not can_act():
 		view.badges.set_rings({})
 		view.ships.set_rings({})
+		if keep_result:
+			_battle_result_buttons()
+		if watching and not finished:
+			prompt_title.text = "Watching"
+			prompt_hint.text = "You surrendered; the AIs play on. Menu → Main menu to leave."
+			return
 		if finished:
 			prompt_title.text = "Game over"
 			prompt_hint.text = ""
@@ -503,10 +682,16 @@ func _rebuild_prompt() -> void:
 			prompt_title.text = "Waiting…"
 			prompt_hint.text = "The AIs are thinking." if not cover.visible else ""
 		return
+	if keep_result:
+		_battle_result_buttons()
 	var p: Dictionary = prompt
 	var phase := str(p.phase)
 	var who := names[int(p.seat)] if int(p.seat) < names.size() else "?"
-	prompt_title.text = "%s · %s" % [who, PHASE_TITLES.get(phase, phase)]
+	var rnd := int(state.get("round", 0))
+	prompt_title.text = "%s · %s%s" % [who, PHASE_TITLES.get(phase, phase), " · round %d" % rnd if rnd > 0 else ""]
+	if p.get("pool") != null and int(p.pool) > 0 and phase in ["setup_place", "reinforce", "place_after_trade"]:
+		pool_label.text = "%d %s left" % [int(p.pool), "points" if p.get("raise") != null else ("army" if int(p.pool) == 1 else "armies")]
+		pool_label.visible = true
 	_fill_hand(p)
 	if p.has("forage"):
 		_forage = PackedInt32Array(p.forage)
@@ -537,11 +722,41 @@ func _rebuild_prompt() -> void:
 		_:
 			prompt_hint.text = "This phase (%s) is not playable here yet." % phase
 	_prompt_level_ups(p)
+	if not phase in ["battle", "join"] and battle_track.get("open", false):
+		_show_battle_result()
 	var ce = p.get("can_end")
-	if ce != null:
-		end_btn.text = "End attacks (E)" if ce == "end_attack" else "End turn (E)"
-		end_btn.visible = true
+	if ce != null and not phase in ["battle", "join"]:
+		end_btn.text = end_label(str(ce), phase)
+		end_btn.tooltip_text = END_TIPS.get(str(ce), "")
+		end_panel.visible = true
 	_update_rings()
+
+
+const END_TIPS := {
+	"end_attack": "Stop attacking and marching this turn and go on to the end-of-turn move (fortify).",
+	"end_turn": "Finish your turn; the next player moves.",
+}
+
+
+## The end-phase button's label: what pressing it does, not "end attacks" (playtest: that read
+## as "end the battle").
+static func end_label(ce: String, phase: String) -> String:
+	if ce == "end_attack":
+		return "Finish attacking →  (E)"
+	if phase in ["setup_place", "reinforce", "place_after_trade"]:
+		return "Done placing →  (E)"
+	return "End turn →  (E)"
+
+
+## Own armies that could still march or attack this turn (for the light end-phase confirm).
+func idle_armies() -> int:
+	var n := 0
+	if prompt == null or str(prompt.phase) != "attack":
+		return 0
+	for m in prompt.get("marches", []):
+		if not (m.get("to", []) as Array).is_empty():
+			n += 1
+	return n
 
 
 func _fill_hand(p: Dictionary) -> void:
@@ -1168,49 +1383,145 @@ func _prompt_battle(p: Dictionary) -> void:
 	if b == null:
 		prompt_hint.text = "Waiting for the battle."
 		return
-	var att := PackedStringArray()
-	for a in b.attackers:
-		att.append("%s %d" % [marshal_name(int(a.marshal)), int(a.units)])
-	var dfn := PackedStringArray()
-	for d in b.defenders:
-		dfn.append("%s %d" % [marshal_name(int(d.marshal)), int(d.units)])
 	var who: String = names[int(b.defender)] if int(b.defender) < names.size() else "?"
-	prompt_hint.text = "Battle for %s against %s%s.\nAttackers: %s (%s)\nDefenders: %s (%s)\nP(win if fought to the end): %d%%" % [
-		data.territory_name(int(b.to)), who, " · round %d" % int(b.rounds) if int(b.rounds) > 0 else "",
-		", ".join(att), kinds_text(b.attacker_kinds), ", ".join(dfn) if not dfn.is_empty() else "garrison",
-		kinds_text(b.defender_kinds), roundi(float(b.p_win) * 100)]
-	if shown > 0:
-		var last := Label.new()
-		last.text = "Last: " + str(session.line(shown).text)
-		last.autowrap_mode = TextServer.AUTOWRAP_WORD
-		last.add_theme_font_size_override("font_size", 13)
-		last.add_theme_color_override("font_color", Color(0.75, 0.75, 0.72))
-		prompt_box.add_child(last)
-	if str(p.phase) == "join":
+	var join := str(p.phase) == "join"
+	prompt_hint.text = "Battle for %s: choose in the battle window." % data.territory_name(int(b.to))
+	if battle_track.is_empty() or int(battle_track.get("to", -1)) != int(b.to):
+		battle_track = {"to": int(b.to), "from": int(b.from), "lead": -1, "rounds": [], "joined": [], "open": true,
+			"defender": int(b.defender), "outcome": ""}
+	battle_track.open = true
+	battle_layer.remove_meta("result")
+	battle_title.text = "[center][b]Battle for %s[/b]  [color=#c9bfa5]against %s[/color]%s[/center]" % [
+		data.territory_name(int(b.to)), who, "  ·  [color=#c9bfa5]after round %d[/color]" % int(b.rounds) if int(b.rounds) > 0 else ""]
+	var t := ""
+	var pw := roundi(float(b.p_win) * 100)
+	t += "[center][font_size=20]Chance to win if fought to the end: [b][color=%s]%d%%[/color][/b][/font_size][/center]\n" % [odds_colour(pw), pw]
+	t += "[table=2]"
+	t += "[cell][b][color=#9fd39b]Your armies[/color][/b][/cell][cell][b][color=#ef8f7f]Defenders[/color][/b][/cell]"
+	var left := PackedStringArray()
+	for a in b.attackers:
+		var joined := _joined_from(int(a.marshal))
+		left.append("%s  [b]%d[/b]%s" % [marshal_name(int(a.marshal)), int(a.units),
+			"  [color=#f2c46b](joined from %s)[/color]" % data.territory_name(joined) if joined >= 0 else
+			"  [color=#c9bfa5](%s)[/color]" % data.territory_name(int(a.territory))])
+	left.append("[b]Total %d[/b]  %s" % [_sum(b.attacker_kinds), kinds_long(b.attacker_kinds)])
+	var right := PackedStringArray()
+	for d in b.defenders:
+		right.append("%s  [b]%d[/b]" % [marshal_name(int(d.marshal)), int(d.units)])
+	if b.defenders.is_empty():
+		right.append("Garrison")
+	right.append("[b]Total %d[/b]  %s" % [_sum(b.defender_kinds), kinds_long(b.defender_kinds)])
+	t += "[cell]%s[/cell][cell]%s[/cell][/table]\n" % ["\n".join(left), "\n".join(right)]
+	t += _rounds_text()
+	if join:
+		t += "\n[color=#f2c46b]Armies in reach may march to the guns: their units fight from where they stand, and they can't move again this turn.[/color]"
+	battle_body.text = t
+	if join:
 		for j in b.get("join", []):
-			var jb := Button.new()
 			var id := int(j.marshal)
-			jb.text = "Join with %s (%d from %s)" % [marshal_name(id), int(j.units), data.territory_name(int(j.territory))]
-			jb.pressed.connect(func(): act({"kind": "join_battle", "marshal": id}))
-			prompt_box.add_child(jb)
-		var go := Button.new()
+			var jb := _button("Join with %s (+%d from %s)" % [marshal_name(id), int(j.units), data.territory_name(int(j.territory))],
+				func(): act({"kind": "join_battle", "marshal": id}))
+			battle_box.add_child(jb)
+		var go := _button("Fight (Enter)", func(): act({"kind": "continue_battle"}))
 		go.name = "Confirm"
-		go.text = "Fight (Enter)"
-		go.pressed.connect(func(): act({"kind": "continue_battle"}))
-		prompt_box.add_child(go)
+		battle_box.add_child(go)
 	else:
-		var row := HBoxContainer.new()
-		prompt_box.add_child(row)
-		var on := Button.new()
+		var on := _button("Press on (Enter)", func(): act({"kind": "continue_battle"}))
 		on.name = "Confirm"
-		on.text = "Press on (Enter)"
-		on.pressed.connect(func(): act({"kind": "continue_battle"}))
-		row.add_child(on)
+		battle_box.add_child(on)
 		if b.get("can_retreat", false):
-			var rt := Button.new()
-			rt.text = "Retreat"
-			rt.pressed.connect(func(): act({"kind": "retreat_battle"}))
-			row.add_child(rt)
+			battle_box.add_child(_button("Retreat", func(): act({"kind": "retreat_battle"}),
+				"Pull back home; the defender gets a free round of hits and pursuit"))
+	battle_layer.visible = true
+
+
+## The joining territory of an army that marched to the guns in this battle, or -1.
+func _joined_from(marshal: int) -> int:
+	for j in battle_track.get("joined", []):
+		if int(j.marshal) == marshal:
+			return int(j.from)
+	return -1
+
+
+static func kinds_long(k) -> String:
+	if k == null:
+		return ""
+	var parts := PackedStringArray()
+	for i in 3:
+		if int(k[i]) > 0:
+			parts.append("%d %s" % [int(k[i]), ["inf", "cav", "art"][i]])
+	return "(" + ", ".join(parts) + ")" if not parts.is_empty() else ""
+
+
+static func odds_colour(pct: int) -> String:
+	return "#7fdc7a" if pct >= 65 else ("#f2c46b" if pct >= 40 else "#ff7b6b")
+
+
+## The rounds fought so far: losses (red) and kills (green) per round, and the totals.
+func _rounds_text() -> String:
+	var rounds: Array = battle_track.get("rounds", [])
+	if rounds.is_empty():
+		return ""
+	var t := "\n[b]Rounds[/b]\n"
+	var la := 0
+	var ld := 0
+	for i in rounds.size():
+		var r: Array = rounds[i]
+		la += int(r[0])
+		ld += int(r[1])
+		t += "Round %d:  lost [b][color=#ff7b6b]%d[/color][/b]   killed [b][color=#7fdc7a]%d[/color][/b]\n" % [i + 1, int(r[0]), int(r[1])]
+	if rounds.size() > 1:
+		t += "[font_size=18]Total:  lost [b][color=#ff7b6b]%d[/color][/b]   killed [b][color=#7fdc7a]%d[/color][/b][/font_size]\n" % [la, ld]
+	return t
+
+
+## The battle ended: say how, with the totals, until closed.
+func _show_battle_result() -> void:
+	var bt := battle_track
+	bt.open = false
+	var to := int(bt.get("to", -1))
+	var name := data.territory_name(to) if to >= 0 else "?"
+	var outcome := str(bt.get("outcome", ""))
+	if outcome == "" and to >= 0 and to < (state.owner as PackedInt32Array).size() and prompt != null and int(state.owner[to]) == int(prompt.seat):
+		outcome = "won"
+	var head := ""
+	match outcome:
+		"won":
+			head = "[color=#7fdc7a]Victory: %s taken[/color]" % name
+		"retreated":
+			head = "[color=#f2c46b]Retreat from %s[/color]" % name
+		_:
+			head = "[color=#ff7b6b]Repulsed at %s[/color]" % name
+	battle_title.text = "[center][font_size=26][b]%s[/b][/font_size][/center]" % head
+	var t := ""
+	var joined: Array = bt.get("joined", [])
+	if not joined.is_empty():
+		var js := PackedStringArray()
+		for j in joined:
+			js.append("%s from %s (+%d)" % [marshal_name(int(j.marshal)), data.territory_name(int(j.from)), int(j.count)])
+		t += "[color=#f2c46b]Marched to the guns:[/color] " + ", ".join(js) + "\n"
+	t += _rounds_text()
+	if t == "":
+		t = "No rounds were fought."
+	battle_body.text = t
+	battle_layer.set_meta("result", true)
+	_clear(battle_box)
+	_battle_result_buttons()
+	battle_layer.visible = true
+
+
+func _battle_result_buttons() -> void:
+	var c := _button("Continue (Enter)", close_battle_result)
+	c.name = "Confirm"
+	battle_box.add_child(c)
+
+
+func close_battle_result() -> void:
+	battle_layer.remove_meta("result")
+	battle_layer.visible = false
+	_clear(battle_box)
+	if can_act():
+		_rebuild_prompt()
 
 
 ## Reinforce with unit types: infantry, cavalry or artillery on the selected territory.
@@ -1251,7 +1562,11 @@ func _prompt_recruit(p: Dictionary) -> void:
 			if mx < 1:
 				continue
 			var b := Button.new()
-			b.text = "%s (max %d)" % [kind.capitalize(), mx]
+			var each: int = spec[1] * factor
+			# The cap is what the points left pay for (not a unit limit): say so.
+			b.text = "%s · %d pts (afford %d)" % [kind.capitalize(), each, mx]
+			b.tooltip_text = "%s costs %d points per unit here%s. With %d points left you can afford up to %d; the Count box sets how many to raise." % [
+				kind.capitalize(), each, " (away from home)" if factor > 1 else "", pool, mx]
 			b.pressed.connect(func(): act({"kind": "raise", "territory": sel_from, "unit": kind, "count": clampi(int(place_count.value), 1, mx)}))
 			brow.add_child(b)
 	brow.add_child(_cancel_button())
@@ -1358,17 +1673,70 @@ func show_rules() -> void:
 		rules_dialog = AcceptDialog.new()
 		rules_dialog.title = "Rules"
 		var rt := RichTextLabel.new()
-		rt.custom_minimum_size = Vector2(720, 520)
-		rt.bbcode_enabled = false
+		rt.custom_minimum_size = Vector2(760, 560)
+		rt.bbcode_enabled = true
+		rt.selection_enabled = true
 		var text := ""
 		for f in ["docs/rules-napoleonic.md", "docs/rules-naval.md"]:
 			var t := FileAccess.get_file_as_string(root_dir.path_join(f))
 			if t != "":
-				text += t + "\n\n"
+				text += md_to_bbcode(t) + "\n\n"
 		rt.text = text if text != "" else "Rules files not found under " + root_dir
 		rules_dialog.add_child(rt)
 		add_child(rules_dialog)
 	rules_dialog.popup_centered()
+
+
+## Markdown (the rules docs) to RichTextLabel BBCode: headings, bold, italics, inline code,
+## bullet and numbered lists, block quotes, tables as monospace, links as their text.
+static func md_to_bbcode(md: String) -> String:
+	var out := PackedStringArray()
+	var in_code := false
+	var bold := RegEx.create_from_string("\\*\\*(.+?)\\*\\*")
+	var ital := RegEx.create_from_string("(?<![*\\w])[*_]([^*_\\s][^*_]*?)[*_](?![*\\w])")
+	var code := RegEx.create_from_string("`([^`]+)`")
+	var link := RegEx.create_from_string("\\[([^\\]]+)\\]\\([^)]+\\)")
+	var num := RegEx.create_from_string("^(\\s*)(\\d+)\\.\\s+(.*)$")
+	for raw in md.split("\n"):
+		var line: String = raw
+		if line.strip_edges().begins_with("```"):
+			in_code = not in_code
+			continue
+		if in_code:
+			out.append("[code]%s[/code]" % _bb_escape(line))
+			continue
+		# Links become their text, then BBCode's own brackets are escaped.
+		var l := _bb_escape(link.sub(line, "$1", true))
+		l = code.sub(l, "[code]$1[/code]", true)
+		l = bold.sub(l, "[b]$1[/b]", true)
+		l = ital.sub(l, "[i]$1[/i]", true)
+		var s := l.strip_edges(true, false)
+		if s.begins_with("#"):
+			var level := 0
+			while level < s.length() and s[level] == "#":
+				level += 1
+			var title := s.substr(level).strip_edges()
+			var size: int = {1: 26, 2: 21, 3: 18}.get(level, 16)
+			out.append("\n[font_size=%d][b][color=#e8c66a]%s[/color][/b][/font_size]" % [size, title])
+		elif s.begins_with("- ") or s.begins_with("* "):
+			var indent := (l.length() - s.length()) / 2
+			out.append("%s  •  %s" % ["    ".repeat(indent), s.substr(2)])
+		elif num.search(l) != null:
+			var m := num.search(l)
+			out.append("%s  %s.  %s" % ["    ".repeat(m.get_string(1).length() / 2), m.get_string(2), m.get_string(3)])
+		elif s.begins_with(">"):
+			out.append("[i][color=#c9bfa5]%s[/color][/i]" % s.substr(1).strip_edges())
+		elif s.begins_with("|"):
+			if s.replace("|", "").replace("-", "").replace(":", "").strip_edges() == "":
+				continue
+			out.append("[code]%s[/code]" % s)
+		else:
+			out.append(l)
+	return "\n".join(out)
+
+
+static func _bb_escape(s: String) -> String:
+	return s.replace("[", "\u0001").replace("]", "\u0002").replace("\u0001", "[lb]").replace("\u0002", "[rb]")
 
 
 ## A territory was clicked (also called by tests).
@@ -1409,6 +1777,7 @@ func click_territory(t: int, shift := false) -> void:
 				sel_to = -1
 				sel_zone = -1
 			else:
+				_explain_idle(t)
 				return
 			_rebuild_prompt()
 		"fortify":
@@ -1420,6 +1789,23 @@ func click_territory(t: int, shift := false) -> void:
 			else:
 				return
 			_rebuild_prompt()
+
+
+## A click on an own territory that can't act this phase: say why (playtest: spent armies
+## looked selectable).
+func _explain_idle(t: int) -> void:
+	if t < 0 or t >= (state.owner as PackedInt32Array).size() or int(state.owner[t]) != int(prompt.seat):
+		return
+	var spent := PackedStringArray()
+	for m in state.marshals:
+		if int(m.get("owner", -1)) == int(prompt.seat) and m.get("territory") != null and int(m.territory) == t:
+			spent.append(marshal_name(int(m.id)))
+	if not spent.is_empty():
+		error_label.text = "%s: no moves left this turn." % ", ".join(spent)
+	elif int(state.armies[t]) > 1:
+		error_label.text = "%s: this garrison can't attack anything from here this turn." % data.territory_name(t)
+	else:
+		error_label.text = "%s: one unit must stay to hold it." % data.territory_name(t)
 
 
 func cancel() -> void:
@@ -1442,16 +1828,30 @@ func cancel() -> void:
 		_rebuild_prompt()
 
 
-func end_phase() -> void:
-	if not can_act():
+## End the phase (E or the bottom-right button). With armies that could still march, the first
+## press only asks (the button says so); a second press ends it.
+func end_phase(force := false) -> void:
+	if not can_act() or battle_layer.visible:
 		return
 	var ce = prompt.get("can_end")
-	if ce != null:
-		act({"kind": ce})
+	if ce == null:
+		return
+	var idle := idle_armies()
+	if idle > 0 and not _end_armed and not force:
+		_end_armed = true
+		end_btn.text = "%d %s can still move: finish anyway? (E)" % [idle, "army" if idle == 1 else "armies"]
+		return
+	act({"kind": ce})
 
 
 func confirm() -> void:
-	var b := prompt_box.find_child("Confirm", true, false)
+	if menu_layer.visible:
+		return
+	var b: Node = null
+	if battle_layer.visible:
+		b = battle_box.find_child("Confirm", true, false)
+	else:
+		b = prompt_box.find_child("Confirm", true, false)
 	if b is Button:
 		(b as Button).pressed.emit()
 
@@ -1488,6 +1888,29 @@ func _click(screen_pos: Vector2) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not is_instance_valid(camera) or not camera.is_inside_tree() or is_queued_for_deletion():
 		return
+	if menu_layer.visible:
+		if event is InputEventKey and event.pressed and (event as InputEventKey).keycode in [KEY_ESCAPE, KEY_M]:
+			close_menu()
+			get_viewport().set_input_as_handled()
+		return
+	# Drag a counter to move or attack (click-click still works).
+	if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+		var mb := event as InputEventMouseButton
+		if mb.pressed and data != null and mb.position.x < get_viewport_rect().size.x - PANEL_W and not mb.shift_pressed:
+			var mp := camera.screen_to_map(mb.position)
+			var on_sea := data.sea_count() > 0 and data.sea_at(mp, 20.0 / camera.zoom.x) >= 0
+			if not on_sea and drag_begin(data.territory_at(mp), mb.position):
+				get_viewport().set_input_as_handled()
+				return
+		elif not mb.pressed and _drag_from >= 0:
+			drag_end(mb.position)
+			get_viewport().set_input_as_handled()
+			return
+	if event is InputEventMouseMotion and _drag_from >= 0:
+		drag_motion((event as InputEventMouseMotion).position)
+		_hover((event as InputEventMouseMotion).position)
+		get_viewport().set_input_as_handled()
+		return
 	if camera.handle(event):
 		return
 	if not (event is InputEventKey and event.pressed):
@@ -1496,7 +1919,16 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_E:
 			end_phase()
 		KEY_ESCAPE:
-			cancel()
+			if battle_layer.visible:
+				pass
+			elif sel_army < 0 and sel_from < 0 and sel_zone < 0 and sel_to < 0:
+				open_menu()
+			else:
+				cancel()
+		KEY_M:
+			open_menu()
+		KEY_I:
+			set_income(not income_on)
 		KEY_ENTER, KEY_KP_ENTER:
 			confirm()
 		KEY_S:
@@ -1547,8 +1979,12 @@ func _hover(screen_pos: Vector2) -> void:
 		lines.append(("Army: " if mn.size() == 1 else "Armies: ") + ", ".join(mn))
 	if _cities.has(t):
 		lines.append("Victory city: %s (1 VP)" % _cities[t])
-	if forage_on and t < _forage.size():
-		lines.append("Forage: feeds %d" % _forage[t])
+	if t < _income.size() and _income[t] > 0:
+		lines.append("Province income: +%d" % _income[t])
+	if t < _forage.size():
+		var over: bool = state.armies[t] > _forage[t] and is_human(o)
+		if forage_on or over:
+			lines.append("Forage: feeds %d%s" % [_forage[t], " (over the limit: attrition)" if over else ""])
 	tooltip_text.text = "\n".join(lines)
 	tooltip.reset_size()
 	var p := screen_pos + Vector2(14, 14)
@@ -1562,46 +1998,95 @@ func _hover(screen_pos: Vector2) -> void:
 # ------------------------------------------------------------------------- UI
 
 
+## Whether this game has cards at all (the Napoleonic Europe rules have none).
+func has_cards() -> bool:
+	var r = session.header().get("rules")
+	return not (r is Dictionary and str(r.get("card_bonus", "")) == "none")
+
+
+## The score table: the nation (or player) in bold with its personality smaller after it;
+## minor powers in a smaller grey name; a Cards column only when the rules have cards.
 func _build_legend() -> void:
 	_clear(legend)
 	_legend_rows.clear()
-	var heads := ["", "Player", "Terr", "Armies", "Cards"]
+	var hd := session.header()
+	var cards := has_cards()
+	var heads := ["", "Player", "Terr", "Armies"]
+	if cards:
+		heads.append("Cards")
 	if _has_vp:
 		heads.append("VP")
 	legend.columns = heads.size()
 	for head in heads:
 		var l := _cell(head, head != "Player" and head != "")
 		l.add_theme_color_override("font_color", Color(0.7, 0.7, 0.68))
+		l.add_theme_font_size_override("font_size", 12)
 		legend.add_child(l)
 	for s in session.player_count():
+		var minor := _minors.has(s)
 		var sw := ColorRect.new()
 		sw.color = seat_colour(s)
-		sw.custom_minimum_size = Vector2(14, 14)
+		sw.custom_minimum_size = Vector2(10, 10) if minor else Vector2(14, 14)
 		sw.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		legend.add_child(sw)
-		var nl := _cell(names[s], false)
+		var nl := RichTextLabel.new()
+		nl.bbcode_enabled = true
+		nl.fit_content = true
+		nl.scroll_active = false
+		nl.autowrap_mode = TextServer.AUTOWRAP_OFF
+		nl.clip_contents = true
+		nl.mouse_filter = Control.MOUSE_FILTER_PASS
 		nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		nl.clip_text = true
+		nl.set_meta("plain", _legend_name(s, hd, minor))
+		var p: Dictionary = hd.players[s] if s < (hd.players as Array).size() else {}
+		nl.tooltip_text = str(p.get("spec", names[s]))
 		legend.add_child(nl)
 		var row: Array[Control] = [sw, nl]
-		for k in (4 if _has_vp else 3):
+		for k in heads.size() - 2:
 			var l := _cell("", true)
+			if minor:
+				l.add_theme_font_size_override("font_size", 12)
+				l.add_theme_color_override("font_color", Color(0.62, 0.62, 0.6))
 			legend.add_child(l)
 			row.append(l)
 		_legend_rows.append(row)
 
 
+## BBCode for a seat's name: "[b]France[/b] vengeful" (personality smaller and dimmer, a
+## human's name instead), minors small and grey.
+func _legend_name(s: int, hd: Dictionary, minor: bool) -> String:
+	var p: Dictionary = hd.players[s] if s < (hd.players as Array).size() else {}
+	var short := str(p.get("short", names[s] if s < names.size() else "?"))
+	if minor:
+		return "[font_size=12][color=#9a978d]%s[/color][/font_size]" % short
+	var extra := str(p.get("personality", ""))
+	if is_human(s):
+		var label := str(p.get("label", ""))
+		var open := label.rfind("(")
+		extra = label.substr(open + 1).trim_suffix(")") if open >= 0 else "you"
+	if short.ends_with(")") and short.contains(" ("):
+		short = short.substr(0, short.rfind(" ("))
+	return "[b]%s[/b]%s" % [short, "  [font_size=11][color=#b8b2a0]%s[/color][/font_size]" % extra if extra != "" and extra != "<null>" else ""]
+
+
 func _update_legend() -> void:
+	var cards := legend.columns > 4 + int(_has_vp)
 	for s in _legend_rows.size():
 		var row: Array[Control] = _legend_rows[s]
 		var alive: bool = (state.alive as Array)[s]
 		var cur: bool = s == int(state.current) and not state.game_over
-		(row[1] as Label).text = ("▶ " if cur else "") + (row[1] as Label).text.trim_prefix("▶ ")
+		var nl := row[1] as RichTextLabel
+		var txt := ("▶ " if cur else "") + str(nl.get_meta("plain", ""))
+		if nl.text != txt:
+			nl.text = txt
 		(row[2] as Label).text = str(state.territories[s])
 		(row[3] as Label).text = str(state.army_totals[s])
-		(row[4] as Label).text = str(state.cards[s])
-		if row.size() > 5:
-			(row[5] as Label).text = str(state.vp[s])
+		var k := 4
+		if cards:
+			(row[k] as Label).text = str(state.cards[s])
+			k += 1
+		if _has_vp and k < row.size():
+			(row[k] as Label).text = str(state.vp[s])
 		# Seats with nothing on the board (scenario rebels before they rise) are hidden.
 		var present: bool = int(state.territories[s]) > 0 or int(state.army_totals[s]) > 0 or is_human(s)
 		for c in row:
@@ -1636,12 +2121,7 @@ func _build_ui() -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 	top.add_child(row)
-	row.add_child(_button("New game", func():
-		abandon()
-		get_tree().change_scene_to_file("res://scenes/new_game.tscn"), "Abandon this game and set up a new one"))
-	row.add_child(_button("Replays", func():
-		abandon()
-		get_tree().change_scene_to_file("res://scenes/replay.tscn")))
+	row.add_child(_button("Menu (M)", open_menu, "Save, load, surrender, main menu"))
 	row.add_child(_button("Fit (F)", func(): camera.fit()))
 	speed_pick = OptionButton.new()
 	for sp in SPEEDS:
@@ -1654,6 +2134,7 @@ func _build_ui() -> void:
 	skip_btn = _button("Skip to my turn (S)", func(): skipping = true)
 	row.add_child(skip_btn)
 	row.add_child(_button("Forage (G)", func(): set_forage(not forage_on), "Armies each territory can feed (Napoleonic rules)"))
+	row.add_child(_button("Income (I)", func(): set_income(not income_on), "Each province's income (scenario maps)"))
 	row.add_child(_button("Rules (H)", show_rules))
 	status = Label.new()
 	status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1680,17 +2161,19 @@ func _build_ui() -> void:
 	prompt_title = Label.new()
 	prompt_title.add_theme_font_size_override("font_size", 17)
 	col.add_child(prompt_title)
+	pool_label = Label.new()
+	pool_label.add_theme_font_size_override("font_size", 30)
+	pool_label.add_theme_color_override("font_color", Color("#f2c46b"))
+	pool_label.add_theme_color_override("font_outline_color", Color("#1a1408"))
+	pool_label.add_theme_constant_override("outline_size", 4)
+	pool_label.visible = false
+	col.add_child(pool_label)
 	prompt_hint = Label.new()
 	prompt_hint.autowrap_mode = TextServer.AUTOWRAP_WORD
 	prompt_hint.add_theme_color_override("font_color", Color(0.82, 0.82, 0.8))
 	col.add_child(prompt_hint)
 	prompt_box = VBoxContainer.new()
 	col.add_child(prompt_box)
-	end_btn = Button.new()
-	end_btn.visible = false
-	end_btn.focus_mode = Control.FOCUS_NONE
-	end_btn.pressed.connect(end_phase)
-	col.add_child(end_btn)
 	error_label = Label.new()
 	error_label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	error_label.add_theme_color_override("font_color", Color("#e86a5a"))
@@ -1710,7 +2193,44 @@ func _build_ui() -> void:
 	ui.add_child(bottom)
 	line_label = Label.new()
 	line_label.clip_text = true
+	line_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	bottom.add_child(line_label)
+
+	# The end-phase button: bottom-right corner, apart from the panel's other buttons.
+	end_panel = PanelContainer.new()
+	end_panel.visible = false
+	end_panel.anchor_left = 1.0
+	end_panel.anchor_right = 1.0
+	end_panel.anchor_top = 1.0
+	end_panel.anchor_bottom = 1.0
+	end_panel.offset_left = -PANEL_W
+	end_panel.offset_right = 0
+	end_panel.offset_top = -BOTTOM_H
+	end_panel.offset_bottom = 0
+	end_panel.add_theme_stylebox_override("panel", _flat(Color("#16202f"), Color("#d9b45a"), 0, 0))
+	ui.add_child(end_panel)
+	var epad := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		epad.add_theme_constant_override("margin_" + side, 6)
+	end_panel.add_child(epad)
+	end_btn = Button.new()
+	end_btn.focus_mode = Control.FOCUS_NONE
+	end_btn.add_theme_font_size_override("font_size", 18)
+	end_btn.add_theme_stylebox_override("normal", _flat(Color("#8a2f22"), Color("#e8c14a"), 2, 6))
+	end_btn.add_theme_stylebox_override("hover", _flat(Color("#a63a2a"), Color("#f5d77a"), 2, 6))
+	end_btn.add_theme_stylebox_override("pressed", _flat(Color("#6e2419"), Color("#e8c14a"), 2, 6))
+	end_btn.add_theme_color_override("font_color", Color("#fbf3dc"))
+	end_btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	end_btn.pressed.connect(end_phase)
+	epad.add_child(end_btn)
+
+	_build_battle_modal(ui)
+	_build_menu_modal()
+	drag_ghost = Control.new()
+	drag_ghost.visible = false
+	drag_ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	drag_ghost.draw.connect(_draw_ghost)
+	ui.add_child(drag_ghost)
 
 	result_box = PanelContainer.new()
 	result_box.visible = false
@@ -1742,7 +2262,7 @@ func _build_ui() -> void:
 	cl.layer = 10
 	add_child(cl)
 	cover = ColorRect.new()
-	(cover as ColorRect).color = Color("#232321")
+	(cover as ColorRect).color = Color("#121a26")
 	cover.set_anchors_preset(Control.PRESET_FULL_RECT)
 	cover.mouse_filter = Control.MOUSE_FILTER_STOP
 	cover.visible = false
@@ -1764,3 +2284,374 @@ func _build_ui() -> void:
 	cover_btn = Button.new()
 	cover_btn.pressed.connect(start_turn)
 	ccol.add_child(cover_btn)
+
+
+static func _flat(bg: Color, border: Color, bw: int, radius: int) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(bw)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = 12
+	sb.content_margin_right = 12
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	return sb
+
+
+## The battle modal: the map is dimmed and takes no input until the battle is decided and its
+## result closed; the only choices are in it (join, fight, press on, retreat, continue).
+func _build_battle_modal(ui: CanvasLayer) -> void:
+	var dim := ColorRect.new()
+	dim.color = Color(0.03, 0.05, 0.09, 0.55)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.visible = false
+	ui.add_child(dim)
+	battle_layer = dim
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	dim.add_child(center)
+	var box := PanelContainer.new()
+	box.custom_minimum_size = Vector2(620, 0)
+	box.add_theme_stylebox_override("panel", _flat(Color("#16202f"), Color("#d9b45a"), 2, 8))
+	center.add_child(box)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 10)
+	box.add_child(col)
+	battle_title = RichTextLabel.new()
+	battle_title.bbcode_enabled = true
+	battle_title.fit_content = true
+	battle_title.scroll_active = false
+	battle_title.add_theme_font_size_override("normal_font_size", 22)
+	battle_title.add_theme_font_size_override("bold_font_size", 22)
+	col.add_child(battle_title)
+	battle_body = RichTextLabel.new()
+	battle_body.bbcode_enabled = true
+	battle_body.fit_content = true
+	battle_body.scroll_active = false
+	battle_body.add_theme_font_size_override("normal_font_size", 16)
+	battle_body.add_theme_font_size_override("bold_font_size", 16)
+	battle_body.add_theme_constant_override("table_h_separation", 24)
+	col.add_child(battle_body)
+	battle_box = HBoxContainer.new()
+	battle_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	battle_box.add_theme_constant_override("separation", 10)
+	col.add_child(battle_box)
+
+
+# ------------------------------------------------------------------------- menu, save, load
+
+
+func _build_menu_modal() -> void:
+	var cl := CanvasLayer.new()
+	cl.layer = 5
+	add_child(cl)
+	var dim := ColorRect.new()
+	dim.color = Color(0.03, 0.05, 0.09, 0.6)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.visible = false
+	cl.add_child(dim)
+	menu_layer = dim
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.add_child(center)
+	var box := PanelContainer.new()
+	box.custom_minimum_size = Vector2(420, 0)
+	box.add_theme_stylebox_override("panel", _flat(Color("#16202f"), Color("#d9b45a"), 2, 8))
+	center.add_child(box)
+	menu_box = VBoxContainer.new()
+	menu_box.add_theme_constant_override("separation", 8)
+	box.add_child(menu_box)
+
+
+func _menu_page(title: String) -> void:
+	_clear(menu_box)
+	var t := Label.new()
+	t.text = title
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	t.add_theme_font_size_override("font_size", 24)
+	t.add_theme_color_override("font_color", Color("#e8c66a"))
+	menu_box.add_child(t)
+
+
+func _menu_button(text: String, cb: Callable, tip := "") -> Button:
+	var b := _button(text, cb, tip)
+	b.custom_minimum_size = Vector2(0, 38)
+	b.add_theme_font_size_override("font_size", 17)
+	menu_box.add_child(b)
+	return b
+
+
+func _menu_note(text: String, colour := Color(0.8, 0.78, 0.7)) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.add_theme_color_override("font_color", colour)
+	menu_box.add_child(l)
+	return l
+
+
+## Unsaved progress: actions since the last save (or any, if never saved).
+func is_unsaved() -> bool:
+	return session != null and not finished and not watching and steps > 0 and steps != saved_steps
+
+
+func open_menu() -> void:
+	_menu_page("Menu")
+	var can_save := session != null and not humans.is_empty() and not watching and steps > 0
+	var sb := _menu_button("Save game", save_game, "Save this game to continue later")
+	sb.disabled = not can_save
+	_menu_button("Load game…", _menu_load_page)
+	var sur := _menu_button("Surrender", func(): _confirm_then("Surrender and watch the AIs finish the game?", surrender),
+		"Hand your seat to an AI and watch the rest of the game")
+	sur.disabled = session == null or humans.is_empty() or watching or finished
+	_menu_button("Main menu", func(): _confirm_then("Leave this game for the main menu?", go_main_menu))
+	_menu_button("New game…", func(): _confirm_then("Abandon this game and set up a new one?", func():
+		abandon()
+		get_tree().change_scene_to_file("res://scenes/new_game.tscn")))
+	_menu_button("Replays", func(): _confirm_then("Leave this game for the replay viewer?", func():
+		abandon()
+		get_tree().change_scene_to_file("res://scenes/replay.tscn")))
+	_menu_button("Back to the game (Esc)", close_menu)
+	if saved_steps >= 0 and saved_steps == steps:
+		_menu_note("Saved.", Color("#9fd39b"))
+	menu_layer.visible = true
+
+
+func close_menu() -> void:
+	menu_layer.visible = false
+
+
+## Ask "Are you sure?" first when there is unsaved progress; otherwise go ahead.
+func _confirm_then(question: String, cb: Callable) -> void:
+	if not is_unsaved():
+		cb.call()
+		return
+	_menu_page("Are you sure?")
+	_menu_note(question + "\nThe game has unsaved progress.")
+	_menu_button("Yes", cb)
+	_menu_button("Save first", func():
+		save_game()
+		cb.call())
+	_menu_button("No", open_menu)
+	menu_layer.visible = true
+
+
+func go_main_menu() -> void:
+	abandon()
+	menu_layer.visible = false
+	get_tree().change_scene_to_file("res://scenes/main.tscn")
+
+
+func saves_dir() -> String:
+	var d := OS.get_environment("STRATEGY_SAVES")
+	return d if d != "" else root_dir.path_join("runs/saves")
+
+
+## Save: a copy of the game's log so far (the session writes it as the game goes) and a line in
+## saves.cfg next to them (runs/saves/, or $STRATEGY_SAVES). Loading replays its actions with the log's seed (the Retry-from-here fork),
+## so the board, the dice and the AIs' moves come back exactly. Returns the save path or "".
+func save_game() -> String:
+	if session == null or humans.is_empty() or watching:
+		return ""
+	var src := _log_path()
+	DirAccess.make_dir_recursive_absolute(saves_dir())
+	var stamp := Time.get_datetime_string_from_system(false, true).replace(":", "-").replace(" ", "_")
+	var dst := saves_dir().path_join("save-%s-%d.jsonl" % [stamp, steps])
+	var text := FileAccess.get_file_as_string(src)
+	if text == "":
+		error_label.text = "Could not read the log to save: " + src
+		return ""
+	var f := FileAccess.open(dst, FileAccess.WRITE)
+	if f == null:
+		error_label.text = "Could not write " + dst
+		return ""
+	f.store_string(text)
+	f.close()
+	var seat := humans[0]
+	var cfg := ConfigFile.new()
+	cfg.load(saves_cfg())
+	var key := dst.get_file()
+	cfg.set_value(key, "path", dst)
+	cfg.set_value(key, "actions", steps)
+	cfg.set_value(key, "seat", seat)
+	cfg.set_value(key, "name", _human_name(seat))
+	cfg.set_value(key, "label", "%s · %s · round %d" % [names[seat] if seat < names.size() else "?", data.get_name(), int(state.get("round", 0))])
+	cfg.set_value(key, "when", Time.get_datetime_string_from_system(false, true))
+	cfg.set_value(key, "unix", Time.get_unix_time_from_system())
+	cfg.save(saves_cfg())
+	saved_steps = steps
+	if menu_layer.visible:
+		open_menu()
+	line_label.text = "Saved: " + dst.get_file()
+	return dst
+
+
+func saves_cfg() -> String:
+	return saves_dir().path_join("saves.cfg")
+
+
+func _human_name(seat: int) -> String:
+	var hd := session.header()
+	if seat < (hd.players as Array).size():
+		var label := str(hd.players[seat].get("label", ""))
+		var open := label.rfind("(")
+		if open >= 0:
+			return label.substr(open + 1).trim_suffix(")")
+	return "You"
+
+
+## Saves, newest first: [{key, path, actions, seat, name, label, when}] (missing files dropped).
+func list_saves() -> Array:
+	var cfg := ConfigFile.new()
+	var out := []
+	if cfg.load(saves_cfg()) != OK:
+		return out
+	for key in cfg.get_sections():
+		var path := str(cfg.get_value(key, "path", ""))
+		if not FileAccess.file_exists(path):
+			continue
+		out.append({"key": key, "path": path, "actions": int(cfg.get_value(key, "actions", 0)), "seat": int(cfg.get_value(key, "seat", 0)),
+			"name": str(cfg.get_value(key, "name", "You")), "label": str(cfg.get_value(key, "label", key)),
+			"when": str(cfg.get_value(key, "when", "")), "unix": float(cfg.get_value(key, "unix", 0.0))})
+	out.sort_custom(func(a, b): return a.unix > b.unix)
+	return out
+
+
+func _menu_load_page() -> void:
+	_menu_page("Load game")
+	var saves := list_saves()
+	if saves.is_empty():
+		_menu_note("No saved games yet.")
+	for s in saves.slice(0, 8):
+		var sv: Dictionary = s
+		_menu_button("%s\n%s" % [sv.label, sv.when], func(): _confirm_then("Load this save? The current game ends.", func(): load_save(sv)))
+	_menu_button("Back", open_menu)
+	menu_layer.visible = true
+
+
+## Load a save: replay its actions (shown at once) and play on from there.
+func load_save(sv: Dictionary, runs_dir := "") -> String:
+	menu_layer.visible = false
+	var e := start_fork(str(sv.path), int(sv.actions), int(sv.seat), str(sv.get("name", "You")), runs_dir)
+	if e != "":
+		status.text = "Could not load: " + e
+	else:
+		saved_steps = int(sv.actions)
+	return e
+
+
+## Surrender: the human's seat goes to an AI (as every other seat), the game so far replays at
+## once and the rest plays itself to watch.
+func surrender(runs_dir := "") -> String:
+	menu_layer.visible = false
+	if session == null or humans.is_empty():
+		return "no game"
+	var seat := humans[0]
+	var log := _log_path()
+	var k := steps
+	abandon()
+	var s := GameSession.start_watch(log, k, seat, root_dir, runs_dir)
+	var e := _begin(s)
+	if e != "":
+		status.text = "Could not hand over: " + e
+	return e
+
+
+# ------------------------------------------------------------------------- drag to move
+
+
+## A territory a piece drag may start from in the current prompt: an army or garrison that can
+## march or attack, or a fortify source.
+func _drag_source(t: int) -> bool:
+	if not can_act() or t < 0 or battle_layer.visible or menu_layer.visible:
+		return false
+	match str(prompt.phase):
+		"attack":
+			return _has_march_from(t) or not _attack_from(t).is_empty()
+		"fortify":
+			return not _fortify_from(t).is_empty()
+	return false
+
+
+## Press on a source: select it and start dragging its counter. Returns true if it did.
+func drag_begin(t: int, screen_pos: Vector2) -> bool:
+	if not _drag_source(t):
+		return false
+	# With an army selected, a press on one of its targets is a target click, not a new drag.
+	if sel_army >= 0:
+		for tt in _march(sel_army).get("to", []):
+			if int(tt.to) == t:
+				return false
+	if sel_from >= 0 and str(prompt.phase) == "attack" and (_attack_from(sel_from).get("to", []) as Array).has(t):
+		return false
+	if sel_from >= 0 and str(prompt.phase) == "fortify" and (_fortify_from(sel_from).get("to", []) as Array).has(t):
+		return false
+	_drag_from = t
+	_drag_start = screen_pos
+	_drag_moved = false
+	sel_army = -1
+	sel_from = -1
+	sel_to = -1
+	click_territory(t)
+	if sel_army < 0 and sel_from < 0:
+		# Several forces there: the panel asks which; no drag.
+		_drag_from = -1
+		return true
+	drag_ghost.set_meta("pos", screen_pos)
+	return true
+
+
+func drag_motion(screen_pos: Vector2) -> void:
+	if _drag_from < 0:
+		return
+	if not _drag_moved and screen_pos.distance_to(_drag_start) > 6.0:
+		_drag_moved = true
+	drag_ghost.visible = _drag_moved
+	drag_ghost.set_meta("pos", screen_pos)
+	drag_ghost.queue_redraw()
+
+
+## Release: over another territory, the same as clicking it (march, attack target, fortify).
+func drag_end(screen_pos: Vector2) -> void:
+	if _drag_from < 0:
+		return
+	var from := _drag_from
+	_drag_from = -1
+	drag_ghost.visible = false
+	if not _drag_moved or data == null:
+		return
+	var t := data.territory_at(camera.screen_to_map(screen_pos))
+	if t >= 0 and t != from:
+		click_territory(t)
+
+
+func _draw_ghost() -> void:
+	if _drag_from < 0 or state.is_empty():
+		return
+	var p: Vector2 = drag_ghost.get_meta("pos", Vector2.ZERO)
+	var t := _drag_from
+	var n := int(state.armies[t])
+	var label := str(n)
+	if sel_army >= 0:
+		var m := _march(sel_army)
+		label = str(int(m.get("units", n)))
+	var col := seat_colour(int(state.owner[t]))
+	var r := 16.0
+	drag_ghost.draw_circle(p + Vector2(2, 3), r, Color(0, 0, 0, 0.35))
+	drag_ghost.draw_circle(p, r, col)
+	drag_ghost.draw_arc(p, r, 0, TAU, 32, Color("#e8c14a"), 3.0, true)
+	var font := ThemeDB.fallback_font
+	var sz := font.get_string_size(label, HORIZONTAL_ALIGNMENT_CENTER, -1, 16)
+	var fg := Color.WHITE if col.get_luminance() < 0.62 else Color("#1d1d1b")
+	drag_ghost.draw_string(font, p + Vector2(-sz.x * 0.5, (font.get_ascent(16) - font.get_descent(16)) * 0.5), label,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 16, fg)
+	if sel_army >= 0:
+		var nm := marshal_name(sel_army)
+		var ns := font.get_string_size(nm, HORIZONTAL_ALIGNMENT_CENTER, -1, 13)
+		drag_ghost.draw_rect(Rect2(p + Vector2(-ns.x * 0.5 - 4, r + 2), Vector2(ns.x + 8, 18)), Color(0.08, 0.1, 0.16, 0.85))
+		drag_ghost.draw_string(font, p + Vector2(-ns.x * 0.5, r + 16), nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("#f2e6c4"))

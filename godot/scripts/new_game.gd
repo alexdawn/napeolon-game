@@ -46,7 +46,7 @@ func _ready() -> void:
 
 func _build() -> void:
 	var bg := ColorRect.new()
-	bg.color = Color("#2b2b29")
+	bg.color = Color("#121a26")
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(bg)
 	var scroll := ScrollContainer.new()
@@ -150,6 +150,18 @@ func _scenario() -> Dictionary:
 	return {}
 
 
+## The map a scenario preset plays on: Europe with seas if present, else the first scenario map.
+func scenario_map_index() -> int:
+	var first := -1
+	for i in maps.size():
+		if not (maps[i].get("scenarios", []) as Array).is_empty():
+			if str(maps[i].file).ends_with("europe-naval.json"):
+				return i
+			if first < 0:
+				first = i
+	return first
+
+
 func _map_changed(_i: int) -> void:
 	var m := selected_map()
 	var sc: Array = m.get("scenarios", [])
@@ -161,6 +173,15 @@ func _map_changed(_i: int) -> void:
 
 
 func _rules_changed() -> void:
+	var r = RULES[rules_pick.selected][1]
+	if r is Dictionary and r.has("preset") and (selected_map().get("scenarios", []) as Array).is_empty():
+		# A scenario preset picks its map (playtest: Napoleonic rules should select Europe).
+		var pick := scenario_map_index()
+		if pick >= 0:
+			var keep := rules_pick.selected
+			map_pick.select(pick)
+			_map_changed(pick)
+			rules_pick.select(keep)
 	rules_text.visible = RULES[rules_pick.selected][1] is String
 	var sc := _scenario()
 	seat_count.editable = sc.is_empty()

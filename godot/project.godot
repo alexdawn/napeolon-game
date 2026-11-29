@@ -25,3 +25,7 @@ window/size/viewport_height=1000
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 environment/defaults/default_clear_color=Color(0.851, 0.902, 0.937, 1)
+
+[gui]
+
+theme/custom="res://theme/main_theme.tres"

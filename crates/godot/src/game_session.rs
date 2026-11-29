@@ -202,6 +202,28 @@ impl GameSession {
         Gd::from_object(out)
     }
 
+    /// Surrender (or watch): like `start_fork`, but `seat` goes to an AI (`greedy`) too, so the
+    /// replayed prefix shows at once and the rest of the game plays itself for watching.
+    #[func]
+    fn start_watch(log_path: GString, action_index: i64, seat: i64, repo_root: GString, runs_dir: GString) -> Gd<GameSession> {
+        let root = PathBuf::from(repo_root.to_string());
+        let runs = if runs_dir.is_empty() { root.join("runs/human") } else { PathBuf::from(runs_dir.to_string()) };
+        let lp = PathBuf::from(log_path.to_string());
+        let res = catch_unwind(AssertUnwindSafe(|| -> Result<Client, String> {
+            let seat = seat.max(0) as usize;
+            let mut req = play::session::fork_request(&root, &lp, action_index.max(0) as usize, seat, "AI")?;
+            req.seats[seat] = play::session::SeatSpec::Ai { spec: "greedy".into() };
+            Client::start(&root, &runs, &req)
+        }));
+        let mut out = GameSession { client: None, error: String::new() };
+        match res {
+            Ok(Ok(c)) => out.client = Some(c),
+            Ok(Err(e)) => out.error = e,
+            Err(p) => out.error = format!("panic while starting: {}", panic_text(p)),
+        }
+        Gd::from_object(out)
+    }
+
     /// For a fork: the number of replayed actions (0 for a new game).
     #[func]
     fn fork_prefix(&self) -> i32 {

@@ -55,6 +55,11 @@ func tick(scene: Node, dt := 1.0) -> void:
 func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) -> bool:
 	var p: Dictionary = scene.prompt
 	var phase := str(p.phase)
+	# A battle result stays up until closed (the map is blocked meanwhile).
+	if scene.battle_layer.visible and scene.battle_layer.has_meta("result"):
+		nap_acts["result"] = nap_acts.get("result", 0) + 1
+		scene.confirm()
+		return true
 	# Napoleonic (M6): level-ups, battles, joining, raising, marches.
 	if not (p.get("level_ups", []) as Array).is_empty() and rng.randf() < 0.7:
 		var lb := find_button(scene.prompt_box, "+")
@@ -63,15 +68,26 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 			nap_acts["level_up"] = nap_acts.get("level_up", 0) + 1
 			return true
 	if phase == "join":
-		var jb := find_button(scene.prompt_box, "Join with")
+		check(scene.battle_layer.visible, "the join phase shows the battle modal")
+		var jb := find_button(scene.battle_box, "Join with")
 		if jb != null and rng.randf() < 0.6:
+			var before: int = scene.steps
 			jb.pressed.emit()
 			nap_acts["join"] = nap_acts.get("join", 0) + 1
+			# Marching to the guns shows: the line says so and the battle lists the joiner.
+			for i in 3000:
+				tick(scene, 0.0)
+				if scene.shown > before:
+					break
+				OS.delay_msec(1)
+			var jl: Dictionary = scene.session.line(before + 1)
+			check(str(jl.text).contains("marches to the guns from") and not (scene.battle_track.joined as Array).is_empty(),
+				"a join is visible: %s / %s" % [jl.text, scene.battle_track])
 		else:
 			scene.confirm()
 		return true
 	if phase == "battle":
-		var rb := find_button(scene.prompt_box, "Retreat")
+		var rb := find_button(scene.battle_box, "Retreat")
 		if rb != null and rng.randf() < 0.25:
 			rb.pressed.emit()
 			nap_acts["retreat"] = nap_acts.get("retreat", 0) + 1
@@ -185,7 +201,7 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 			var n: int = attacks.get(turn, 0)
 			var opts: Array = p.get("attack", [])
 			if n >= 4 or opts.is_empty():
-				scene.end_phase()
+				scene.end_phase(true)
 				return true
 			attacks[turn] = n + 1
 			var a: Dictionary = opts[rng.randi() % opts.size()]
@@ -202,7 +218,7 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 			if scene.prompt != null:
 				scene.cancel()
 				scene.cancel()
-				scene.end_phase()
+				scene.end_phase(true)
 			return true
 		"occupy":
 			scene.confirm()
@@ -215,7 +231,7 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 				scene.click_territory(int((f.to as Array)[0]))
 				scene.confirm()
 			else:
-				scene.end_phase()
+				scene.end_phase(true)
 			return true
 	return false
 
@@ -283,6 +299,16 @@ func _initialize() -> void:
 			ng._map_changed(i)
 	check(ng.seat_rows.size() == int(europe.scenarios[0].majors) and not ng.seat_count.editable
 		and str(ng.request().rules.preset).begins_with("napoleonic"), "scenario map: a seat per major power, preset rules")
+	# Picking a Napoleonic preset on a plain map switches to the scenario map (playtest).
+	for i in ng.maps.size():
+		if str(ng.maps[i].file).ends_with("twin-seas.json"):
+			ng.map_pick.select(i)
+			ng._map_changed(i)
+	check(ng.rules_pick.selected == 0, "a plain map takes the standard rules")
+	ng.rules_pick.select(3)
+	ng._rules_changed()
+	check(not (ng.selected_map().get("scenarios", []) as Array).is_empty() and ng.rules_pick.selected == 3
+		and str(ng.request().rules.preset) == "napoleonic-europe-short", "a Napoleonic preset selects the Europe map (%s)" % ng.selected_map().get("file", ""))
 	ng.queue_free()
 	await process_frame
 
@@ -432,7 +458,7 @@ func _initialize() -> void:
 							break
 					break
 			if not grouped and scene.can_act():
-				scene.end_phase()
+				scene.end_phase(true)
 			continue
 		human_move(scene, rng, attacks)
 	check(grouped, "a two-ship group sails with one click and stays selected")
@@ -450,6 +476,7 @@ func _initialize() -> void:
 		check(scene.finished and scene.game_error == "", "Napoleonic game %d finished (%s, %d human actions)" % [seed, scene.game_error, acted])
 		var nrl2 := ReplayLog.open(scene._log_path(), repo)
 		check(nrl2.is_ok() and nrl2.turn_ends_mismatched() == 0, "Napoleonic log replays: %s" % nrl2.get_error())
+	print("Napoleonic human actions: ", nap_acts)
 	for k in ["march", "march_attack", "press_on", "raise"]:
 		check(nap_acts.get(k, 0) > 0, "human Napoleonic actions through the scene include %s: %s" % [k, nap_acts])
 	# The forage overlay takes the prompt's limits.
@@ -481,7 +508,101 @@ func _initialize() -> void:
 		else:
 			OS.delay_msec(1)
 	check(eacts >= 20 and scene.game_error == "", "Europe: the human made %d moves (%s)" % [eacts, scene.game_error])
-	check(scene._has_vp and scene.legend.columns == 6 and str(scene.names[0]).begins_with("France"), "Europe: VP column and nation names (%s)" % scene.names[0])
+	check(scene._has_vp and scene.legend.columns == 5 and not scene.has_cards() and str(scene.names[0]).begins_with("France"), "Europe: VP column and nation names (%s)" % scene.names[0])
+	scene.abandon()
+
+	# 3f. Playtest quick wins: rules as BBCode, the points label, end-button labels, saves,
+	# loading, surrender (watch), drag to march, the battle modal.
+	var bb: String = scene.md_to_bbcode("# Rules\n**Forage** and `x` [a](b.md)\n- one\n1. first\n| a | b |\n|---|---|")
+	check(bb.contains("[b]Forage[/b]") and bb.contains("[code]x[/code]") and bb.contains("•  one") and bb.contains("font_size")
+		and bb.contains("1.  first") and not bb.contains("|---") and not bb.contains("(b.md)"), "markdown becomes BBCode: %s" % bb)
+	check(scene.end_label("end_attack", "attack").begins_with("Finish attacking") and scene.end_label("end_turn", "fortify").begins_with("End turn"),
+		"end-phase labels say what they do")
+	OS.set_environment("STRATEGY_SAVES", runs_dir.path_join("saves"))
+	err = scene.start({"map": "maps/twin-seas.json", "seed": 33, "rules": nap_rules,
+		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}, {"type": "ai", "spec": "greedy"}]}, runs_dir)
+	check(err == "", "quick-wins game starts: %s" % err)
+	var qrng := RandomNumberGenerator.new()
+	qrng.seed = 9
+	var saw_pool := false
+	var dragged := false
+	var saw_battle_modal := false
+	var qatt := {}
+	for i in 60000:
+		tick(scene)
+		if scene.can_act():
+			var ph := str(scene.prompt.phase)
+			if ph in ["reinforce", "setup_place"] and scene.pool_label.visible and scene.pool_label.text.contains("left"):
+				saw_pool = true
+			if ph == "battle" and scene.battle_layer.visible and scene.battle_box.find_child("Confirm", true, false) != null:
+				saw_battle_modal = true
+			if ph == "attack" and not dragged and not scene.battle_layer.visible:
+				# Drag an army onto a friendly territory: one march.
+				for m in scene.prompt.get("marches", []):
+					var friendly = (m.to as Array).filter(func(x): return not x.attack)
+					if friendly.is_empty() or (m.to as Array).size() == 0:
+						continue
+					var cam: MapCamera = scene.camera
+					var vs: Vector2 = scene.get_viewport_rect().size
+					var to_screen := func(t: int) -> Vector2:
+						return (scene.data.territory_label_point(t) - cam.position) * cam.zoom.x + vs * 0.5
+					var before: int = scene.steps
+					if scene.drag_begin(int(m.from), to_screen.call(int(m.from))) and scene.sel_army >= 0:
+						scene.drag_motion(to_screen.call(int(m.from)) + Vector2(40, 0))
+						scene.drag_end(to_screen.call(int(friendly[0].to)))
+						dragged = scene.steps > before or scene.prompt == null
+					break
+				if dragged:
+					continue
+			if saw_pool and dragged and scene.steps > 60 and ph == "attack":
+				break
+			human_move(scene, qrng, qatt)
+		else:
+			OS.delay_msec(1)
+	check(saw_pool, "the points left show in the large label")
+	check(dragged, "dragging an army onto a friendly territory marches it")
+	if not saw_battle_modal:
+		print("note: no battle phase reached in the quick-wins game")
+	# Menu, save, load.
+	for i in 3000:
+		tick(scene)
+		if scene.can_act():
+			break
+		OS.delay_msec(1)
+	scene.open_menu()
+	check(scene.menu_layer.visible and find_button(scene.menu_box, "Save game") != null and find_button(scene.menu_box, "Surrender") != null
+		and find_button(scene.menu_box, "Main menu") != null and find_button(scene.menu_box, "Load game") != null, "the menu offers save, load, surrender, main menu")
+	check(scene.is_unsaved(), "a fresh game counts as unsaved")
+	find_button(scene.menu_box, "Main menu").pressed.emit()
+	check(scene.menu_layer.visible and find_button(scene.menu_box, "Yes") != null, "leaving unsaved asks first")
+	find_button(scene.menu_box, "No").pressed.emit()
+	scene.close_menu()
+	var save_steps: int = scene.steps
+	var save_state: Dictionary = scene.session.state(save_steps)
+	var save_path: String = scene.save_game()
+	check(save_path != "" and FileAccess.file_exists(save_path) and not scene.is_unsaved(), "save writes %s" % save_path)
+	var saves: Array = scene.list_saves()
+	check(not saves.is_empty() and saves[0].path == save_path and int(saves[0].actions) == save_steps, "the save is listed first")
+	err = scene.load_save(saves[0], runs_dir)
+	check(err == "", "load starts: %s" % err)
+	for i in 5000:
+		tick(scene, 0.0)
+		if scene.can_act():
+			break
+		OS.delay_msec(1)
+	check(scene.can_act() and scene.shown >= save_steps and scene.session.state(save_steps).owner == save_state.owner
+		and scene.session.state(save_steps).armies == save_state.armies, "loading restores the board (shown %d of %d)" % [scene.shown, save_steps])
+	check(not scene.is_unsaved() or scene.steps != save_steps, "a just-loaded game is not unsaved")
+	# Surrender: every seat an AI; the game plays on to watch.
+	var wsteps: int = scene.steps
+	err = scene.surrender(runs_dir)
+	check(err == "" and scene.watching and scene.humans.is_empty(), "surrender hands the seat to an AI: %s" % err)
+	for i in 20000:
+		tick(scene)
+		if scene.finished or scene.steps > wsteps + 30:
+			break
+		OS.delay_msec(1)
+	check(scene.steps > wsteps and not scene.can_act(), "after a surrender the AIs play on (%d -> %d)" % [wsteps, scene.steps])
 	scene.abandon()
 
 	# 3e. Retry from a replay position: fork the solo game's log at a position where seat 1 (an
