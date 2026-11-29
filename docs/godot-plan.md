@@ -1,6 +1,6 @@
 # Plan: a Godot front end for the Rust engine and agents
 
-Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5, M6, M7 Linux (2026-11-28) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
+Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5, M6, M7 Linux (2026-11-28), playtest quick wins (2026-11-29) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
 
 Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, then (2) plays every ruleset the engine has (classic, naval, Napoleonic, later the Europe scenario) with humans and AI seats. The Rust crates stay the only implementation of the rules and the agents. The arena keeps running headless from the same crates.
 
@@ -324,3 +324,21 @@ Nothing planned blocks it, provided play keeps one seam: **the UI talks to a ses
 - **Logs make reconnect and resume possible:** a session can be rebuilt from its log, as tournament `--resume` already does.
 - **Decisions by players other than the current one** (the defender choosing joins, future mercenary bids) need a prompt addressed to that seat. The engine assumes the current player decides everything today; that's a known gap for local play too, not a network blocker.
 - Hot-seat covers don't apply to networked seats; turn timers and async play would be new session features.
+
+### Playtest quick wins (branch `godot`, 2026-11-29)
+
+The client-side items of the Napoleonic playtest (full list and limits in `progress.md`):
+battle modal with rounds, joins and a result; menu with save / load (log copy + seeded fork)
+and surrender (`GameSession.start_watch`: fork with every seat an AI); drag to move; end
+button bottom right with phase labels and a light confirm; points label; forage glow; spent
+counters dimmed with a message; VP stars; income overlay; larger army counters; strength bars
+for armies and navies; score table restyle; rules as BBCode; log follows and shows rounds
+(`describe.rs`: "Round N"); minors not counted as players; a preset picks the Europe map; a
+project-wide theme (`godot/theme/main_theme.tres` from `godot/tools/make_theme.gd`).
+
+Join report: the engine was right (`play::prompt::tests::offered_joins_commit_the_army`); the
+UI showed nothing. Joins now read "X marches to the guns from Y (+N)", draw a dashed `join`
+trail mark (`viewer.rs`) and are listed in the battle modal.
+
+Skipped as rule changes: undo before the first attack, garrison/army transfers, garrisons
+moving 1, a single move-and-attack phase, provinces at zero.

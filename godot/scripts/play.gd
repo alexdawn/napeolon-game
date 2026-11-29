@@ -761,7 +761,7 @@ func idle_armies() -> int:
 
 func _fill_hand(p: Dictionary) -> void:
 	var hand: Array = p.get("hand", [])
-	if hand.is_empty() and p.get("trade") == null:
+	if (hand.is_empty() and p.get("trade") == null) or not has_cards():
 		return
 	var h := Label.new()
 	h.text = "Your cards (%d)" % hand.size()
