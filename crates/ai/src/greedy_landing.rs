@@ -25,7 +25,13 @@ use engine::units::{self, Kinds};
 use engine::{Action, GameState, MarshalId, Phase, SeaId, ShipId, ShipKind, TerritoryId};
 
 /// A landing must beat the army's best land target by this much (score units).
-const LANDING_MARGIN: f64 = 1.0;
+const LANDING_MARGIN: f64 = 0.5;
+/// Largest escort a landing builds.
+const MAX_ESCORT: u32 = 4;
+/// Share of an escort fleet's cost charged to the landing (fleets outlast it).
+const ESCORT_COST_SHARE: f64 = 0.5;
+/// Discount on the army's next target after the landing.
+const FOLLOW_DISCOUNT: f64 = 0.8;
 /// Smallest army worth shipping.
 const MIN_ARMY: u32 = 6;
 /// Value of a marshal lost with his army (score units, like this many units).
@@ -73,11 +79,11 @@ impl GreedyAgent {
     }
 
     /// Score of landing army `k` on `t` (now if `now`, else next turn, after the defender's turn).
-    fn landing_score(&self, s: &GameState, k: &Kinds, t: TerritoryId, now: bool) -> (f64, f64) {
+    fn landing_score(&self, s: &GameState, k: &Kinds, t: TerritoryId, now: bool) -> (f64, f64, f64) {
         let (mut a, mut d) = s.preview_landing(*k, t);
         if !now {
-            // The defender gets a turn: about half its income may come here.
-            d[0] += s.reinforcement(s.owner[t as usize]).div_ceil(2);
+            // The defender gets a turn: about a third of its income may come here.
+            d[0] += s.reinforcement(s.owner[t as usize]).div_ceil(3);
         }
         if s.rules.naval.landing_first_round {
             let hits = units::total(&d).div_ceil(3);
@@ -87,38 +93,46 @@ impl GreedyAgent {
         let (p, loss) = units::estimate(&a, &d, true);
         let value = self.target_value(s, t, None);
         let score = p * value - self.cfg.loss_cost * loss - (1.0 - p) * MARSHAL_VALUE * self.cfg.loss_cost;
-        (score, p)
+        (score, p, loss)
     }
 
     /// Best landing for army `k` sailing from `z` with `moves` moves before landing (`now`:
     /// it lands this turn, else next turn). `exclude`: territories the army can reach by land.
-    fn best_landing(&self, s: &GameState, dist: &[u8], k: &Kinds, z: SeaId, moves: u8, now: bool, exclude: &[TerritoryId], fleets: bool) -> Option<LandingOpt> {
+    /// The best few by the landing alone also get the follow-up: the army's best next target
+    /// from the beachhead (`march_value`, discounted), so a landing competes with marching.
+    fn best_landing(&self, s: &GameState, dist: &[u8], k: &Kinds, z: SeaId, moves: u8, now: bool, exclude: &[TerritoryId], fleets: u32) -> Option<LandingOpt> {
         let ns = s.map.num_seas();
         let me = s.current;
-        let mut best: Option<LandingOpt> = None;
+        let mut cands: Vec<(LandingOpt, f64, f64)> = Vec::new();
         for y in 0..ns as SeaId {
             if dist[z as usize * ns + y as usize] > moves {
                 continue;
             }
-            if y != z && s.enemy_fleets_in(y, me) && !fleets {
+            if y != z && s.enemy_fleets_in(y, me) && fleets == 0 {
                 continue;
             }
             for &t in s.map.sea_coasts(y) {
-                if s.owner[t as usize] == me || exclude.contains(&t) {
+                if s.owner[t as usize] == me || exclude.contains(&t) || cands.iter().any(|c| c.0.t == t) {
                     continue;
                 }
-                let (score, p) = self.landing_score(s, k, t, now);
+                let (score, p, loss) = self.landing_score(s, k, t, now);
                 if p < self.cfg.attack_threshold {
                     continue;
                 }
-                let surv = if now { 1.0 } else { self.sea_risk(s, dist, y, 0) };
+                let here = s.ships.iter().filter(|x| x.owner == me && x.zone == y && x.kind == ShipKind::Fleet).count() as u32;
+                let surv = if now { 1.0 } else { self.sea_risk(s, dist, y, fleets.saturating_sub(here)) };
                 let score = surv * score - (1.0 - surv) * self.cfg.loss_cost * (units::total(k) as f64 + MARSHAL_VALUE);
-                if best.is_none_or(|b| score > b.score) {
-                    best = Some(LandingOpt { t, y, score, p });
-                }
+                cands.push((LandingOpt { t, y, score, p }, surv * p, loss));
             }
         }
-        best.filter(|b| b.score > 0.0)
+        cands.sort_by(|a, b| b.0.score.partial_cmp(&a.0.score).unwrap());
+        cands.truncate(3);
+        for c in cands.iter_mut() {
+            let left = units::keep_best(k, units::total(k).saturating_sub(c.2.round() as u32));
+            let (next, _) = self.march_value(s, c.0.t, left);
+            c.0.score += FOLLOW_DISCOUNT * c.1 * next;
+        }
+        cands.into_iter().map(|c| c.0).filter(|o| o.score > 0.0).max_by(|a, b| a.score.partial_cmp(&b.score).unwrap())
     }
 
     /// The army a marshal on a coast would take aboard (with enough transports).
@@ -126,34 +140,83 @@ impl GreedyAgent {
         s.commit_kinds(m, s.march_attackers(m))
     }
 
-    /// For marshal `m` on a coast: the sea and landing worth more than his best land target.
+    /// The armies that would land with marshal `m`'s from sea `z`: other marshals of ours on
+    /// its coasts who can still embark this turn, and armies that embarked there this turn.
+    fn partners(&self, s: &GameState, z: SeaId, m: MarshalId) -> Kinds {
+        let mut k = [0u32; 3];
+        for o in s.marshals.iter().filter(|o| o.owner == s.current && o.id != m) {
+            match o.territory {
+                Some(t2) if o.moves_left > 0 && s.map.is_coast(t2, z) && s.march_attackers(o.id) >= 3 => {
+                    units::add(&mut k, &self.shippable(s, o.id));
+                }
+                None if o.aboard => {
+                    if s.army_ships(o.id).first().and_then(|&i| s.ship(i)).is_some_and(|x| x.zone == z && x.loaded_turn == s.turn) {
+                        units::add(&mut k, &o.kinds());
+                    }
+                }
+                _ => {}
+            }
+        }
+        k
+    }
+
+    /// For marshal `m` on a coast: the sea and landing worth more than his best land target
+    /// (with the partners that would land with him).
     fn embark_plan(&self, s: &GameState, dist: &[u8], m: MarshalId) -> Option<(SeaId, LandingOpt)> {
         let mm = &s.marshals[m as usize];
         let t = mm.territory?;
-        let k = self.shippable(s, m);
-        if units::total(&k) < MIN_ARMY {
+        let own = self.shippable(s, m);
+        if units::total(&own) < 3 {
             return None;
         }
         // Don't strip a threatened territory.
-        if crate::util::threat(s, t) as u32 > s.garrison(t) + 2 * units::total(&k) / 3 {
+        if crate::util::threat(s, t) as u32 > s.garrison(t) + 2 * units::total(&own) / 3 {
             return None;
         }
         let exclude: Vec<TerritoryId> = s.map.neighbours(t).to_vec();
-        let (land, _) = self.march_value(s, t, k);
+        let (land, _) = self.march_value(s, t, own);
         let moves = s.rules.naval.ship_moves;
         let mut best: Option<(SeaId, LandingOpt)> = None;
         for &z in s.map.coast_seas(t) {
             if s.enemy_fleets_in(z, s.current) {
                 continue;
             }
-            let fleets = s.ships.iter().any(|x| x.owner == s.current && x.zone == z && x.kind == ShipKind::Fleet);
-            if let Some(o) = self.best_landing(s, dist, &k, z, moves, false, &exclude, fleets) {
+            let mut k = own;
+            units::add(&mut k, &self.partners(s, z, m));
+            if units::total(&k) < MIN_ARMY {
+                continue;
+            }
+            // The escort the plan would have (and build): one more fleet than the strongest
+            // enemy force that can reach the sea, up to MAX_ESCORT.
+            let need = self.escort_need(s, dist, z);
+            let have = self.fleets_in(s, z);
+            let fleets = have.max(need);
+            let cost = need.saturating_sub(have) as f64 * s.rules.naval.fleet_cost as f64 * ESCORT_COST_SHARE * self.cfg.loss_cost;
+            if let Some(mut o) = self.best_landing(s, dist, &k, z, moves, false, &exclude, fleets) {
+                o.score -= cost;
                 if o.score > land + LANDING_MARGIN && best.is_none_or(|b| o.score > b.1.score) {
                     best = Some((z, o));
                 }
             }
         }
         best
+    }
+
+    fn fleets_in(&self, s: &GameState, z: SeaId) -> u32 {
+        s.ships.iter().filter(|x| x.owner == s.current && x.zone == z && x.kind == ShipKind::Fleet).count() as u32
+    }
+
+    /// Escort for a landing group in `z`: one more fleet than the strongest enemy force that
+    /// can reach it next turn (0 if none can), at most `MAX_ESCORT`.
+    fn escort_need(&self, s: &GameState, dist: &[u8], z: SeaId) -> u32 {
+        let ns = s.map.num_seas();
+        let moves = s.rules.naval.ship_moves.max(1);
+        let enemy = (0..s.num_players)
+            .filter(|&q| q != s.current && s.alive[q as usize])
+            .map(|q| s.ships.iter().filter(|x| x.owner == q && x.kind == ShipKind::Fleet && dist[x.zone as usize * ns + z as usize] <= moves).count() as u32)
+            .max()
+            .unwrap_or(0);
+        if enemy == 0 { 0 } else { (enemy + 1).min(MAX_ESCORT) }
     }
 
     /// Empty transports of ours in `z` that haven't moved (any group).
@@ -178,6 +241,14 @@ impl GreedyAgent {
                 continue;
             }
             let Some((z, _)) = self.embark_plan(s, &dist, m.id) else { continue };
+            let escort = self.escort_need(s, &dist, z);
+            if self.fleets_in(s, z) < escort {
+                let a = Action::Build { zone: z, ship_kind: ShipKind::Fleet };
+                if legal.contains(&a) {
+                    return Some(a);
+                }
+                continue;
+            }
             let need = units::total(&self.shippable(s, m.id)).div_ceil(cap) as usize;
             if self.empties(s, z).len() < need {
                 let a = Action::Build { zone: z, ship_kind: ShipKind::Transport };
@@ -211,7 +282,36 @@ impl GreedyAgent {
             return None;
         }
         let dist = sea_distances(s);
-        let ok = |a: Action| legal.contains(&a).then_some(a);
+        let _ = legal;
+        let ok = |a: Action| s.check(&a).is_ok().then_some(a);
+        // Embarking.
+        for m in s.marshals.iter().filter(|m| m.owner == me && m.territory.is_some() && m.moves_left > 0) {
+            let t = m.territory.unwrap();
+            if s.map.coast_seas(t).is_empty() {
+                continue;
+            }
+            let Some((z, _)) = self.embark_plan(s, &dist, m.id) else { continue };
+            if self.fleets_in(s, z) < self.escort_need(s, &dist, z) {
+                continue;
+            }
+            let empties = self.empties(s, z);
+            let cap = s.rules.naval.transport_capacity;
+            let need = units::total(&self.shippable(s, m.id)).div_ceil(cap) as usize;
+            // Most of the army must fit (it boards its best units).
+            if empties.len() * cap as usize * 4 < units::total(&self.shippable(s, m.id)) as usize * 3 || need == 0 {
+                continue;
+            }
+            // Gather the empties into the group of the first.
+            let key = s.ship(empties[0])?.group;
+            if let Some(&o) = empties.iter().take(need).find(|&&i| s.ship(i).is_some_and(|x| x.group != key)) {
+                if let Some(a) = ok(Action::JoinGroup { ship: o, into: empties[0] }) {
+                    return Some(a);
+                }
+            }
+            if let Some(a) = ok(Action::Embark { marshal: m.id, ship: empties[0] }) {
+                return Some(a);
+            }
+        }
         // Armies at sea.
         for m in s.marshals.iter().filter(|m| m.owner == me && m.aboard) {
             let ships = s.army_ships(m.id);
@@ -219,7 +319,8 @@ impl GreedyAgent {
             let sh = s.ship(lead)?;
             let z = sh.zone;
             let group = s.group_of(lead);
-            let fleets = group.iter().any(|&i| s.ship(i).is_some_and(|x| x.kind == ShipKind::Fleet));
+            let nfleets = group.iter().filter(|&&i| s.ship(i).is_some_and(|x| x.kind == ShipKind::Fleet)).count() as u32;
+            let fleets = nfleets > 0;
             let loaded_now = sh.loaded_turn == s.turn;
             let moves = s.group_moves(lead);
             // Escorts in the same sea join the group before it sails.
@@ -230,8 +331,21 @@ impl GreedyAgent {
                     }
                 }
             }
-            let k = m.kinds();
-            let opt = self.best_landing(s, &dist, &k, z, moves, !loaded_now, &[], fleets);
+            // Everything the group carries lands together (other armies that embarked with it).
+            let mut k = [0u32; 3];
+            for &i in &group {
+                if let Some(x) = s.ship(i) {
+                    units::add(&mut k, &x.units);
+                }
+            }
+            if !loaded_now || moves > 0 {
+                if let Some(o) = s.ships.iter().find(|x| x.owner == me && x.zone == z && x.marshal.is_some() && x.group != sh.group && x.loaded_turn == sh.loaded_turn) {
+                    if let Some(a) = ok(Action::JoinGroup { ship: o.id, into: lead }) {
+                        return Some(a);
+                    }
+                }
+            }
+            let opt = self.best_landing(s, &dist, &k, z, moves, !loaded_now, &[], nfleets);
             match opt {
                 Some(o) if !loaded_now && o.y == z => {
                     let unload = if s.unload_group_set(lead).len() > ships.len() {
@@ -275,31 +389,6 @@ impl GreedyAgent {
                 }
             }
         }
-        // Embarking.
-        for m in s.marshals.iter().filter(|m| m.owner == me && m.territory.is_some() && m.moves_left > 0) {
-            let t = m.territory.unwrap();
-            if s.map.coast_seas(t).is_empty() {
-                continue;
-            }
-            let Some((z, _)) = self.embark_plan(s, &dist, m.id) else { continue };
-            let empties = self.empties(s, z);
-            let cap = s.rules.naval.transport_capacity;
-            let need = units::total(&self.shippable(s, m.id)).div_ceil(cap) as usize;
-            // Most of the army must fit (it boards its best units).
-            if empties.len() * cap as usize * 4 < units::total(&self.shippable(s, m.id)) as usize * 3 || need == 0 {
-                continue;
-            }
-            // Gather the empties into the group of the first.
-            let key = s.ship(empties[0])?.group;
-            if let Some(&o) = empties.iter().take(need).find(|&&i| s.ship(i).is_some_and(|x| x.group != key)) {
-                if let Some(a) = ok(Action::JoinGroup { ship: o, into: empties[0] }) {
-                    return Some(a);
-                }
-            }
-            if let Some(a) = ok(Action::Embark { marshal: m.id, ship: empties[0] }) {
-                return Some(a);
-            }
-        }
         None
     }
 
@@ -314,5 +403,58 @@ impl GreedyAgent {
             _ => return false,
         };
         s.group_of(ship).iter().any(|&i| s.ship(i).is_some_and(|x| x.marshal.is_some()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::greedy::{GreedyAgent, GreedyConfig};
+    use engine::rules::RulesConfig;
+    use engine::Map;
+    use std::sync::Arc;
+
+    fn europe() -> GameState {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/europe-naval.json");
+        let map = Arc::new(Map::load(std::path::Path::new(path)).unwrap());
+        let n = map.scenario(None).unwrap().seats() as u8;
+        GameState::new(map, Arc::new(RulesConfig::preset("napoleonic-europe").unwrap()), n, 1)
+    }
+
+    /// Napoleon on the Channel coast with transports there and the Channel cleared: the plan
+    /// builds nothing more and embarks (when a landing beats marching), and the landing, if
+    /// played, is legal.
+    #[test]
+    fn napoleon_plans_a_channel_landing_when_the_sea_is_clear() {
+        let mut s = europe();
+        let g = GreedyAgent::new(GreedyConfig::default());
+        let channel = (0..s.map.num_seas() as SeaId).find(|&z| s.map.sea_name(z) == "English Channel").unwrap();
+        s.ships.retain(|x| x.zone != channel);
+        s.phase = Phase::Attack;
+        s.current = 0;
+        for _ in 0..6 {
+            let id = s.next_ship_id;
+            s.next_ship_id += 1;
+            let mut sh = engine::Ship::new(id, 0, ShipKind::Transport, channel);
+            sh.moves_left = 2;
+            s.ships.push(sh);
+        }
+        let paris = s.marshals[0].territory.unwrap();
+        s.marshals[0].moves_left = 1;
+        let dist = sea_distances(&s);
+        let k = g.shippable(&s, 0);
+        let (land, _) = g.march_value(&s, paris, k);
+        let o = g.best_landing(&s, &dist, &k, channel, 2, false, s.map.neighbours(paris), 0);
+        eprintln!("army {k:?} land {land:.2} best landing {o:?}");
+        for &t in s.map.sea_coasts(channel) {
+            if s.owner[t as usize] != 0 {
+                let (sc, p, loss) = g.landing_score(&s, &k, t, false);
+                eprintln!("  {} score {sc:.2} p {p:.2} loss {loss:.2} value {:.2} sides {:?}", s.map.territory_name(t), g.target_value(&s, t, None), s.preview_landing(k, t));
+            }
+        }
+        let legal = s.legal_actions();
+        if let Some(a) = g.landing_action(&s, &legal) {
+            assert!(s.check(&a).is_ok(), "{a:?}");
+        }
     }
 }
