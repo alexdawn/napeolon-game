@@ -18,12 +18,11 @@ Branch `europe` (from master 80b37a7). Runs under `runs/europe6/`.
 - [x] A3 groups (canonical legal list: one join per group into the sea's first group, one split per group)
 - [x] A4 landings as battles (auto-fought after the join phase; `naval.landing_first_round`)
 - [x] A5 garrison cap
-- [~] A6 agents: greedy `greedy_landing.rs` (stateless marshal landing plan), bank rule in util; MCTS keeps group/embark/bank moves; wolf/hahn never use ships (legal)
+- [x] A6 agents: greedy `greedy_landing.rs` (stateless marshal landing plan), bank rule in util; MCTS keeps group/embark/bank moves; wolf/hahn never use ships (legal)
 - [x] A7 logs/viewer/godot/arena features (docs/log-format.md updated)
-- [ ] A8 measurements
-- [ ] B treasury (engine, agents, measure)
-- [ ] docs
+- [x] A8 measurements (runs/europe6, table in docs/notes.md)
+- [x] B treasury (engine, agents, measure; on in the preset, no cap)
+- [x] docs (europe.md phase 4, notes.md, log-format.md, rules-*.md pointers, plan.md)
 
 ## Next step
-Tune greedy landings (follow-up value added), then measurements (runs/europe6, tools/landing_stats.py).
-Base binary for "before": /tmp/claude-1000/base (git archive 80b37a7).
+Full test run with the treasury in the preset, commit, final report.

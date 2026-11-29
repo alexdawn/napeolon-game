@@ -695,27 +695,38 @@ fn city_recruiting_places_only_in_cities_at_double_cost_away() {
 
 #[test]
 fn an_unspendable_pool_is_lost_under_city_recruiting() {
-    let mut s = economy(|r| r.scenario_rules.city_recruiting = true);
-    let mut dice = RngDice::for_game(3);
-    // Sweden without Stockholm holds no city: its pool is lost and it goes to attacking.
-    let sweden = seat(&s, "Sweden");
-    let russia = seat(&s, "Russia");
-    give(&mut s, "Sweden", russia);
-    let mut ev = Vec::new();
-    while s.current != sweden && s.result.is_none() {
-        let legal = s.legal_actions();
-        let a = legal
-            .iter()
-            .copied()
-            .find(|a| matches!(a, Action::Place { .. }))
-            .or_else(|| legal.iter().copied().find(|a| matches!(a, Action::EndAttack | Action::EndTurn)))
-            .unwrap_or(legal[0]);
-        ev.clear();
-        s.apply(a, &mut dice, &mut ev).unwrap();
+    // Without the treasury the pool is lost; with it (the preset's default) it is banked.
+    for treasury in [false, true] {
+        let mut s = economy(|r| {
+            r.scenario_rules.city_recruiting = true;
+            r.treasury.enabled = treasury;
+        });
+        let mut dice = RngDice::for_game(3);
+        // Sweden without Stockholm holds no city: its pool can't be spent and it goes to attacking.
+        let sweden = seat(&s, "Sweden");
+        let russia = seat(&s, "Russia");
+        give(&mut s, "Sweden", russia);
+        let mut ev = Vec::new();
+        while s.current != sweden && s.result.is_none() {
+            let legal = s.legal_actions();
+            let a = legal
+                .iter()
+                .copied()
+                .find(|a| matches!(a, Action::Place { .. }))
+                .or_else(|| legal.iter().copied().find(|a| matches!(a, Action::EndAttack | Action::EndTurn)))
+                .unwrap_or(legal[0]);
+            ev.clear();
+            s.apply(a, &mut dice, &mut ev).unwrap();
+        }
+        assert_eq!(s.phase, Phase::Attack);
+        assert_eq!(s.pool, 0);
+        if treasury {
+            assert!(ev.contains(&Event::Banked { player: sweden, amount: 1, treasury: 1, lost: 0 }), "{ev:?}");
+            assert_eq!(s.treasury[sweden as usize], 1);
+        } else {
+            assert!(ev.contains(&Event::ReinforcementsLost { player: sweden, count: 1 }));
+        }
     }
-    assert_eq!(s.phase, Phase::Attack);
-    assert_eq!(s.pool, 0);
-    assert!(ev.contains(&Event::ReinforcementsLost { player: sweden, count: 1 }));
 }
 
 #[test]

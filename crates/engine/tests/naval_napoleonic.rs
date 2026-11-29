@@ -311,8 +311,9 @@ fn a_marshal_whose_last_transport_sinks_is_lost_at_sea() {
 
 #[test]
 fn the_treasury_keeps_the_rest_of_the_pool() {
-    let mut r = preset();
-    r.treasury.enabled = true;
+    // On in the preset since phase 4.
+    let r = preset();
+    assert!(r.treasury.enabled);
     let mut s = game(r);
     assert_eq!(s.phase, Phase::Reinforce);
     let pool = s.pool;
@@ -340,6 +341,8 @@ fn the_treasury_keeps_the_rest_of_the_pool() {
     assert_eq!(s.treasury[0], 0);
     assert_eq!(s.pool, s.reinforcement(0) + pool);
     // Without the rule there is no banking.
-    let mut s2 = game(preset());
+    let mut off = preset();
+    off.treasury.enabled = false;
+    let mut s2 = game(off);
     assert!(s2.apply(Action::Bank, &mut dice(1), &mut ()).is_err());
 }

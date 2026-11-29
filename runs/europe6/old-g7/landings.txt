@@ -1,0 +1,4 @@
+games: 150
+Britain: landing attempted in 6.7 per 100 games, succeeded in 5.3 (landings on Britain 0.09/game, won 0.06, marshal-led 0.00)
+landings by majors per game: 38.31, won 24.59; marshal-led 0.00, won 0.00; embarked 0.00, marshals lost at sea 0.00
+landings per game by nation: Britain 28.35, Ottomans 6.97, Spain 1.96, Russia 0.61, France 0.29, Austria 0.07, Prussia 0.05

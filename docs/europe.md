@@ -230,9 +230,21 @@ Each phase is small, with its own measure. The golden logs stay unchanged unless
 | 1 (done) | Minor-power seats and the `minor` agent; `SetupMode::Scenario`; the scenario field in the map and builder; starting ships and marshal positions; trade-zone income; reforms; transports of 3; the `napoleonic-europe` preset; nation names, colours and marshal names in logs, viewer and play page | engine tests (`crates/engine/tests/scenario.rs`); golden logs unchanged; 7 greedy and a mixed field on 1805 (`docs/notes.md`, "Europe 1805: phase 1") |
 | 2 | Marshal names in the viewer's army badges and action text; trade zones and reforms shown on the map and in the income breakdown; the play page's human controls for marshals (not there yet for any map) and reforms | viewer tests; the play page shows nations |
 | 3 (done) | Victory cities: `victory_cities` scenario field, sudden death, VP tie-break, `EndReason::Victory`, arena scoring; the Americas, marshal, reform and trade options of the third round | turn-limit rate and game length (target: most games decided by round 30): 37% reach the limit with 7 greedy (`docs/notes.md`, "Europe 1805: phase 3") |
-| 4 | Naval with the Napoleonic rules: typed cargo, marshals embark, ship groups (`MoveShips`, combined fleet battles, join and split), typed landings as battles, the garrison cap on unload, the landing flag | engine tests; on `europe-naval`, invasions of Britain attempted and succeeded per 100 games (target: possible but rare, about 5–20%); trade income moved by raids |
+| 4 (done) | Naval with the Napoleonic rules: typed cargo, marshals embark, ship groups (`MoveShips`, combined fleet battles, join and split), typed landings as battles, the garrison cap on unload, the landing flag | engine tests; on `europe-naval`, invasions of Britain attempted and succeeded per 100 games (target: possible but rare, about 5–20%); trade income moved by raids |
 | 5 | Balance pass: tune armies, garrisons, trade amounts, the reform penalties and costs, minor garrisons and goals | per-nation mean placement with 7 greedy and with a mixed field (target: every nation within 0.35–0.65) |
-| 6 | Capitals (income halved, no muster), then treasury and mercenaries (which replace escalating cards) | games with a capital lost; comebacks (`tools/fun_stats.py`) |
+| 6 (treasury done) | Capitals (income halved, no muster), then treasury (built in phase 4, on in the preset) and mercenaries (which replace escalating cards) | games with a capital lost; comebacks (`tools/fun_stats.py`) |
+
+## Phase 4 (built 2026-11-29): naval play under the Napoleonic rules, and the treasury
+
+Rules (measurements and agent details in `docs/notes.md`, "Europe 1805: phase 4 and the treasury"):
+- **Typed cargo:** ships carry units by type. `load` (a count, infantry first) and `load_units` (a mix) take free garrison units only; armies board with their marshal.
+- **Marshals embark** (`embark`): a marshal and his best units board the empty, unmoved transports of a group in a sea his territory touches, up to their capacity (3 each: 6 transports for 18), using his march. At sea he can't join battles; he lands with the army and keeps his train. If the army's last transport sinks, he is lost at sea.
+- **Ship groups:** `move_group` moves a group with its smallest moves left; its fleets fight as one side, and a group with a fleet may escort transports into a sea holding enemy fleets (they sink if the escort loses). `join_group` / `split_ship` are free; an army's transports stay together. Single-ship `move_ship` stays.
+- **Landings are army battles:** the landing party can't retreat, so after the join phase (the attacker's land armies within reach may join) the battle is fought to the end; the defender joins and retreats by the standing rules. `naval.landing_first_round` (off): the defender fires a free first round.
+- **Garrison cap on unload:** onto an own coast, units beyond the garrison room stay aboard; after a won landing, armies move in whole, garrison units up to the cap, extras join the lead army, the rest go back aboard.
+- **Treasury** (on in the preset, no cap): `bank` ends placement and keeps the rest of the pool for later turns; an unspendable pool is banked rather than lost. Everything bought from the pool can use it. This also makes a reform costing more than a turn's income a real choice (saving for it), which the reform-size question above asked for.
+
+Decisions taken while building: landings need the battle ruleset with unit types (other rule sets keep the one-shot landing); an embarking marshal uses his march (so he must start the turn on the coast); the legal-action list offers one join and one split per group (any other join or split is still legal); no treasury cap (muster room already limits what one turn can place).
 
 ## Phase 3 decisions (user, 2026-11-28, third round: answers to the phase 1 findings)
 
@@ -307,5 +319,5 @@ Still open (proposals above; to settle in playtesting or when the phase starts):
 - **Minor-power income** (home held, halved, rounded up) and goals (Sweden only so far).
 - **Game lengths:** short 7 VP, middle 9 VP, total domination (round 4 measurements: the round limit is reached in 12% / 44% / 94% of 7-greedy games and 4% / 19% / 98% of mixed-field games).
 - **Domestic unrest:** off by default; whether to put it in the preset, and its numbers (rise 1, +1 as income leader, threshold 6, 3 rebel armies): see `docs/notes.md`, "Europe 1805: round 4 (game lengths, unrest)", recommendations.
-- **Invasions of Britain** stay rare (2–6% of games with greedy fleets holding the trade zones); options in the round 4 recommendations.
+- **Invasions of Britain:** since phase 4 (marshals embark, landings as battles, greedy's landing plan) attempted in about a quarter of games and successful in 12–16 per 100 (`docs/notes.md`, "Europe 1805: phase 4").
 - **Greedy's defaults:** flip to `compact_weight=1, attack_threshold=0.7` after the `difficulty` branch merges (decided; plan.md).

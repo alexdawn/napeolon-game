@@ -573,7 +573,8 @@ impl RulesConfig {
     /// 30-round limit, victory cities with the middle game length, risky reform (90%) and
     /// permanent marshal death; and since round 5a the province economy: no region bonuses,
     /// province income with the home bonus, no cards, minors turtling in fortress capitals
-    /// (+3). City-only recruiting stays an option (`docs/europe.md`, "Economy").
+    /// (+3). City-only recruiting stays an option (`docs/europe.md`, "Economy"). Since phase 4
+    /// the treasury is on (no cap): an unspent pool can be banked for later turns.
     /// `napoleonic-europe-short`, `-middle` (the same as the plain name) and `-total` pick the
     /// game length (`GameLength`).
     pub fn preset(name: &str) -> Option<RulesConfig> {
@@ -602,6 +603,7 @@ impl RulesConfig {
                 minor_fortress: 3,
                 ..Default::default()
             },
+            treasury: TreasuryRules { enabled: true, cap: 0 },
             ..Default::default()
         })
     }

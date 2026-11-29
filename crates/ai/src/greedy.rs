@@ -640,6 +640,11 @@ impl GreedyAgent {
             })
             .collect();
         out.extend(self.build_candidates(s, view.as_ref(), legal, explain));
+        // Treasury: banking scores 0, so it wins when no placement gains anything (under
+        // forage limits a placement's score is its gain, negative when it only starves).
+        if legal.contains(&Action::Bank) {
+            out.push(Scored::new(Action::Bank, 0.0, explain.then(|| "bank: no placement gains".into())));
+        }
         out
     }
 
@@ -947,6 +952,8 @@ impl GreedyAgent {
                 Action::Bank => {
                     if trade.is_none() && crate::util::bank_action(s, legal).is_some() {
                         TRADE_SCORE
+                    } else if trade.is_none() {
+                        0.0
                     } else {
                         IGNORED_SCORE
                     }
