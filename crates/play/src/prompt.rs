@@ -726,6 +726,61 @@ mod tests {
         eprintln!("napoleonic prompt features seen: {seen:?}");
     }
 
+    /// Playtest report: "joined with a marshal from another territory, nothing happened". On
+    /// the Europe scenario, every join the prompt offers commits the army: an `army_joined`
+    /// event with the units the prompt promised, the army among the attackers, its marches
+    /// spent, and the battle started at once when it was the last candidate.
+    #[test]
+    fn offered_joins_commit_the_army() {
+        let europe = load("europe-naval.json");
+        let rules = Arc::new(RulesConfig::preset("napoleonic-europe").unwrap());
+        let seats = europe.scenario(rules.scenario.as_deref()).unwrap().seats() as u8;
+        let (mut joins, mut last) = (0, 0);
+        for seed in 0..4u64 {
+            let mut s = GameState::new(europe.clone(), rules.clone(), seats, seed * 17 + 3);
+            let mut dice = RngDice::for_game(seed);
+            let mut rng = engine::Rng::new(seed + 900);
+            let mut steps = 0;
+            while !s.is_over() && steps < 3000 {
+                let p = Prompt::new(&s, s.current);
+                if let Some(b) = p.nap.battle.as_ref().filter(|_| s.phase == Phase::Join) {
+                    for j in &b.join {
+                        let mut c = s.clone();
+                        let mut ev = Vec::new();
+                        let rounds = c.battle.as_ref().unwrap().rounds;
+                        c.apply(Action::JoinBattle { marshal: j.marshal }, &mut RngDice::for_game(steps), &mut ev).unwrap();
+                        assert!(
+                            ev.contains(&engine::Event::ArmyJoined { player: s.current, marshal: j.marshal, from: j.territory, to: b.to, count: j.units }),
+                            "no army_joined for {j:?}: {ev:?}"
+                        );
+                        assert_eq!(c.marshals[j.marshal as usize].moves_left, 0);
+                        if b.join.len() == 1 {
+                            // The last candidate: the fight began (a round fought, or decided).
+                            assert!(c.phase != Phase::Join);
+                            assert!(c.battle.as_ref().is_none_or(|bt| bt.rounds > rounds && bt.attackers.iter().any(|x| x.0 == j.marshal)));
+                            last += 1;
+                        } else {
+                            assert_eq!(c.phase, Phase::Join);
+                            assert!(c.battle.as_ref().unwrap().attackers.iter().any(|x| x.0 == j.marshal));
+                        }
+                        joins += 1;
+                    }
+                }
+                let all = p.all_actions();
+                let marches: Vec<Action> = all.iter().copied().filter(|a| matches!(a, Action::MarchArmy { .. })).collect();
+                let pick = if !marches.is_empty() && rng.below(10) < 6 {
+                    marches[rng.below(marches.len() as u32) as usize]
+                } else {
+                    all[rng.below(all.len() as u32) as usize]
+                };
+                s.apply(pick, &mut dice, &mut ()).unwrap();
+                steps += 1;
+            }
+        }
+        assert!(joins > 0 && last > 0, "no joins offered ({joins}, last {last})");
+        eprintln!("checked {joins} offered joins ({last} as the last candidate)");
+    }
+
     #[test]
     fn fleet_odds_match_engine() {
         let o = engine::NavalOdds::new(12, 0.5);

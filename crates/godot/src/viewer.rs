@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 /// single-point mark (placement, build, sea battle) has `from == to`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
-    /// `place`, `attack`, `move`, `fortify`, `march`, `sail`, `load`, `unload`, `landing`,
-    /// `build` or `sea_battle`.
+    /// `place`, `attack`, `move`, `fortify`, `march`, `join` (an army marching to the guns),
+    /// `sail`, `load`, `unload`, `landing`, `build` or `sea_battle`.
     pub kind: &'static str,
     pub player: u8,
     pub from: u16,
@@ -193,6 +193,14 @@ pub fn marks(r: &Replay, pos: usize) -> Vec<Mark> {
                     touch(&mut out[k], line);
                     out[k].total = out[k].total.max(u(e, "count").unwrap_or(0) as u32);
                 }
+                "army_joined" => {
+                    // Marching to the guns: the joining army's units fight from where it
+                    // stands; a dashed arrow from it to the battle, "+N".
+                    let (Some(f), Some(t)) = (u(e, "from"), u(e, "to")) else { continue };
+                    let k = get(&mut out, Mark::new("join", pl, f as u16, t as u16, false, false));
+                    touch(&mut out[k], line);
+                    out[k].total += u(e, "count").unwrap_or(0) as u32;
+                }
                 "army_battle" => {
                     if let Some((f, t)) = march {
                         let k = get(&mut out, Mark::new("march", p, f, t, false, false));
@@ -297,6 +305,7 @@ pub fn marks(r: &Replay, pos: usize) -> Vec<Mark> {
                 }
             }
             "move" | "fortify" | "load" | "unload" => format!("→{}", m.total),
+            "join" => format!("+{}", m.total),
             "sail" => {
                 if m.count > 1 {
                     format!("⚓{}", m.count)
@@ -522,7 +531,7 @@ mod tests {
 
     #[test]
     fn marks_follow_the_turn() {
-        for name in ["sample-game.jsonl", "naval-sea-battles-s65.jsonl", "marshals-twin-seas-s3.jsonl", "europe-1805-s5.jsonl"] {
+        for name in ["sample-game.jsonl", "naval-sea-battles-s65.jsonl", "marshals-twin-seas-s3.jsonl", "europe-1805-s5.jsonl", "units-twin-seas-s5.jsonl"] {
             let r = open(name);
             let mut kinds = std::collections::BTreeSet::new();
             for pos in 0..=r.len() {
@@ -547,6 +556,14 @@ mod tests {
                     let m = ms.iter().find(|m| m.kind == "attack" && m.from == f && m.to == t).expect("attack mark");
                     assert_eq!(m.outcome, "conquered");
                     assert!(m.current && m.label.contains('✓'));
+                }
+                // Marching to the guns: a join arrow from the joining army and the text says so.
+                if st.action["kind"] == "join_battle" {
+                    let e = st.events.iter().find(|e| e["kind"] == "army_joined").expect("army_joined");
+                    let (f, t) = (e["from"].as_u64().unwrap() as u16, e["to"].as_u64().unwrap() as u16);
+                    let m = ms.iter().find(|m| m.kind == "join" && m.from == f && m.to == t).expect("join mark");
+                    assert!(m.current && m.label.starts_with('+'), "{m:?}");
+                    assert!(st.text.contains("marches to the guns from"), "{}", st.text);
                 }
             }
             eprintln!("{name}: mark kinds {kinds:?}");

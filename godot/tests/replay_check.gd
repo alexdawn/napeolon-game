@@ -280,7 +280,7 @@ func _initialize() -> void:
 	var trade_text := false
 	for t in eu.texts():
 		trade_text = trade_text or t.contains("trade from")
-	check(trade_text and eu.texts()[0].begins_with("Turn 1 · France"), "Europe action text names nations and trade income")
+	check(trade_text and eu.texts()[0].begins_with("Round 1 · France"), "Europe action text names nations and trade income")
 	check((scene._legend_rows[0][1] as Label).tooltip_text.contains("greedy"), "player spec tooltip")
 
 	# 4b. M3 viewer set: trail, ships, army pills, decision, chart, attitudes, result banner.

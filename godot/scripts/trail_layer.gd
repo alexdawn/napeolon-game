@@ -58,7 +58,7 @@ func _draw() -> void:
 		var w := WIDTH_PX * (1.4 if m.current else 1.0)
 		if kind in ["move", "fortify", "sail", "load", "unload"]:
 			w *= 0.7
-		var dashed: bool = m.outcome == "repelled" or kind in ["sail", "load", "unload"]
+		var dashed: bool = m.outcome == "repelled" or kind in ["sail", "load", "unload", "join"]
 		var mid := _arrow(a, b, int(m.slot), w * px, col, dashed, px)
 		if str(m.label) != "":
 			_label(mid, m.label, col, font, px)

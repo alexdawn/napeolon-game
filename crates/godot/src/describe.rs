@@ -106,7 +106,15 @@ pub fn event_text(e: &Value, r: &Replay) -> String {
 
 pub fn describe(st: &Step, r: &Replay) -> String {
     let nm = Namer(r);
-    let prefix = if st.turn == 0 { "Setup".to_string() } else { format!("Turn {}", st.turn) };
+    // The game round (a full rotation of the seats), not the per-seat turn counter: with 15
+    // seats France's second turn is turn 16 but round 2. Old logs without rounds keep turns.
+    let prefix = if st.turn == 0 {
+        "Setup".to_string()
+    } else if st.round > 0 {
+        format!("Round {}", st.round)
+    } else {
+        format!("Turn {}", st.turn)
+    };
     let evs = &st.events;
     let kind = st.action.get("kind").and_then(Value::as_str).unwrap_or("?");
     let body = body(&st.action, evs, st.player, r);
@@ -229,7 +237,16 @@ fn body(a: &Value, evs: &[Value], player: u8, r: &Replay) -> String {
             nm.marshal(a, "marshal"),
             a.get("skill").and_then(Value::as_str).unwrap_or("?")
         ),
-        "join_battle" => format!("{who}: {} joins the battle", nm.marshal(a, "marshal")),
+        "join_battle" => match find("army_joined") {
+            Some(e) => format!(
+                "{who}: {} marches to the guns from {} (+{}){}",
+                nm.marshal(a, "marshal"),
+                nm.terr(e, "from"),
+                n_or_q(e, "count"),
+                if find("battle").is_some() { "; the battle begins" } else { "" }
+            ),
+            None => format!("{who}: {} joins the battle", nm.marshal(a, "marshal")),
+        },
         "continue_battle" => format!("{who} fights on"),
         "retreat_battle" => format!("{who} retreats"),
         "build" => format!(
