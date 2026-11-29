@@ -640,6 +640,11 @@ impl GreedyAgent {
             })
             .collect();
         out.extend(self.build_candidates(s, view.as_ref(), legal, explain));
+        // Treasury: banking scores 0, so it wins when no placement gains anything (under
+        // forage limits a placement's score is its gain, negative when it only starves).
+        if legal.contains(&Action::Bank) {
+            out.push(Scored::new(Action::Bank, 0.0, explain.then(|| "bank: no placement gains".into())));
+        }
         out
     }
 
@@ -784,6 +789,10 @@ impl GreedyAgent {
         if let Some(a) = crate::util::liberate_action(s, legal) {
             return Choice::Fixed(a);
         }
+        // Marshal landings (Napoleonic rules): the plan's action first.
+        if let Some(a) = self.landing_action(s, legal).or_else(|| self.landing_build(s, legal)) {
+            return Choice::Fixed(a);
+        }
         // Invasion plan: its action first; otherwise normal play doesn't load or build
         // transports, and leaves the plan's ships alone.
         let inv = self.inv_override(s, legal);
@@ -791,6 +800,13 @@ impl GreedyAgent {
             return Choice::Fixed(*a);
         }
         let choice = self.decide_normal(s, legal, explain);
+        let choice = match choice {
+            Choice::Scored(mut c) if self.landings_on(s) => {
+                c.retain(|x| !self.landing_blocks(s, &x.action));
+                Choice::Scored(c)
+            }
+            choice => choice,
+        };
         match choice {
             Choice::Scored(mut c) if self.inv_on(s) => {
                 let st = inv.as_ref().map(|x| &x.0);
@@ -933,7 +949,24 @@ impl GreedyAgent {
                 // Unit types: raises and typed moves are chosen in `act`, not scored here.
                 Action::Raise { .. } | Action::OccupyUnits { .. } | Action::FortifyUnits { .. } => IGNORED_SCORE,
                 Action::Build { .. } => builds.iter().find(|b| b.action == a).map_or(IGNORED_SCORE, |b| b.score),
-                Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. } => view
+                Action::Bank => {
+                    if trade.is_none() && crate::util::bank_action(s, legal).is_some() {
+                        TRADE_SCORE
+                    } else if trade.is_none() {
+                        0.0
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
+                Action::Load { .. }
+                | Action::MoveShip { .. }
+                | Action::Unload { .. }
+                | Action::LoadUnits { .. }
+                | Action::Embark { .. }
+                | Action::MoveGroup { .. }
+                | Action::JoinGroup { .. }
+                | Action::SplitShip { .. }
+                | Action::UnloadGroup { .. } => view
                     .as_ref()
                     .filter(|_| s.phase == Phase::Attack)
                     .and_then(|v| self.naval_score(s, v, &a))
@@ -973,6 +1006,17 @@ impl GreedyAgent {
                 }
             };
             out.push((a, score));
+        }
+        // Marshal landings: the plan's action wins; army transports are the plan's.
+        if self.landings_on(s) {
+            let a = self.landing_action(s, legal).or_else(|| self.landing_build(s, legal));
+            for (b, score) in out.iter_mut() {
+                if Some(*b) == a {
+                    *score = INVASION_SCORE;
+                } else if self.landing_blocks(s, b) {
+                    *score = IGNORED_SCORE;
+                }
+            }
         }
         // As in `decide`: the invasion's action wins, and normal play's blocked actions drop.
         if self.inv_on(s) {

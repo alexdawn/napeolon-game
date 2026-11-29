@@ -310,6 +310,8 @@ The effect: a few key points that can be masked and bypassed (like the "fortress
 
 ## Naval hooks
 
+*Implemented in phase 4 (2026-11-29; `docs/europe.md`, "Phase 4"): marshals embark with their armies, ship groups, landings as army battles (the free first round is the option `naval.landing_first_round`, off by default). The blockade is not built.*
+
 Builds on `docs/rules-naval.md`:
 - **Transports carry a whole army** (with its marshal) or garrison units. Seaborne armies can't join battles from the sea.
 - **Landing penalty:** the defender's free first round (see Battles) applies to every landing.

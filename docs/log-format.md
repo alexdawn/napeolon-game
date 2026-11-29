@@ -142,6 +142,7 @@ Each line is one decision by one player, together with all of its consequences.
 | `reform` | | scenario: pay the seat's reform cost from the pool to end its income penalty (from its next turn) |
 | `appease` | `amount` | scenario, `scenario_rules.unrest`: pay `amount` from the pool to lower the seat's unrest by as much (reinforce phase) |
 | `subsidy` | `to`, `amount` | scenario, `nations.subsidies`: a subsidiser pays `amount` from its pool to the major power `to` (at most `subsidy_share` of its turn's income per turn); `to` receives it at the start of its next turn |
+| `bank` | | treasury (`treasury.enabled`): end placement and keep the rest of the pool for later turns |
 
 #### Event kinds (`events[].kind`)
 
@@ -150,13 +151,14 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | kind | fields | state change |
 |---|---|---|
 | `placed` | `player`, `territory`, `count`, `source` (`"pool"`, `"card_bonus"`) | `armies[territory] += count` |
-| `battle` | `from`, `to`, `attacker_losses`, `defender_losses`, `rolls` | `armies[from] -= attacker_losses; armies[to] -= defender_losses` |
+| `battle` | `from`, `to`, `attacker_losses`, `defender_losses`, `rolls`, `landing?` | `armies[from] -= attacker_losses; armies[to] -= defender_losses`. With `landing: true` (a round of a landing, `from` = `to`) the attacker's losses are the landing party's at sea: only `armies[to] -= defender_losses` |
 | `conquered` | `player`, `from`, `to`, `previous_owner` | `owner[to] = player` (`armies[to]` is 0 at this point) |
 | `moved` | `player`, `from`, `to`, `count` | `armies[from] -= count; armies[to] += count` |
 | `cards_traded` | `player`, `cards` (list of card objects), `armies` | none on the board (armies go to the pool) |
 | `card_drawn` | `player`, `card` | none |
 | `eliminated` | `player`, `by`, `cards_taken` | player is out |
-| `turn_started` | `player`, `turn`, `round`, `reinforcements` | informational |
+| `turn_started` | `player`, `turn`, `round`, `reinforcements`, `treasury?` | informational (`treasury`: points drawn from the treasury, part of `reinforcements`) |
+| `banked` | `player`, `amount`, `treasury`, `lost?` | none on the board: the seat banked `amount` (its treasury is now `treasury`; `lost` points over `treasury.cap` are gone) |
 | `game_over` | `reason` | informational |
 | `army_moved` | `player`, `marshal`, `from`, `to`, `count` | `armies[from] -= count; armies[to] += count` (marshal ruleset: an army's march, or its survivors moving into a territory it conquered) |
 | `army_battle` | `attacker`, `defender` (marshal ids or null), `attacker_won` | none; follows the `battle` an army took part in |
@@ -237,7 +239,7 @@ This line holds per-player summary stats, so charts can be drawn without replayi
  "territories":[10,8,7],"armies":[34,22,19],"cards":[2,1,0],"income":[5,3,3],"alive":[true,true,true]}
 ```
 
-Arrays are indexed by seat. `income` is the reinforcement each player would get at the start of their next turn, not counting cards.
+Arrays are indexed by seat. `income` is the reinforcement each player would get at the start of their next turn, not counting cards. With the treasury rule on, `treasury` (optional) gives each seat's banked points.
 
 #### `attitudes` (optional)
 
@@ -259,6 +261,7 @@ Games on a map with sea zones (see `docs/rules-naval.md`) write `"version": 2, "
 
 - **Map file:** optional `seas` (`[{"id", "name", "x", "y"}]`, ids from 0, a separate id space from territories), `coasts` (`[[territory, sea], ...]`) and `sea_adjacency` (`[[sea, sea], ...]`).
 - **Action kinds:** `build` (`zone`, `ship_kind`: `"fleet"` or `"transport"`), `load` (`ship`, `from`, `count`), `move_ship` (`ship`, `to`: a sea), `unload` (`ship`, `to`: a territory).
+- **Phase 4 action kinds** (naval play under the Napoleonic rules, logs from 2026-11-29 on): `load_units` (`ship`, `from`, `units`: [infantry, cavalry, artillery]), `embark` (`marshal`, `ship`: a marshal boards his army onto the empty transports of `ship`'s group), `move_group` (`ship`, `to`: the whole group of `ship` sails one sea), `join_group` (`ship`, `into`), `split_ship` (`ship`), `unload_group` (`ship`, `to`: every loaded transport of the group lands at once). `unload` of an army's transport lands the whole army.
 - **Events.** Ships are identified by `ship` ids, which are never reused.
 
 | kind | fields | state change |
@@ -268,7 +271,14 @@ Games on a map with sea zones (see `docs/rules-naval.md`) write `"version": 2, "
 | `ship_moved` | `player`, `ship`, `from`, `to` (seas) | ship's zone = `to` |
 | `naval_battle` | `zone`, `attacker`, `defender`, `attacker_losses`, `defender_losses`, `rounds` | none (summary; each lost ship has a `ship_sunk`) |
 | `ship_sunk` | `ship`, `owner`, `zone`, `cargo` | ship and its cargo removed |
-| `unloaded` | `player`, `ship`, `to`, `count` | `armies[to] += count`; cargo = 0 |
+| `unloaded` | `player`, `ship`, `to`, `count`, `units?` | `armies[to] += count`; cargo `-= count` (under the garrison cap the rest stays aboard; older logs always unload all) |
+| `cargo_changed` | `ship`, `count`, `units?` | cargo = `count` (a partial unload's rest, or landing survivors going back aboard) |
+| `ship_grouped` | `player`, `ship`, `group` | none (ship `ship` is now in group `group`) |
+| `embarked` | `player`, `marshal`, `from`, `ships`, `count`, `units?` | none to totals (each ship has its own `loaded`): the marshal leaves the map, at sea with his army of `count` |
+| `army_landed` | `player`, `marshal`, `to`, `count`, `units?` | none to totals (`unloaded` or `landing_ended` counted them): the marshal stands on `to` with `count` units |
+| `marshal_lost_at_sea` | `player`, `marshal`, `zone` | none (his last transport was sunk; he returns later like a captured marshal) |
+| `landing_started` | `player`, `to`, `zone`, `ships`, `marshals?`, `count`, `units?`, `previous_owner` | cargo of `ships` = 0: the landing party (`count` units) is at sea until `landing_ended`; the battle's events follow (`battle` with `landing: true`, `army_joined`, `pursuit`, ...) |
+| `landing_ended` | `player`, `to`, `conquered`, `landed`, `units?` | if `conquered` (after `conquered`): `armies[to] = landed`; landed armies follow as `army_landed`, survivors without room as `cargo_changed` |
 | `landed` | `player`, `ship`, `to`, `count`, `attacker_losses`, `defender_losses`, `rolls`, `conquered`, `previous_owner` | cargo = 0; `armies[to] -= defender_losses`; if `conquered`: `owner[to] = player`, `armies[to] = count - attacker_losses` |
 
 - **`turn_end.armies`** includes armies aboard ships.

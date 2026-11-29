@@ -324,7 +324,7 @@ mod tests {
     use std::sync::Arc;
 
     fn ship(id: u32, owner: u8, kind: ShipKind, zone: u16, cargo: u32) -> engine::Ship {
-        engine::Ship { id, owner, kind, zone, cargo, moves_left: 2, moved: false, loaded_turn: 0 }
+        engine::Ship { cargo, units: [cargo, 0, 0], moves_left: 2, ..engine::Ship::new(id, owner, kind, zone) }
     }
 
     /// An enemy loaded transport next to our coast threatens its cargo; our fleet in that sea

@@ -637,7 +637,8 @@ impl GreedyAgent {
             }
             Action::Load { ship, from, count } => {
                 let sh = s.ship(ship)?;
-                let full = (s.rules.naval.transport_capacity - sh.cargo).min(s.armies[from as usize].saturating_sub(1));
+                let free = if s.marshals_on() { engine::units::total(&s.load_kinds(from)) } else { s.armies[from as usize].saturating_sub(1) };
+                let full = (s.rules.naval.transport_capacity - sh.cargo).min(free);
                 if count != full {
                     return None;
                 }

@@ -27,7 +27,7 @@ const MAX_STEPS: u32 = 6;
 impl GreedyAgent {
     /// Best discounted target value for an army of `attackers` standing on `at`, and the steps
     /// to its nearest target (`u32::MAX` if none within reach).
-    fn march_value(&self, s: &GameState, at: TerritoryId, attackers: Kinds) -> (f64, u32) {
+    pub(crate) fn march_value(&self, s: &GameState, at: TerritoryId, attackers: Kinds) -> (f64, u32) {
         if units::total(&attackers) == 0 {
             return (0.0, u32::MAX);
         }

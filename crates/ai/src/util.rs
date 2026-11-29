@@ -80,6 +80,13 @@ pub fn fmt_action(s: &GameState, a: &Action) -> String {
         Action::Reform => "reform".into(),
         Action::Appease { amount } => format!("appease {amount}"),
         Action::Subsidy { to, amount } => format!("subsidy {amount} to seat {to}"),
+        Action::LoadUnits { ship, from, units } => format!("load {} from {} onto ship {ship}", fmt_kinds(units), n(from)),
+        Action::Embark { marshal, ship } => format!("embark army {marshal} onto ship {ship}'s group"),
+        Action::MoveGroup { ship, to } => format!("move ship {ship}'s group to {}", s.map.sea_name(*to)),
+        Action::JoinGroup { ship, into } => format!("ship {ship}'s group joins ship {into}'s"),
+        Action::SplitShip { ship } => format!("ship {ship} leaves its group"),
+        Action::UnloadGroup { ship, to } => format!("unload ship {ship}'s group on {}", n(to)),
+        Action::Bank => "bank the rest of the pool".into(),
     }
 }
 
@@ -149,6 +156,32 @@ pub fn scenario_action(s: &GameState, legal: &[Action], att: Option<&crate::atti
         .or_else(|| reform_action(s, legal))
         .or_else(|| subsidy_action(s, legal, att))
         .or_else(|| uprising_garrison_action(s, legal))
+        .or_else(|| bank_action(s, legal))
+}
+
+/// Treasury (`treasury.enabled`): bank the rest of the pool when saving pays.
+/// - **Saving for a reform** the pool can't pay yet but next turn's will (and that is worth
+///   making by `reform_action`'s rule), unless the capital is threatened.
+/// - **Nowhere to put the units:** with marshals, every territory's muster room is full (the
+///   units would be lost).
+pub fn bank_action(s: &GameState, legal: &[Action]) -> Option<Action> {
+    if !legal.contains(&Action::Bank) {
+        return None;
+    }
+    let p = s.current;
+    if let Some(r) = s.reform_open(p) {
+        let left = (s.rules.max_rounds + 1).saturating_sub(s.round + 1).min(REFORM_HORIZON);
+        let chance = s.rules.scenario_rules.reform_success.clamp(0.0, 1.0);
+        let worth = ((r.penalty * left) as f64 + s.reform_militia(p) as f64) * chance > r.cost as f64;
+        let safe = s.capital_of(p).is_none_or(|c| s.owner[c as usize] != p || threat(s, c) <= s.armies[c as usize]);
+        if worth && safe && s.pool < r.cost && s.pool + s.reinforcement(p) >= r.cost {
+            return Some(Action::Bank);
+        }
+    }
+    if s.marshals_on() && s.owned_by(p).all(|t| s.place_cap(t) == 0 || s.muster_room(t) == 0) {
+        return Some(Action::Bank);
+    }
+    None
 }
 
 /// The leading major power: the highest income, then the most armies (ties to the lower seat).

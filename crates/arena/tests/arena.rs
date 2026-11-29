@@ -120,8 +120,8 @@ fn replay_and_check(log: &[u8], map: &Map) {
                         }
                         "unloaded" => {
                             let sh = ships.get_mut(&u("ship")).unwrap();
-                            assert_eq!(sh.2, u("count") as i64);
-                            sh.2 = 0;
+                            assert!(sh.2 >= u("count") as i64);
+                            sh.2 -= u("count") as i64;
                             assert_eq!(owner[u("to")], u("player"));
                             armies[u("to")] += u("count") as i64;
                         }
@@ -137,7 +137,7 @@ fn replay_and_check(log: &[u8], map: &Map) {
                                 armies[u("to")] = (u("count") - u("attacker_losses")) as i64;
                             }
                         }
-                        "cards_traded" | "card_drawn" | "eliminated" | "turn_started" | "game_over" => {}
+                        "cards_traded" | "card_drawn" | "eliminated" | "turn_started" | "game_over" | "ship_grouped" => {}
                         other => panic!("unknown event {other}"),
                     }
                 }

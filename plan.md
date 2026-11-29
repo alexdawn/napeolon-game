@@ -529,6 +529,8 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
 
 Difficulty calibration and the learned evaluation assume cards, so redo both for Europe once this lands. The standard Risk-style maps keep fixed cards until mercenaries or events replace them.
 
+**Phase 4 and the treasury (2026-11-29, branch `europe`):** naval play under the Napoleonic rules is built (typed cargo, marshals embark, ship groups, landings as army battles, garrison cap on unload; greedy plans marshal landings), and the treasury is on in the preset. Invasions of Britain: attempted in about 25 of 100 games, successful in 12–16; Britain's score unchanged (.72 with 7 greedy), France up (.35 → .58). Details in `docs/notes.md`, "Europe 1805: phase 4".
+
 **To playtest:**
 - per-nation balance (target 0.35–0.65 mean placement);
 - the game lengths (short, middle, total domination) and the 30-round limit;
