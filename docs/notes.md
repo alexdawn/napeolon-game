@@ -1267,7 +1267,7 @@ Reading: reform after defeat and historical relations help Austria and Prussia a
 | **new, mixed** | 19% | 22.6 | .51 | .64 | .14 | .33 | .54 | .65 | .68 | **25.2 / 14.3** | 21.4 (8.2) | 2.3 (1.7) |
 | new + treasury, mixed | 18% | 22.1 | .52 | .64 | .10 | .32 | .53 | .67 | .72 | 18.6 / 11.9 | 19.8 (7.5) | 2.2 (1.7) |
 
-Agents in the mixed field (score): old greedy .454, wolf .550, MCTS .519; new .448, .526, .551; new + treasury .450, .540, .536.
+The "+ treasury" rows are the preset as it now stands (treasury on). Agents in the mixed field (score): old greedy .454, wolf .550, MCTS .519; new .448, .526, .551; new + treasury .450, .540, .536.
 
 Reading:
 - **Invasions of Britain** are now attempted in about a quarter of games and succeed in 12–16 per 100 (target 5–20%), mostly as marshal-led landings by France (0.14 marshal landings on Britain per game with 7 greedy). Without the landing plan (`invasions=false`) they almost vanish (1.3 / 0): the engine changes alone take the old garrison raids away (`load` no longer strips armies), and the plan puts them back as real invasions. The landing penalty trims them (19 / 12).
