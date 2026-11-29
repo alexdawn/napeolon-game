@@ -233,6 +233,10 @@ export function eventText(e, namer) {
     case 'marshal_lost': return `${player(e.player)}'s marshal ${e.marshal} was ${e.fate ?? 'lost'} at ${terr(e.territory)}`;
     case 'marshal_placed': return `${player(e.player)}'s marshal ${e.marshal} took the field at ${terr(e.territory)} with ${e.units}`;
     case 'army_size': return `${player(e.player)}'s army ${e.marshal} now has ${e.units}`;
+    case 'embarked': return `${player(e.player)}'s army ${e.marshal} embarked ${e.count} from ${terr(e.from)} on ${(e.ships || []).length} transports`;
+    case 'army_landed': return `${player(e.player)}'s army ${e.marshal} came ashore on ${terr(e.to)} with ${e.count}`;
+    case 'marshal_lost_at_sea': return `${player(e.player)}'s marshal ${e.marshal} was lost at sea`;
+    case 'banked': return `${player(e.player)} banked ${e.amount} (treasury ${e.treasury}${e.lost ? `, ${e.lost} over the cap lost` : ''})`;
     case 'army_losses': return `${player(e.player)}'s army ${e.marshal} lost ${e.count} on ${terr(e.territory)} (joined the battle)`;
     case 'pursuit': return `${player(e.player)} lost ${e.count} retreating from ${terr(e.territory)}${e.pursuit ? ` (${e.pursuit} to pursuit)` : ''}`;
     case 'army_joined': return `${player(e.player)}'s army ${e.marshal} joined the battle at ${terr(e.to)} with ${e.count} from ${terr(e.from)}`;
@@ -253,7 +257,7 @@ export function eventText(e, namer) {
     case 'reform_unlocked': return `${player(e.player)} may now reform after defeat (${e.reason === 'capital' ? 'its capital is lost' : 'its army is broken'})`;
     case 'reformed': return `${player(e.player)} ${e.failed ? 'failed to reform' : 'reformed'}${e.reform ? ` (${e.reform})` : ''} for ${e.cost}${e.militia ? `, +${e.militia} militia` : ''}`;
     case 'revolt': return `Revolt in ${terr(e.territory)}: ${player(e.rebels)} take it from ${player(e.player)} with ${e.armies} armies; a garrison of ${e.lost} is lost`;
-    case 'turn_started': return `Turn ${e.turn} started for ${player(e.player)} (round ${e.round}, ${e.reinforcements} reinforcements)`;
+    case 'turn_started': return `Turn ${e.turn} started for ${player(e.player)} (round ${e.round}, ${e.reinforcements} reinforcements${e.treasury ? `, ${e.treasury} from the treasury` : ''})`;
     case 'game_over': return `Game over: ${e.reason}`;
     default: return navalEventText(e, namer) ?? `${e.kind ?? 'unknown event'} ${JSON.stringify(e)}`;
   }
@@ -423,7 +427,7 @@ export class PlayerLegend {
       const ships = [sh.fleets[s] ? `${SHIP_ICON.fleet}${sh.fleets[s]}` : '', sh.transports[s] ? `${SHIP_ICON.transport}${sh.transports[s]}` : ''].filter(Boolean).join(' ');
       const un = this.unrest?.get(s) != null ? `⚑ unrest ${state.unrest?.[s] ?? 0}/${this.unrest.get(s)} · ` : '';
       const pol = politicsText(state, s);
-      st.textContent = `${vp ? `★${vp[s]} VP · ` : ''}${un}${pol ? pol + ' · ' : ''}${t.territories[s]} terr · ${t.armies[s]} armies${state.cards[s] ? ` · ${state.cards[s]} cards` : ''}${ships ? ` · ${ships}` : ''}`;
+      st.textContent = `${vp ? `★${vp[s]} VP · ` : ''}${un}${pol ? pol + ' · ' : ''}${t.territories[s]} terr · ${t.armies[s]} armies${state.cards[s] ? ` · ${state.cards[s]} cards` : ''}${state.treasury?.[s] ? ` · 💰${state.treasury[s]}` : ''}${ships ? ` · ${ships}` : ''}`;
       row.classList.toggle('out', state.alive[s] === false);
       row.classList.toggle('active', s === currentSeat);
     });

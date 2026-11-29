@@ -111,9 +111,17 @@ fn apply_typed(s: &mut GameState, e: &Event) {
             k[u.index()] = *count;
             change(*territory, &k, 1);
         }
-        Event::Battle { from, to, by_unit: Some(u), .. } => {
-            change(*from, &u.attacker, -1);
+        Event::Battle { from, to, by_unit: Some(u), landing, .. } => {
+            if !landing {
+                change(*from, &u.attacker, -1);
+            }
             change(*to, &u.defender, -1);
+        }
+        Event::Loaded { from, units: Some(k), .. } => change(*from, k, -1),
+        Event::Unloaded { to, units: Some(k), .. } => change(*to, k, 1),
+        Event::LandingEnded { to, conquered: true, units: Some(k), .. } => {
+            s.cavalry[*to as usize] = k[1];
+            s.artillery[*to as usize] = k[2];
         }
         Event::Moved { from, to, units: Some(k), .. } | Event::ArmyMoved { from, to, units: Some(k), .. } => {
             change(*from, k, -1);
@@ -131,8 +139,10 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
     apply_typed(s, e);
     match e {
         Event::Placed { territory, count, .. } => s.armies[*territory as usize] += count,
-        Event::Battle { from, to, attacker_losses, defender_losses, .. } => {
-            s.armies[*from as usize] -= attacker_losses;
+        Event::Battle { from, to, attacker_losses, defender_losses, landing, .. } => {
+            if !landing {
+                s.armies[*from as usize] -= attacker_losses;
+            }
             s.armies[*to as usize] -= defender_losses;
         }
         Event::Conquered { player, to, previous_owner, .. } => {
@@ -234,26 +244,39 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
             }
         }
         // Naval ruleset: ships are rebuilt too, since cargo counts as armies in turn_end.
-        Event::ShipBuilt { player, ship, ship_kind, zone } => s.ships.push(Ship {
-            id: *ship,
-            owner: *player,
-            kind: *ship_kind,
-            zone: *zone,
-            cargo: 0,
-            moves_left: 0,
-            moved: false,
-            loaded_turn: 0,
-        }),
-        Event::Loaded { ship, from, count, .. } => {
+        Event::ShipBuilt { player, ship, ship_kind, zone } => s.ships.push(Ship::new(*ship, *player, *ship_kind, *zone)),
+        Event::Loaded { ship, from, count, units, .. } => {
             s.armies[*from as usize] -= count;
-            ship_mut(s, *ship)?.cargo += count;
+            let sh = ship_mut(s, *ship)?;
+            let mut k = sh.units;
+            engine::units::add(&mut k, &units.unwrap_or([*count, 0, 0]));
+            sh.set_units(k);
         }
         Event::ShipMoved { ship, to, .. } => ship_mut(s, *ship)?.zone = *to,
         Event::ShipSunk { ship, .. } => s.ships.retain(|sh| sh.id != *ship),
-        Event::Unloaded { ship, to, count, .. } => {
-            ship_mut(s, *ship)?.cargo = 0;
+        Event::Unloaded { ship, to, count, units, .. } => {
+            let sh = ship_mut(s, *ship)?;
+            let mut k = sh.units;
+            let u = units.unwrap_or_else(|| engine::units::take_in_order(&k, *count, &engine::units::MOVE_ORDER));
+            engine::units::sub(&mut k, &u);
+            sh.set_units(k);
             s.armies[*to as usize] += count;
         }
+        // Phase 4: cargo changes, landings fought as battles (the party is at sea until it
+        // ends), and marshal and group events (marshals aren't replayed here).
+        Event::CargoChanged { ship, count, units } => ship_mut(s, *ship)?.set_units(units.unwrap_or([*count, 0, 0])),
+        Event::LandingStarted { ships, .. } => {
+            for i in ships {
+                ship_mut(s, *i)?.set_units([0; 3]);
+            }
+        }
+        Event::LandingEnded { to, conquered: true, landed, .. } => s.armies[*to as usize] = *landed,
+        Event::LandingEnded { .. }
+        | Event::Embarked { .. }
+        | Event::ArmyLanded { .. }
+        | Event::ShipGrouped { .. }
+        | Event::MarshalLostAtSea { .. }
+        | Event::Banked { .. } => {}
         Event::Landed { player, ship, to, count, attacker_losses, defender_losses, conquered, previous_owner, .. } => {
             ship_mut(s, *ship)?.cargo = 0;
             s.armies[*to as usize] -= defender_losses;
@@ -306,7 +329,7 @@ pub fn rows_from_log(text: &str, label: &str, every: u32) -> Result<GameRows, St
     s.trades = 0;
     s.ships.clear();
     for sh in setup.ships.iter().flatten() {
-        s.ships.push(Ship { id: sh.id, owner: sh.owner, kind: sh.kind, zone: sh.zone, cargo: 0, moves_left: 0, moved: false, loaded_turn: 0 });
+        s.ships.push(Ship::new(sh.id, sh.owner, sh.kind, sh.zone));
     }
     // Marshals come from the turn_end snapshots (the features are taken there).
     s.marshals.clear();

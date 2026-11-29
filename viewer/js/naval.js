@@ -3,8 +3,10 @@
 // and turn-summary parts. No DOM access: imported by log.js, trail.js and the node tests.
 
 export const SHIP_ICON = { fleet: '⚓', transport: '⛵' };
-export const NAVAL_ACTION_KINDS = new Set(['build', 'load', 'move_ship', 'unload']);
-export const NAVAL_EVENT_KINDS = new Set(['ship_built', 'loaded', 'ship_moved', 'naval_battle', 'ship_sunk', 'unloaded', 'landed']);
+export const NAVAL_ACTION_KINDS = new Set(['build', 'load', 'move_ship', 'unload',
+  'load_units', 'embark', 'move_group', 'join_group', 'split_ship', 'unload_group']);
+export const NAVAL_EVENT_KINDS = new Set(['ship_built', 'loaded', 'ship_moved', 'naval_battle', 'ship_sunk', 'unloaded', 'landed',
+  'cargo_changed', 'landing_started', 'landing_ended', 'ship_grouped']);
 
 /** True if the map has sea zones. */
 export function hasSeas(map) {
@@ -65,9 +67,27 @@ export function applyNavalEvent(state, ev, warn) {
     case 'unloaded': {
       if (inRange(state, ev.to)) state.armies[ev.to] += num(ev.count);
       const s = ship();
-      if (s) s.cargo = 0;
+      // Under the garrison cap part of the cargo may stay aboard.
+      if (s) s.cargo = Math.max(0, s.cargo - num(ev.count));
       break;
     }
+    // Phase 4 (naval play under the Napoleonic rules).
+    case 'cargo_changed': {
+      const s = ship();
+      if (s) s.cargo = num(ev.count);
+      break;
+    }
+    case 'ship_grouped': {
+      const s = ship();
+      if (s) s.group = ev.group;
+      break;
+    }
+    case 'landing_started':
+      for (const id of Array.isArray(ev.ships) ? ev.ships : []) { const s = ships.get(id); if (s) s.cargo = 0; }
+      break;
+    case 'landing_ended':
+      if (ev.conquered && inRange(state, ev.to)) state.armies[ev.to] = num(ev.landed);
+      break;
     case 'landed': {
       const s = ship();
       if (s) s.cargo = 0;
@@ -169,7 +189,9 @@ export function annotateNaval(line, index) {
     switch (e.kind) {
       case 'loaded': e._zone = s.zone; s.cargo += num(e.count); break;
       case 'ship_moved': s.zone = e.to; break;
-      case 'unloaded': case 'landed': e._zone = s.zone; s.cargo = 0; break;
+      case 'unloaded': e._zone = s.zone; s.cargo = Math.max(0, s.cargo - num(e.count)); break;
+      case 'landed': e._zone = s.zone; s.cargo = 0; break;
+      case 'cargo_changed': s.cargo = num(e.count); break;
       case 'ship_sunk': index.delete(e.ship); break;
       default: break;
     }
@@ -185,6 +207,7 @@ export function seaNameOf(map, id) {
 }
 
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+const unitsText = (k) => Array.isArray(k) ? (k.map((n, i) => (num(n) ? `${n}${'ica'[i]}` : '')).filter(Boolean).join(' ') || '0') : '?';
 const shipRef = (kind, id) => `${kind ?? 'ship'} #${id ?? '?'}`;
 
 /** Text for a naval action object (decision candidates), or null if not naval. */
@@ -195,6 +218,12 @@ export function navalActionObjectText(a, namer) {
     case 'load': return `load ${a.count ?? '?'} from ${namer.terr(a.from)} onto ship #${a.ship ?? '?'}`;
     case 'move_ship': return `sail ship #${a.ship ?? '?'} to ${sea(a.to)}`;
     case 'unload': return `unload ship #${a.ship ?? '?'} onto ${namer.terr(a.to)}`;
+    case 'load_units': return `load ${unitsText(a.units)} from ${namer.terr(a.from)} onto ship #${a.ship ?? '?'}`;
+    case 'embark': return `embark army ${a.marshal ?? '?'} onto ship #${a.ship ?? '?'}'s group`;
+    case 'move_group': return `sail ship #${a.ship ?? '?'}'s group to ${sea(a.to)}`;
+    case 'join_group': return `ship #${a.ship ?? '?'}'s group joins ship #${a.into ?? '?'}'s`;
+    case 'split_ship': return `ship #${a.ship ?? '?'} leaves its group`;
+    case 'unload_group': return `land ship #${a.ship ?? '?'}'s group on ${namer.terr(a.to)}`;
     default: return null;
   }
 }
@@ -222,7 +251,18 @@ export function describeNavalBody(line, namer) {
       const ev = evs.find((e) => e.kind === 'ship_moved');
       return `${who} sails ${shipRef(kind, a.ship)} ${ev ? `from ${sea(ev.from)} ` : ''}to ${sea(a.to)}`;
     }
-    case 'unload': {
+    case 'load_units': case 'embark': case 'move_group': case 'join_group': case 'split_ship':
+      return `${who} ${navalActionObjectText(a, namer)}`;
+    case 'unload_group': case 'unload': {
+      const started = evs.find((e) => e.kind === 'landing_started');
+      if (started) {
+        const end = evs.find((e) => e.kind === 'landing_ended');
+        return `${who} lands ${plural(started.count ?? 0, 'unit')} on ${terr(a.to)} from ${sea(started.zone)}${end ? (end.conquered ? `, conquered (${end.landed} move in)` : ', repelled') : ''}`;
+      }
+      if (a.kind === 'unload_group') {
+        const n = evs.filter((e) => e.kind === 'unloaded').reduce((x, e) => x + num(e.count), 0);
+        return `${who} unloads ${plural(n, 'unit')} onto ${terr(a.to)} from ship #${a.ship}'s group`;
+      }
       const land = evs.find((e) => e.kind === 'landed');
       if (land) return `${who} lands ${plural(land.count ?? 0, 'army', 'armies')} on ${terr(a.to)} from ${shipRef(kind ?? 'transport', a.ship)}${land._zone != null ? ` in ${sea(land._zone)}` : ''}`;
       const un = evs.find((e) => e.kind === 'unloaded');
@@ -244,6 +284,10 @@ export function navalEventText(e, namer) {
     case 'naval_battle': return `Sea battle in ${sea(e.zone)}, ${player(e.attacker)} vs ${player(e.defender)}: attacker lost ${e.attacker_losses}, defender lost ${e.defender_losses} (fleets) in ${plural(e.rounds ?? 0, 'round')}`;
     case 'ship_sunk': return `${player(e.owner)}'s ${ship} sunk in ${sea(e.zone)}${e.cargo ? ` with ${plural(e.cargo, 'army', 'armies')} aboard` : ''}`;
     case 'unloaded': return `${player(e.player)} unloaded ${e.count} from ${ship} onto ${terr(e.to)}`;
+    case 'cargo_changed': return `${ship} now carries ${plural(num(e.count), 'unit')}`;
+    case 'ship_grouped': return `${ship} is in group #${e.group}`;
+    case 'landing_started': return `${player(e.player)} lands ${plural(num(e.count), 'unit')}${e.units ? ` (${unitsText(e.units)})` : ''} on ${terr(e.to)} from ${sea(e.zone)}`;
+    case 'landing_ended': return e.conquered ? `the landing on ${terr(e.to)} succeeded: ${plural(num(e.landed), 'unit')} ashore` : `the landing on ${terr(e.to)} was repelled`;
     case 'landed': return `${player(e.player)} landed ${e.count} from ${ship} on ${terr(e.to)} (held by ${player(e.previous_owner)}): attacker lost ${e.attacker_losses}, defender lost ${e.defender_losses}${e.rolls != null ? ` in ${plural(e.rolls, 'roll')}` : ''}${e.conquered ? `, conquered, ${num(e.count) - num(e.attacker_losses)} move in` : ', repelled'}`;
     default: return null;
   }
@@ -268,6 +312,9 @@ export function navalExtras(line, namer) {
         s.cargo += num(e.cargo);
         break;
       }
+      case 'landing_ended':
+        out.push(e.conquered ? `landing succeeded (${num(e.landed)} ashore)` : 'landing repelled');
+        break;
       case 'landed':
         if (e.conquered) out.push(`lost ${e.attacker_losses ?? 0}, killed ${e.defender_losses ?? 0}, conquered (${num(e.count) - num(e.attacker_losses)} move in)`);
         else out.push(`repelled: lost ${e.attacker_losses ?? 0}, killed ${e.defender_losses ?? 0}`);

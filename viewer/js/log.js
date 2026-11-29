@@ -246,6 +246,7 @@ export function cloneState(s) {
     alive: s.alive.slice(),
     cards: s.cards.slice(),
     unrest: (s.unrest || []).slice(),
+    treasury: s.treasury ? s.treasury.slice() : undefined,
     politics: s.politics ? clonePolitics(s.politics) : undefined,
     gameOver: s.gameOver,
     ships: cloneShips(s.ships),
@@ -288,7 +289,8 @@ export function applyEvent(state, ev, warn = defaultWarn) {
       if (inRange(state, ev.territory)) state.armies[ev.territory] += num(ev.count);
       break;
     case 'battle':
-      if (inRange(state, ev.from)) state.armies[ev.from] -= num(ev.attacker_losses);
+      // A landing's round (phase 4): the attacker's losses are the landing party's, at sea.
+      if (!ev.landing && inRange(state, ev.from)) state.armies[ev.from] -= num(ev.attacker_losses);
       if (inRange(state, ev.to)) state.armies[ev.to] -= num(ev.defender_losses);
       break;
     case 'conquered':
@@ -304,7 +306,12 @@ export function applyEvent(state, ev, warn = defaultWarn) {
       applyArmyEvent(state, ev);
       break;
     case 'army_battle': case 'marshal_victory': case 'marshal_level': case 'marshal_lost': case 'marshal_placed': case 'army_size':
+    case 'embarked': case 'army_landed': case 'marshal_lost_at_sea':
       applyArmyEvent(state, ev);
+      break;
+    // Treasury: points banked per seat (drawn back into the pool at the seat's next turn).
+    case 'banked':
+      if (ensureSeat(state, ev.player)) { state.treasury ||= []; state.treasury[ev.player] = num(ev.treasury); }
       break;
     case 'reinforcements_lost': case 'retreat': case 'army_joined':
       break;
@@ -334,7 +341,10 @@ export function applyEvent(state, ev, warn = defaultWarn) {
     case 'game_over':
       state.gameOver = ev.reason ?? 'unknown';
       break;
-    case 'turn_started': case 'trade_income':
+    case 'turn_started':
+      if (ev.treasury && ensureSeat(state, ev.player) && state.treasury) state.treasury[ev.player] = 0;
+      break;
+    case 'trade_income':
       break;
     case 'reformed':
       if (!ev.failed && ensureSeat(state, ev.player)) {

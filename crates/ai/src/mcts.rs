@@ -366,6 +366,12 @@ impl MctsAgent {
                 Action::EndAttack | Action::EndTurn | Action::Occupy { .. } => true,
                 // Naval actions are kept unfiltered for now.
                 Action::Build { .. } | Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. } => true,
+                // Phase 4: group moves and landings, embarking (joins, splits and typed loads
+                // are left to the rollout policy).
+                Action::MoveGroup { .. } | Action::UnloadGroup { .. } | Action::Embark { .. } => true,
+                Action::LoadUnits { .. } | Action::JoinGroup { .. } | Action::SplitShip { .. } => false,
+                // Treasury: offered, so the search can decide when to save.
+                Action::Bank => true,
                 // Marshal actions: marches greedy finds useful (attacks it would make, steps
                 // towards targets or out of starvation), and the level greedy would take.
                 Action::MarchArmy { marshal, to } => self.greedy.march_score(s, marshal, to).is_some(),

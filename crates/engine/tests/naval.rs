@@ -220,16 +220,7 @@ fn landing_on_the_last_territory_wins_and_removes_ships() {
     }
     s.territory_count = vec![s.map.num_territories() as u32 - 1, 1];
     let enemy_fleet = 99;
-    s.ships.push(Ship {
-        id: enemy_fleet,
-        owner: 1,
-        kind: ShipKind::Fleet,
-        zone: CORAL_STRAITS,
-        cargo: 0,
-        moves_left: 0,
-        moved: false,
-        loaded_turn: 0,
-    });
+    s.ships.push(Ship::new(enemy_fleet, 1, ShipKind::Fleet, CORAL_STRAITS));
     let tr = build(&mut s, NORTHERN_GULF, ShipKind::Transport);
     place_all(&mut s);
     apply(&mut s, Action::Load { ship: tr, from: KHANATE, count: 2 });
@@ -403,7 +394,7 @@ fn napoleonic_rules_on_a_naval_map_keep_unit_bookkeeping() {
             let a = legal[rng.below(legal.len() as u32) as usize];
             ev.clear();
             s.apply(a, &mut dice, &mut ev).unwrap();
-            landed += ev.iter().filter(|e| matches!(e, Event::Landed { .. })).count();
+            landed += ev.iter().filter(|e| matches!(e, Event::Landed { .. } | Event::LandingStarted { .. })).count();
             for t in 0..s.map.num_territories() {
                 assert!(s.cavalry[t] + s.artillery[t] <= s.armies[t], "game {seed}: unit types exceed armies on {t}");
                 let army: u32 = s.marshals.iter().filter(|m| m.territory == Some(t as u16)).map(|m| m.units).sum();

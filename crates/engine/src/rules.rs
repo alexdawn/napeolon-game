@@ -100,6 +100,27 @@ pub struct RulesConfig {
     /// game's province economy). Left out of serialised configs when on.
     #[serde(skip_serializing_if = "is_true")]
     pub region_bonuses: bool,
+    /// Treasury: a player may end its placement and keep the rest of its pool (`Action::Bank`)
+    /// for later turns, and a pool that can't be spent is kept rather than lost. Off by
+    /// default, and left out of serialised configs when off.
+    #[serde(skip_serializing_if = "TreasuryRules::is_default")]
+    pub treasury: TreasuryRules,
+}
+
+/// Treasury options (`RulesConfig::treasury`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TreasuryRules {
+    pub enabled: bool,
+    /// Most points a treasury holds after banking (0: no cap); the rest is lost.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cap: u32,
+}
+
+impl TreasuryRules {
+    pub fn is_default(&self) -> bool {
+        *self == TreasuryRules::default()
+    }
 }
 
 fn is_true(b: &bool) -> bool {
@@ -458,11 +479,15 @@ pub struct NavalRules {
     pub ship_moves: u8,
     /// A fleet's die hits on this or higher (d6).
     pub fleet_hit: u8,
+    /// Battle ruleset: a landing's defenders fire a free first round (every unit at its
+    /// defence value) before the battle starts (the landing penalty of the Napoleonic draft).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub landing_first_round: bool,
 }
 
 impl Default for NavalRules {
     fn default() -> Self {
-        NavalRules { fleet_cost: 3, transport_cost: 1, transport_capacity: 2, ship_moves: 2, fleet_hit: 4 }
+        NavalRules { fleet_cost: 3, transport_cost: 1, transport_capacity: 2, ship_moves: 2, fleet_hit: 4, landing_first_round: false }
     }
 }
 
@@ -515,6 +540,7 @@ impl Default for RulesConfig {
             scenario_rules: ScenarioRules::default(),
             nations: NationRules::default(),
             region_bonuses: true,
+            treasury: TreasuryRules::default(),
         }
     }
 }
