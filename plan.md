@@ -473,6 +473,18 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
   3. Should garrisoning against uprisings use fortify moves, given city-only recruiting?
   4. Guerrillas in Spain hit Britain hardest: it lands there and loses about 0.9 provinces a game. Is that intended?
 
+**Seasons (user, 2026-11-29; queued after phase 4).**
+- **Scale:** a round is one season. Spring, summer and autumn are campaigning rounds; winter is every 4th round. 30 rounds is about 7.5 years (1805–1812); consider 40 rounds to reach 1815. This replaces the docs' half-year rounds.
+  - *Why:* in 1812 Napoleon covered roughly 8–10 of our territories in about 3 months, which is a few turns at 1–2 territories a turn.
+- **Winter by territory:** a per-territory (or per-region) winter factor applied to forage limits.
+  - Harsher in Scandinavia and the east (Russia, Poland, the Baltic).
+  - Milder in the oceanic west (Britain, the Low Countries, western France) and the south (Iberia, Italy, the Ottoman Mediterranean).
+  - Builds on the existing `forage.winter_every` / `winter_factor`; scenario data holds the factors.
+- **Unpredictability:** a small chance each winter to be extra harsh (a lower factor), and/or a late spring where winter effects drag on into the next round. Use the game RNG and log it as events ("a harsh winter", "a late spring"), so it stays deterministic.
+- **On screen, Total War style:** the season and year ("Spring 1806") in the Godot UI and the web viewer, a winter overlay or tint, and the weather events in the action log.
+- **Agents:** forage limits already constrain them. Check that greedy, wolf and MCTS avoid wintering big stacks in harsh territories; MCTS sees the season through the state.
+- **Measure:** game length, attrition losses, and how often big eastern campaigns fail in winter (the 1812 test).
+
 **After round 5a (user, 2026-11-28):**
 - **Border gore:** set aside; it is a side effect of expansion. City recruiting stays an option, off.
 - **Greedy:** no further tuning for its own sake. It matters as MCTS's rollout and prior policy, and as the cheap reference agent. Fix it only where it plays new rules badly (e.g. city recruiting, logistics).
