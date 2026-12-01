@@ -396,7 +396,7 @@ impl GreedyAgent {
 
     /// `(score, P(win))` of blitzing `to` with `attackers` fighting armies.
     pub(crate) fn blitz_score(&self, s: &GameState, attackers: u32, to: TerritoryId, why: Option<&mut Vec<String>>) -> (f64, f64) {
-        let d = s.armies[to as usize];
+        let d = s.defence_armies(to);
         let p = odds().p_win(attackers, d);
         let (ea, _) = odds().expected_survivors(attackers, d);
         let expected_loss = attackers as f64 - ea;
@@ -508,7 +508,7 @@ impl GreedyAgent {
             .neighbours(t)
             .iter()
             .filter(|&&n| s.owner[n as usize] != me)
-            .map(|&n| odds().p_win(attackers, s.armies[n as usize]))
+            .map(|&n| odds().p_win(attackers, s.defence_armies(n)))
             .fold(0.0, f64::max);
         if attackers == 0 || p < self.cfg.attack_threshold {
             return stack;
@@ -546,7 +546,7 @@ impl GreedyAgent {
             .iter()
             .filter(|&&n| s.owner[n as usize] != me)
             .filter_map(|&n| {
-                let d = s.armies[n as usize];
+                let d = s.defence_armies(n);
                 // Smallest stack (fighting armies + 1 left behind) reaching the threshold.
                 (1..=here + pool).find(|&a| odds().p_win(a, d) >= self.cfg.attack_threshold).map(|a| (a + 1).saturating_sub(here))
             })

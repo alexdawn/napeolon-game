@@ -139,7 +139,7 @@ impl GreedyAgent {
         if !s.units_on() {
             return self.blitz_score(s, units::total(att), to, None);
         }
-        let (p, loss) = units::estimate(att, &s.kinds_at(to), true);
+        let (p, loss) = units::estimate(att, &s.defence_kinds(to), true);
         let v = self.target_value(s, to, None);
         (p * v - self.cfg.loss_cost * loss, p)
     }

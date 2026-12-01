@@ -1,0 +1,31 @@
+games: 600
+turn limit: 220/600 (37%); rounds mean 26.0, min 12, median 28, max 31
+end: turn_limit 220 (37%), victory 380 (63%); sudden death rounds mean 23.1, by Ottomans 164, Prussia 151, Britain 26, Russia 25, Austria 10, Spain 3, France 1
+nation place score (mean, n games, wins by conquest or sudden death):
+  France     0.183  n=600  wins=1
+  Britain    0.695  n=600  wins=26
+  Austria    0.337  n=600  wins=10
+  Prussia    0.686  n=600  wins=151
+  Russia     0.314  n=600  wins=25
+  Spain      0.571  n=600  wins=3
+  Ottomans   0.715  n=600  wins=164
+minors per game: battles on minor territories 25.4, taken by majors 9.0, retaken 1.06, goal territories taken 1.48, minors eliminated 5.0 (of 8)
+minor territories taken, by nation (per game): France 3.3, Prussia 2.9, Russia 1.2, Britain 0.8, Austria 0.4, Ottomans 0.2, Spain 0.1
+trade income (zone: gainer turns per game):
+  North Atlantic: Britain 13.3, Spain 0.5, Prussia 0.1
+  English Channel: Britain 19.8, Prussia 0.8, Spain 0.5, France 0.1, Russia 0.0, Ottomans 0.0, Austria 0.0
+  North Sea: Britain 20.0, Prussia 1.6, Spain 0.4, Russia 0.1, Ottomans 0.1, France 0.0, Austria 0.0
+  Iberian Atlantic: Spain 7.8, Britain 4.7, Prussia 0.2, France 0.1, Ottomans 0.1, Austria 0.0, Russia 0.0
+reforms (nation, agent: games reformed / games, round mean, max):
+  Ottomans  greedy                                   600/600  round 1.1  max 2
+  Russia    greedy                                   600/600  round 1.1  max 3
+failed reforms (nation, agent: failures in all games):
+  Ottomans  greedy                                   58
+  Russia    greedy                                   59
+Britain invaded (a home territory taken by a major power): 134/600 games, 0.94 territories per game
+minors surviving at the end: 3.01 of 8 per game; by minor: Sweden 32%, Denmark 2%, Hanover 0%, Bavaria 18%, Switzerland 1%, Papal States 96%, Naples 100%, Sardinia 51%
+income per turn (mean over the game; round 1, '-' when not logged): France 4.2 (-), Britain 9.9 (8.0), Austria 6.0 (7.0), Prussia 10.1 (8.0), Russia 6.1 (6.0), Spain 5.4 (6.0), Ottomans 8.9 (7.0)
+reinforcements lost per game (no room or no city): France 0.0, Britain 0.0, Austria 0.0, Prussia 0.0, Russia 0.0, Spain 0.0, Ottomans 0.0; minors 6.7
+shape (majors, every round start): border share 0.61, pieces mean 1.52; by nation: France 0.83, Britain 0.34, Austria 0.94, Prussia 0.74, Russia 0.72, Spain 0.45, Ottomans 0.50
+marshals per game: killed 6.28, captured 12.58; army battles 140.9
+final VP (mean per game): France 0.12, Britain 2.72, Austria 0.61, Prussia 3.63, Russia 1.02, Spain 1.70, Ottomans 4.07

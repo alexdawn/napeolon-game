@@ -88,6 +88,8 @@ This is the state right after territories are dealt and before any decision.
 - `victory_cities`: `[{territory, city}]`, `victory_vp`, the sudden-death threshold (0: none, total domination), and `game_length` (`short`, `middle` or `total`, when the rules name one). Only when victory cities are in play (`scenario_rules.length`, or `scenario_rules.victory_vp` > 0).
 - `cities`: `[{territory, city}]`, only with `scenario_rules.city_recruiting`: every city where units may be placed (victory cities and towns; with `home_recruiting` also every home province, not listed). Outside the placing player's home a unit costs `rules.scenario_rules.away_cost` (2).
 - `province_values`: `[{territory, value}]` (provinces worth 0 left out) and `home_income_per`, only with `scenario_rules.province_income` (`docs/europe.md`, "Economy (round 5a)").
+- `income_scale`, `province_points` (`[{territory, points}]`, every territory) and `home_points`, only with `scenario_rules.income_scale` above 1 (`docs/europe.md`, "Balance round"): provinces pay points, `income_scale` points make one unit and the remainder is carried to the seat's next turn. The carry is not logged; `turn_started.reinforcements` already includes it.
+- `fortresses`: `[{territory, name, walls, home_only}]`, only with `scenario_rules.fortresses`. Walls fight as extra defending infantry and take hits first; `battle` events report only real losses, so replays need nothing from this field.
 - `unrest`: `[{player, rebels, rise, leader_rise, threshold, armies}]`, only with `scenario_rules.unrest`: the seats with domestic unrest, their rebel seat and the rule's numbers (`docs/europe.md`, "Domestic unrest").
   With `nations.uprisings` the entries come from the scenario's politics block instead, and may add `home_rise` and `invader_rise` (the rise for not holding all home territories, and for the rebels' sympathy nation holding home territory).
 - `politics`: only when a `nations` rule option is on (phase 5b, `docs/europe.md`, "Nations (phase 5b)"), with the parts whose rule is on:
@@ -95,7 +97,8 @@ This is the state right after territories are dealt and before any decision.
   - `relations`: `[{from, to, beta}]`, the non-zero historical β offsets (`nations.relations: historical`);
   - `subsidisers` (seats) and `subsidy_share` (`nations.subsidies`);
   - `decay`: `[{player, penalty, cost}]` (`nations.decay`);
-  - `defeat_reform`: `[{player, capital, army_drop, income, militia, cost}]` (`nations.defeat_reform`).
+  - `defeat_reform`: `[{player, capital, army_drop, income, militia, cost}]` (`nations.defeat_reform`);
+  - `treaties`: `[{players: [a, b], rounds}]`, pairs at peace through round `rounds` (`nations.treaties`, balance round: no attack, march or landing on each other's territory; no events).
   Rebel seats of the politics block are marked `"rebels": true` in `nations` like the unrest rebels.
 
 The `result` line's `placements` leave minor powers out (major seats only), and a conquest means one major power is left. Logs without these fields are read as before.
@@ -209,6 +212,7 @@ A card object looks like `{"territory": 12, "kind": "infantry"}`. `kind` is one 
 - **The last `turn_end`:** one is written after the game-ending action, followed by `result`.
 - **Chosen candidate:** `candidates[0]` is the action taken, unless `decision.chosen` gives another index.
 - **`turn_end.income`** is 0 for eliminated players.
+- **`turn_end.income_carry`** (scaled province income only): each seat's points carried to its next income; `turn_end.income` already counts them, so a replay that recomputes income takes the carry from here.
 - **Paths:** `map_file` is relative to the repository root.
 
 #### `decision` (optional)

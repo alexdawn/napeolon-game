@@ -358,7 +358,7 @@ impl MctsAgent {
                 }
                 Action::Attack { .. } => false,
                 Action::Blitz { from, to } => {
-                    odds.p_win(s.armies[from as usize] - 1, s.armies[to as usize]) >= self.cfg.min_blitz_p
+                    odds.p_win(s.armies[from as usize] - 1, s.defence_armies(to)) >= self.cfg.min_blitz_p
                 }
                 Action::Fortify { from, to, count } => {
                     count == s.armies[from as usize] - 1 && !is_border(s, from) && is_border(s, to)

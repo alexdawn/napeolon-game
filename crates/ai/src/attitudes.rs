@@ -926,6 +926,7 @@ mod tests {
         let map = Arc::new(Map::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/europe-naval.json"))).unwrap());
         let n = map.scenario(None).unwrap().seats();
         let mut rules = RulesConfig::preset("napoleonic-europe").unwrap();
+        rules.nations.relations = engine::politics::Relations::Ahistorical;
         let off = GameState::new(map.clone(), Arc::new(rules.clone()), n as u8, 1);
         rules.nations.relations = engine::politics::Relations::Historical;
         let s = GameState::new(map, Arc::new(rules), n as u8, 1);

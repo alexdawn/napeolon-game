@@ -44,6 +44,12 @@ impl GameState {
         self.scenario.as_ref().map(|sc| &sc.politics)
     }
 
+    /// Are `p` and `q` at peace by a treaty this round (`nations.treaties`)? Neither may then
+    /// attack, march into or land on the other's territory.
+    pub fn at_peace(&self, p: PlayerId, q: PlayerId) -> bool {
+        self.rules.nations.treaties && self.politics().is_some_and(|pol| pol.peace_until(p, q) >= self.round.max(1))
+    }
+
     /// Generic uprisings are on (`nations.uprisings`, with a scenario).
     pub fn uprisings_on(&self) -> bool {
         self.rules.nations.uprisings && self.scenario.is_some()

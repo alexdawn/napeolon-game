@@ -269,7 +269,7 @@ impl WolfAgent {
         let me = s.current;
         let (a, d, p, ea, ed) = if s.units_on() {
             // Typed odds: the free garrison units by type against what stands on `to`.
-            let (ak, dk) = (s.attack_kinds(from), s.kinds_at(to));
+            let (ak, dk) = (s.attack_kinds(from), s.defence_kinds(to));
             let (a, d) = (engine::units::total(&ak), engine::units::total(&dk));
             let (p, la, ld) = engine::units::estimate_losses(&ak, &dk, true);
             (a, d, p, a as f64 - la, d as f64 - ld)
@@ -369,7 +369,7 @@ impl Agent for WolfAgent {
         // the target continent, through `marshal_util`.
         let target = if s.marshals_on() { self.target_continent(s, s.current) } else { None };
         let rule = move |s: &GameState, att: u32, to: TerritoryId| {
-            let p = crate::marshal_util::typed_attack_p(s, att, to).unwrap_or_else(|| odds().p_win(att, s.armies[to as usize]));
+            let p = crate::marshal_util::typed_attack_p(s, att, to).unwrap_or_else(|| odds().p_win(att, s.defence_armies(to)));
             (p >= 0.5).then(|| p + if Some(s.map.region_of(to)) == target { 0.3 } else { 0.0 })
         };
         // With unit types the same thresholds apply to the typed odds.

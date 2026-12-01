@@ -326,6 +326,7 @@ fn the_treasury_keeps_the_rest_of_the_pool() {
     assert!(ev.iter().any(|e| matches!(e, Event::Banked { amount, .. } if *amount == pool)));
     // France's next turn: the treasury comes back into the pool.
     let mut d = dice(1);
+    let mut last = None;
     while !(s.current == 0 && s.turn > 1) {
         let a = if s.legal_actions().contains(&Action::EndAttack) {
             Action::EndAttack
@@ -336,10 +337,17 @@ fn the_treasury_keeps_the_rest_of_the_pool() {
         } else {
             s.legal_actions()[0]
         };
-        s.apply(a, &mut d, &mut ()).unwrap();
+        let mut ev = Vec::new();
+        s.apply(a, &mut d, &mut ev).unwrap();
+        last = ev.into_iter().find(|e| matches!(e, Event::TurnStarted { player: 0, .. })).or(last);
     }
     assert_eq!(s.treasury[0], 0);
-    assert_eq!(s.pool, s.reinforcement(0) + pool);
+    // The banked points come back on top of the turn's income (read from the event: with
+    // scaled income `reinforcement` already counts the next turn's carried points).
+    let Some(Event::TurnStarted { reinforcements, treasury, .. }) = last else { panic!("no turn start") };
+    assert_eq!(treasury, pool);
+    assert_eq!(s.pool, reinforcements);
+    assert!(reinforcements > pool);
     // Without the rule there is no banking.
     let mut off = preset();
     off.treasury.enabled = false;

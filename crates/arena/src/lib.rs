@@ -162,6 +162,9 @@ pub fn play_match(
                 if !state.marshals.is_empty() {
                     end["marshals"] = json!(state.marshals);
                 }
+                if !st.income_carry.is_empty() {
+                    end["income_carry"] = json!(st.income_carry);
+                }
                 if state.units_on() {
                     // Each player's units by type, [infantry, cavalry, artillery].
                     let mut units = vec![[0u32; 3]; n as usize];
@@ -231,6 +234,16 @@ fn politics_setup(state: &GameState, sc: &engine::scenario::Scenario) -> Value {
     if rn.defeat_reform {
         v["defeat_reform"] = json!((0..seats)
             .filter_map(|p| pol.defeat[p].as_ref().map(|d| json!({"player": p, "capital": d.capital, "army_drop": d.army_drop, "income": d.income, "militia": d.militia, "cost": d.cost})))
+            .collect::<Vec<_>>());
+    }
+    if rn.treaties {
+        // Each treaty once (a < b): the two seats and the last round it holds.
+        v["treaties"] = json!((0..seats)
+            .flat_map(|a| (a + 1..seats).map(move |b| (a, b)))
+            .filter_map(|(a, b)| {
+                let r = pol.peace_until(a as engine::PlayerId, b as engine::PlayerId);
+                (r > 0).then(|| json!({"players": [a, b], "rounds": r}))
+            })
             .collect::<Vec<_>>());
     }
     v
@@ -317,6 +330,22 @@ pub fn scenario_setup(setup: &mut Value, state: &GameState, sc: &engine::scenari
             .map(|t| json!({"territory": t, "value": sc.value[t]}))
             .collect::<Vec<_>>());
         setup["home_income_per"] = json!(sc.home_income_per);
+        // Scaled province income: points per province (every one) and per home province held,
+        // and the points per unit.
+        if let Some(scale) = state.income_scale() {
+            setup["income_scale"] = json!(scale);
+            setup["province_points"] = json!((0..sc.points.len())
+                .map(|t| json!({"territory": t, "points": sc.points[t]}))
+                .collect::<Vec<_>>());
+            setup["home_points"] = json!(sc.def.home_points);
+        }
+    }
+    // Fortresses: walls per territory, and whether they count only for the home nation.
+    if r.fortresses {
+        setup["fortresses"] = json!((0..sc.walls.len())
+            .filter(|&t| sc.walls[t] > 0)
+            .map(|t| json!({"territory": t, "name": sc.fortress_names[t], "walls": sc.walls[t], "home_only": sc.walls_home_only[t]}))
+            .collect::<Vec<_>>());
     }
 }
 

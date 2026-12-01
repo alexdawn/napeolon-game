@@ -224,13 +224,13 @@ pub fn join_action(s: &GameState, legal: &[Action], join: impl Fn(u32, u32, u32)
 /// armies are all infantry (they never raise other types); the defender is whatever stands
 /// on `to`, by type.
 pub fn typed_attack_p(s: &GameState, att: u32, to: TerritoryId) -> Option<f64> {
-    s.units_on().then(|| engine::units::p_win(&[att, 0, 0], &s.kinds_at(to), true))
+    s.units_on().then(|| engine::units::p_win(&[att, 0, 0], &s.defence_kinds(to), true))
 }
 
 /// Unit types: the typed P(win) of a garrison blitz from `from` to `to` (every free garrison
 /// unit, by type), or `None` with unit types off.
 pub fn typed_blitz_p(s: &GameState, from: TerritoryId, to: TerritoryId) -> Option<f64> {
-    s.units_on().then(|| engine::units::p_win(&s.attack_kinds(from), &s.kinds_at(to), true))
+    s.units_on().then(|| engine::units::p_win(&s.attack_kinds(from), &s.defence_kinds(to), true))
 }
 
 /// Unit types: `battle_action` by the typed odds of the current battle (`battle_p_win`):
@@ -275,7 +275,7 @@ pub fn join_action_typed(s: &GameState, legal: &[Action], join: impl Fn(f64, f64
 pub fn expected_defenders(s: &GameState) -> u32 {
     let Some(b) = &s.battle else { return 0 };
     let joined: u32 = if s.phase == engine::Phase::Join { s.defender_joiners().iter().map(|x| x.2).sum() } else { 0 };
-    s.armies[b.to as usize] + b.defenders.iter().map(|x| x.2).sum::<u32>() + joined
+    s.armies[b.to as usize] + b.walls + b.defenders.iter().map(|x| x.2).sum::<u32>() + joined
 }
 
 /// A joining rule by battle odds: join while P(win) is below `enough`, if the extra units
