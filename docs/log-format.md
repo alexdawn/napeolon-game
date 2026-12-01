@@ -212,6 +212,7 @@ A card object looks like `{"territory": 12, "kind": "infantry"}`. `kind` is one 
 - **The last `turn_end`:** one is written after the game-ending action, followed by `result`.
 - **Chosen candidate:** `candidates[0]` is the action taken, unless `decision.chosen` gives another index.
 - **`turn_end.income`** is 0 for eliminated players.
+- **`turn_end.income_carry`** (scaled province income only): each seat's points carried to its next income; `turn_end.income` already counts them, so a replay that recomputes income takes the carry from here.
 - **Paths:** `map_file` is relative to the repository root.
 
 #### `decision` (optional)

@@ -811,7 +811,9 @@ fn scenario_tournament_rotates_majors_and_adds_minors() {
     assert_eq!(setup["marshal_names"][0], "Napoleon");
     assert_eq!(setup["nations"][15]["rebels"], true);
     assert_eq!(setup["game_length"], "middle");
-    assert!(setup.get("unrest").is_none(), "unrest is off in the preset");
+    // Britain's unrest comes with the generic uprisings (on in the preset since the balance
+    // round), not with `scenario_rules.unrest`.
+    assert!(!spec.rules.scenario_rules.unrest && spec.rules.nations.uprisings);
     // Resume recovers every game.
     spec.resume = true;
     let key = |rows: &[SeatResult]| rows.iter().map(|r| (r.job.id, r.seat, r.agent, r.placement)).collect::<Vec<_>>();

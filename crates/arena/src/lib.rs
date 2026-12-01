@@ -162,6 +162,9 @@ pub fn play_match(
                 if !state.marshals.is_empty() {
                     end["marshals"] = json!(state.marshals);
                 }
+                if !st.income_carry.is_empty() {
+                    end["income_carry"] = json!(st.income_carry);
+                }
                 if state.units_on() {
                     // Each player's units by type, [infantry, cavalry, artillery].
                     let mut units = vec![[0u32; 3]; n as usize];

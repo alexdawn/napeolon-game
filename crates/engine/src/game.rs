@@ -177,6 +177,10 @@ pub struct PlayerStats {
     /// Treasury: points banked per seat (left out when the rule is off).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub treasury: Vec<u32>,
+    /// Scaled province income: points carried to each seat's next income (left out when
+    /// `scenario_rules.income_scale` is off). `income` already counts them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub income_carry: Vec<u32>,
 }
 
 impl GameState {
@@ -774,6 +778,7 @@ impl GameState {
             income: (0..np as u8).map(|p| self.reinforcement(p)).collect(),
             alive: self.alive.clone(),
             treasury: if self.rules.treasury.enabled { self.treasury.clone() } else { Vec::new() },
+            income_carry: if self.income_scale().is_some() { self.income_carry.clone() } else { Vec::new() },
         }
     }
 

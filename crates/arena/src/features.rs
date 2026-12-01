@@ -38,6 +38,8 @@ struct Line {
     territories: Option<Vec<u32>>,
     cards: Option<Vec<u32>>,
     income: Option<Vec<u32>>,
+    /// Scaled province income: points carried per seat (turn_end).
+    income_carry: Option<Vec<u32>>,
     placements: Option<Vec<u8>>,
     reason: Option<String>,
     turns: Option<u32>,
@@ -350,6 +352,10 @@ pub fn rows_from_log(text: &str, label: &str, every: u32) -> Result<GameRows, St
                 // Marshal ruleset: armies come from the turn_end snapshot (exact).
                 if let Some(m) = l.marshals {
                     s.marshals = m;
+                }
+                // Scaled income: the carried points come from the snapshot too.
+                if let Some(c) = l.income_carry {
+                    s.income_carry = c;
                 }
                 let st = s.stats();
                 let turn = l.turn.unwrap_or(0);
