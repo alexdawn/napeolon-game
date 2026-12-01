@@ -51,3 +51,7 @@ All comments are for napoleonic rules:
 - GB does no naval invasion (not sure if marshal movement is merged in yet for godot branch?)
 
 - income and forage layers should colour code province outlines to clearly indicate relative value
+- winner modal should show round count not turns
+- winner modal should be mid center on the map view
+- ship and anchor icons should follow the faction color for better clarity (currently all icons have a red sail which is hard to see on the GB red label)
+- inf, cav and art should also have icons

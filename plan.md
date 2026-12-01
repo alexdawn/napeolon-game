@@ -541,6 +541,19 @@ Difficulty calibration and the learned evaluation assume cards, so redo both for
 
 **Balance round (2026-12-01, branch `balance`):** Austria and Prussia are fixed by pairs of nerfs and buffs (`docs/notes.md`, "Europe 1805: balance round"; options in `docs/europe.md`, "Balance round"). New rule options, all on in the preset: fortresses (walls on the Austrian, Prussian and French fortress lines, and the Alps for Switzerland), scaled province income (every province pays: 5 points a unit, capitals 10, towns 2, others 1), and treaties (Austria–Russia, Austria–Prussia, Prussia–Russia, France–Prussia for 6 rounds; Austria–Ottomans, France–Spain for 4). Every phase 5b option is now in the preset too (uprisings with Balkan resistance for Russia, Spain's decay 3 for 15 and the Ottomans' 2 for 10, reform after defeat, historical relations, subsidies aimed at the VP leader). Mean place scores with 7 greedy: France .40, Britain .51, Austria .54, Prussia .58, Russia .52, Spain .52, Ottomans .43 (all in 0.35–0.65; before .57/.72/.09/.20/.47/.63/.81); mixed field .56/.48/.49/.55/.59/.50/.33. Costs: longer games (a third to almost half reach round 30) and fewer minors surviving. Open: Spain's decay is effectively permanent; treaties carry much of the balance (breakable for humans?); game length; Switzerland still falls.
 
+**Diplomacy round (user, 2026-12-01; next engine round after the balance merge).**
+- **Subsidies become a general rule:** any major may pay any other major, with no minimum or maximum (up to its pool). The agents' rule must change with it: today's heuristic would make every non-leader AI pay a quarter of its income. New agent rule: pay only when it helps the agent's own plan (e.g. a power fighting the leader on a front the payer cares about), or to win acceptance of a deal.
+- **Britain's nerf stays a nerf:** no reward for paying. Instead, Britain's unrest rises when it does nothing against France (the VP leader), e.g. no subsidy paid, no attack on France or its allies, no British troops on the continent that round.
+- **Treaties are breakable:** breaking one early costs unrest for the breaker and lowers every other major's friendliness (β) towards it. The starting treaties stay, with their turn counts.
+- **A diplomacy screen** (Godot, after the `godot` branch merges) with offers between majors:
+  - **payment** (a one-off subsidy, or a sweetener attached to another offer);
+  - **non-aggression treaty:** a turn count and a cost for breaking it early, like the starting treaties;
+  - **military access:** armies may move through the other's territory without annexing it (non-annexing moves), so marshals can march through friendly land;
+  - **trade treaty:** +2 income each while it lasts.
+- **The agents accept or reject** an offer when it improves their plan's score and their friendliness towards the proposer is high enough, or when they are desperate enough (losing badly or facing the leader). They also make offers of their own.
+- **Moves through friendly territory:** besides annexing moves (conquest), a non-annexing march through a nation with military access (or an ally).
+- **To settle in the design:** how a human answers an AI's offer made during the AI's turn (the same engine gap as the defender prompt); keeping it WEGO and network friendly (offers as actions in the log).
+
 **Godot playtest 1 (user, 2026-11-29):** the notes are in `godot-play-test.md`. Quick wins (UI only) are on branch `godot`. Rules changes held back for one design pass, closer to Shogun than Risk:
 - undo for purchases and movement until the first attack;
 - moving units between garrison and army;
