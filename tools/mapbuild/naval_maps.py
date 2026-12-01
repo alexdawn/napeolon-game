@@ -529,6 +529,17 @@ EUROPE_1805_POLITICS = {
         "Austria": {"capital": "Austria", "army_drop": 0.5, "income": 1, "militia": 4, "cost": 3},
         "Prussia": {"capital": "Brandenburg", "army_drop": 0.5, "income": 1, "militia": 4, "cost": 3},
     },
+    # Treaties (`nations.treaties`; balance round): pairs at peace through round `rounds`
+    # (no attacks, marches or landings on each other). The Third Coalition (Britain, Austria,
+    # Russia, 1805), the Treaty of Potsdam (Prussia and Russia, November 1805), and the German
+    # powers' truce (Austria and Prussia; Basel 1795 kept Prussia out of the wars until 1806).
+    "treaties": [
+        {"name": "the Third Coalition", "nations": ["Britain", "Austria"], "rounds": 6},
+        {"name": "the Third Coalition", "nations": ["Britain", "Russia"], "rounds": 6},
+        {"name": "the Third Coalition", "nations": ["Austria", "Russia"], "rounds": 6},
+        {"name": "the Treaty of Potsdam", "nations": ["Prussia", "Russia"], "rounds": 6},
+        {"name": "the German truce", "nations": ["Austria", "Prussia"], "rounds": 6},
+    ],
 }
 # Scaled province points: the whole-unit values times 5, recruiting towns 2, the rest 1.
 EUROPE_1805["province_points"] = dict(

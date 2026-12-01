@@ -92,6 +92,9 @@ impl GameState {
         if ships.iter().any(|&i| self.ship(i).is_some_and(|s| s.loaded_turn == self.turn)) {
             return Err("can't unload in the turn of loading");
         }
+        if self.at_peace(self.current, self.owner[to as usize]) {
+            return Err("at peace with its owner (a treaty)");
+        }
         if self.owner[to as usize] == self.current && self.marshals_on() && !any_army && self.garrison_room(to) == 0 {
             return Err("no garrison room there (the cargo would stay aboard)");
         }

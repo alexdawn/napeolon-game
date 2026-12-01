@@ -2113,7 +2113,49 @@
       "militia": 4,
       "cost": 3
      }
-    }
+    },
+    "treaties": [
+     {
+      "name": "the Third Coalition",
+      "nations": [
+       "Britain",
+       "Austria"
+      ],
+      "rounds": 6
+     },
+     {
+      "name": "the Third Coalition",
+      "nations": [
+       "Britain",
+       "Russia"
+      ],
+      "rounds": 6
+     },
+     {
+      "name": "the Third Coalition",
+      "nations": [
+       "Austria",
+       "Russia"
+      ],
+      "rounds": 6
+     },
+     {
+      "name": "the Treaty of Potsdam",
+      "nations": [
+       "Prussia",
+       "Russia"
+      ],
+      "rounds": 6
+     },
+     {
+      "name": "the German truce",
+      "nations": [
+       "Austria",
+       "Prussia"
+      ],
+      "rounds": 6
+     }
+    ]
    }
   }
  }

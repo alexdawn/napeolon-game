@@ -192,3 +192,34 @@ fn scaled_income_pays_points_and_carries_the_rest() {
     assert_eq!(off.reinforcement(austria), 7);
     assert!(off.income_carry.iter().all(|&c| c == 0));
 }
+
+// ---------------------------------------------------------------- treaties
+
+#[test]
+fn treaty_partners_cannot_attack_each_other_while_it_holds() {
+    let mut s = game_with(|r| r.nations.treaties = true);
+    let (austria, prussia, france) = (seat(&s, "Austria"), seat(&s, "Prussia"), seat(&s, "France"));
+    assert!(s.at_peace(austria, prussia) && s.at_peace(prussia, austria));
+    assert!(!s.at_peace(austria, france));
+    let off = game_with(|_| {});
+    assert!(!off.at_peace(austria, prussia));
+    // Austria's turn, attack phase: no attack or march on Prussia is legal; on Bavaria it is.
+    s.current = austria;
+    s.pool = 0;
+    s.phase = Phase::Attack;
+    let (bohemia, saxony, bavaria) = (tid(&s, "Bohemia"), tid(&s, "Saxony"), tid(&s, "Bavaria"));
+    let legal = s.legal_actions();
+    assert!(!legal.iter().any(|a| matches!(a, Action::Blitz { to, .. } | Action::Attack { to, .. } if *to == saxony)));
+    assert!(legal.iter().any(|a| matches!(a, Action::Blitz { from, to } if *from == bohemia && *to == bavaria)));
+    assert!(s.check(&Action::Blitz { from: bohemia, to: saxony }).is_err());
+    for a in &legal {
+        if let Action::MarchArmy { to, .. } = a {
+            assert_ne!(s.owner[*to as usize], prussia);
+        }
+    }
+    // After the treaty's last round it lapses.
+    let until = s.politics().unwrap().peace_until(austria, prussia);
+    s.round = until + 1;
+    assert!(!s.at_peace(austria, prussia));
+    assert!(s.check(&Action::Blitz { from: bohemia, to: saxony }).is_ok());
+}

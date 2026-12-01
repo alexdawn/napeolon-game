@@ -855,7 +855,7 @@ impl GameState {
                         continue;
                     }
                     for &to in self.map.neighbours(from) {
-                        if self.owner[to as usize] != p {
+                        if self.owner[to as usize] != p && !self.at_peace(p, self.owner[to as usize]) {
                             out.push(Action::Attack { from, to, dice: a.min(3) as u8 });
                             out.push(Action::Blitz { from, to });
                         }
@@ -873,7 +873,7 @@ impl GameState {
                         continue;
                     }
                     for &to in self.map.neighbours(from) {
-                        if self.owner[to as usize] != p {
+                        if self.owner[to as usize] != p && !self.at_peace(p, self.owner[to as usize]) {
                             out.push(Action::Attack { from, to, dice: (a - 1).min(3) as u8 });
                             out.push(Action::Blitz { from, to });
                         }
@@ -1016,7 +1016,8 @@ impl GameState {
         for m in self.marshals.iter().filter(|m| m.owner == self.current && m.moves_left > 0) {
             let Some(from) = m.territory else { continue };
             for &to in self.map.neighbours(from) {
-                if self.owner[to as usize] == self.current || self.march_attackers(m.id) > 0 {
+                let o = self.owner[to as usize];
+                if o == self.current || (self.march_attackers(m.id) > 0 && !self.at_peace(self.current, o)) {
                     out.push(Action::MarchArmy { marshal: m.id, to });
                 }
             }
@@ -1069,7 +1070,7 @@ impl GameState {
                 let army_rep = sh.marshal.is_none_or(|m| self.army_ships(m).first() == Some(&sh.id));
                 if (sh.cargo > 0 || sh.marshal.is_some()) && sh.loaded_turn != self.turn && army_rep {
                     for &t in self.map.sea_coasts(sh.zone) {
-                        if !marshals || self.check_landing(&self.unload_set(sh.id), t).is_ok() {
+                        if (!marshals && !self.at_peace(p, self.owner[t as usize])) || self.check_landing(&self.unload_set(sh.id), t).is_ok() {
                             out.push(Action::Unload { ship: sh.id, to: t });
                         }
                     }
@@ -1214,6 +1215,9 @@ impl GameState {
                 if !self.map.adjacent(from, to) {
                     return err("not adjacent");
                 }
+                if self.at_peace(p, self.owner[to as usize]) {
+                    return err("at peace with its owner (a treaty)");
+                }
                 let a = self.attack_units(from);
                 if a == 0 {
                     return err(if self.marshals_on() {
@@ -1320,6 +1324,8 @@ impl GameState {
                     err("can't unload in the turn of loading")
                 } else if !valid_t(to) || !self.map.is_coast(to, sh.zone) {
                     err("not a coast of the transport's sea")
+                } else if self.at_peace(p, self.owner[to as usize]) {
+                    err("at peace with its owner (a treaty)")
                 } else {
                     Ok(())
                 }
@@ -1389,6 +1395,8 @@ impl GameState {
                     err("not adjacent")
                 } else if !own(to) && self.march_attackers(marshal) == 0 {
                     err("army has no units to attack with (one stays behind to hold its territory)")
+                } else if self.at_peace(p, self.owner[to as usize]) {
+                    err("at peace with its owner (a treaty)")
                 } else {
                     Ok(())
                 }
