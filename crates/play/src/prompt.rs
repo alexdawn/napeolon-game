@@ -451,6 +451,10 @@ fn ship_infos(s: &GameState, p: PlayerId, options: bool) -> Vec<ShipInfo> {
             }
             if sh.moves_left > 0 {
                 for &z in s.map.sea_neighbours(sh.zone) {
+                    // An army's transports move only as a group (`move_group`).
+                    if s.check(&Action::MoveShip { ship: sh.id, to: z }).is_err() {
+                        continue;
+                    }
                     if transport {
                         if !s.enemy_fleets_in(z, p) {
                             info.moves.push(ShipMove { to: z, battle: None, sinks: 0 });
@@ -663,7 +667,7 @@ impl Prompt {
                         continue;
                     }
                     let to: Vec<TerritoryId> =
-                        s.map.neighbours(from).iter().copied().filter(|&t| s.owner[t as usize] != p).collect();
+                        s.map.neighbours(from).iter().copied().filter(|&t| s.owner[t as usize] != p && !s.at_peace(p, s.owner[t as usize])).collect();
                     if !to.is_empty() {
                         out.attack.push(AttackFrom { from, to, max_dice: a.min(3) as u8, units: a });
                     }
