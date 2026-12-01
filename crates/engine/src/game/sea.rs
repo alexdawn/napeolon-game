@@ -514,6 +514,7 @@ impl GameState {
             defending_marshal: None,
             rounds: 0,
             landing: Some(party),
+            walls: self.walls(to),
         });
         if self.join_candidates().is_empty() {
             self.begin_fighting(dice, sink);
@@ -648,6 +649,7 @@ impl GameState {
             defending_marshal: None,
             rounds: 0,
             landing: Some(LandingParty { zone, ships: Vec::new(), units: party, armies: Vec::new() }),
+            walls: self.walls(to),
         });
         let mut a_k = party;
         while let Some(&m) = s.join_candidates().first() {
@@ -660,7 +662,7 @@ impl GameState {
             bm.attackers.push((m, t, c));
             bm.attacker_units.push(k);
         }
-        let mut d_k = s.kinds_at(to);
+        let mut d_k = s.defence_kinds(to);
         for (m, _, c) in s.defender_joiners() {
             units::add(&mut d_k, &s.commit_kinds(m, c));
         }

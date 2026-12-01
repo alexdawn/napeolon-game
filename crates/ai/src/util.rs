@@ -184,11 +184,13 @@ pub fn bank_action(s: &GameState, legal: &[Action]) -> Option<Action> {
     None
 }
 
-/// The leading major power: the highest income, then the most armies (ties to the lower seat).
+/// The leading major power: the most VP (victory cities; 0 for all without them), then the
+/// highest income, then the most armies (ties to the lower seat). VP first since the balance
+/// round: by income the leader was usually an edge power, so subsidies fed Russia.
 pub fn leader(s: &GameState) -> Option<PlayerId> {
     (0..s.num_players)
         .filter(|&q| s.alive[q as usize] && !s.is_minor(q))
-        .max_by_key(|&q| (s.reinforcement(q), s.army_total(q), std::cmp::Reverse(q)))
+        .max_by_key(|&q| (s.vp(q), s.reinforcement(q), s.army_total(q), std::cmp::Reverse(q)))
 }
 
 /// How friendly `p` is toward `q`: its attitude β if it plays by attitudes, else the

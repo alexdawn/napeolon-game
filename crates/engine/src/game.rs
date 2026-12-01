@@ -153,6 +153,9 @@ pub struct GameState {
     pub nations: NationState,
     /// Treasury (`treasury.enabled`): points each seat banked for later turns.
     pub treasury: Vec<u32>,
+    /// Scaled province income (`scenario_rules.income_scale`): each seat's points left over
+    /// from its last income (less than one unit), counted in its next income.
+    pub income_carry: Vec<u32>,
 }
 
 /// Read-only view given to agents. For now it shows the whole state; it exists so hidden
@@ -267,6 +270,7 @@ impl GameState {
             unrest,
             nations: NationState::new(np, scenario_on),
             treasury: vec![0; np],
+            income_carry: vec![0; np],
         };
         if s.rules.units.enabled {
             s.cavalry = vec![0; n];
@@ -382,12 +386,60 @@ impl GameState {
     /// `home_income_per`, rounded up). A rebel seat's home is its nation's.
     pub fn province_income(&self, p: PlayerId) -> (u32, u32) {
         let Some(sc) = &self.scenario else { return (0, 0) };
+        if let Some(scale) = self.income_scale() {
+            // Scaled: points (values, home points and the carried remainder) per unit.
+            let carry = self.income_carry.get(p as usize).copied().unwrap_or(0);
+            return ((self.province_points(p) + carry) / scale, 0);
+        }
         let mut value = 0;
         for t in self.owned_by(p) {
             value += sc.value[t as usize];
         }
         let held = sc.home[p as usize].iter().filter(|&&t| self.owner[t as usize] == p).count() as u32;
         (value, held.div_ceil(sc.home_income_per))
+    }
+
+    /// Scaled province income in force (`scenario_rules.income_scale` above 1 with province
+    /// income and a scenario): the points per unit.
+    pub fn income_scale(&self) -> Option<u32> {
+        let r = &self.rules.scenario_rules;
+        (r.province_income && r.income_scale > 1 && self.scenario.is_some()).then_some(r.income_scale)
+    }
+
+    /// Scaled province income: `p`'s points this turn before the carried remainder (the
+    /// points of the provinces it holds, plus `home_points` per home province held).
+    pub fn province_points(&self, p: PlayerId) -> u32 {
+        let Some(sc) = &self.scenario else { return 0 };
+        let value: u32 = self.owned_by(p).map(|t| sc.points[t as usize]).sum();
+        let held = sc.home[p as usize].iter().filter(|&&t| self.owner[t as usize] == p).count() as u32;
+        value + held * sc.def.home_points
+    }
+
+    /// Walls of `t` for its current holder (`scenario_rules.fortresses` with unit types):
+    /// extra defending infantry in every battle for it. 0 elsewhere or when off.
+    pub fn walls(&self, t: TerritoryId) -> u32 {
+        if !self.rules.scenario_rules.fortresses || !self.units_on() {
+            return 0;
+        }
+        let Some(sc) = &self.scenario else { return 0 };
+        let w = sc.walls[t as usize];
+        if w == 0 || (sc.walls_home_only[t as usize] && sc.home_of[t as usize] != self.owner[t as usize]) {
+            return 0;
+        }
+        w
+    }
+
+    /// The defenders of `t` by type as an attacker meets them: its units plus its walls (as
+    /// infantry). For agents' battle estimates.
+    pub fn defence_kinds(&self, t: TerritoryId) -> Kinds {
+        let mut k = self.kinds_at(t);
+        k[0] += self.walls(t);
+        k
+    }
+
+    /// `armies[t]` plus its walls: the defenders an attacker meets (agents' estimates).
+    pub fn defence_armies(&self, t: TerritoryId) -> u32 {
+        self.armies[t as usize] + self.walls(t)
     }
 
     /// A seat's capital: its first home city that is a victory city, else its first home
@@ -2043,6 +2095,12 @@ impl GameState {
         self.conquered_this_turn = false;
         let drawn = std::mem::take(&mut self.treasury[p as usize]);
         self.pool = self.reinforcement(p) + drawn;
+        if let Some(scale) = self.income_scale() {
+            if self.alive[p as usize] {
+                let points = self.province_points(p) + self.income_carry[p as usize];
+                self.income_carry[p as usize] = points % scale;
+            }
+        }
         // Only a scenario's minor power can start a turn with nothing to place (its income
         // counts home territories alone): it goes straight to attacking.
         self.phase = if self.pool == 0 && self.hands[p as usize].is_empty() { Phase::Attack } else { Phase::Reinforce };
@@ -2430,7 +2488,9 @@ impl GameState {
         let defender = self.defending_marshal(to);
         let att0 = self.attack_kinds(from);
         let def0 = self.kinds_at(to);
-        let (mut a, mut d) = (att0, def0);
+        // Walls (`scenario_rules.fortresses`) fight as extra infantry and take hits first.
+        let walls = self.walls(to);
+        let (mut a, mut d) = (att0, self.defence_kinds(to));
         let rolls = if blitz {
             units::fight_to_end(&mut a, &mut d, true, dice)
         } else {
@@ -2442,8 +2502,10 @@ impl GameState {
         };
         let mut al = att0;
         units::sub(&mut al, &a);
-        let mut dl = def0;
+        let mut dl = self.defence_kinds(to);
         units::sub(&mut dl, &d);
+        dl[INF] -= dl[INF].min(walls);
+        debug_assert!(units::within(&dl, &def0));
         self.take_home_losses(from, &al);
         self.take_home_losses(to, &dl);
         let by_unit = Some(crate::action::UnitLosses { attacker: al, defender: dl });
@@ -2901,6 +2963,7 @@ impl GameState {
             defending_marshal: None,
             rounds: 0,
             landing: None,
+            walls: self.walls(to),
         });
         let mut a_k = lead_k;
         while let Some(&m) = s.join_candidates().first() {
@@ -2915,7 +2978,7 @@ impl GameState {
                 bm.attacker_units.push(k);
             }
         }
-        let mut d_k = s.kinds_at(to);
+        let mut d_k = s.defence_kinds(to);
         for (m, _, c) in s.defender_joiners() {
             units::add(&mut d_k, &s.commit_kinds(m, c));
         }
@@ -2936,6 +2999,7 @@ impl GameState {
         let Some(b) = &self.battle else { return ([0; 3], [0; 3]) };
         let mut d = Self::sum_kinds(&b.defender_units);
         units::add(&mut d, &self.kinds_at(b.to));
+        d[INF] += b.walls;
         (Self::attacker_side(b), d)
     }
 
@@ -2992,6 +3056,7 @@ impl GameState {
             defending_marshal: None,
             rounds: 0,
             landing: None,
+            walls: self.walls(to),
         });
         if self.join_candidates().is_empty() {
             self.begin_fighting(dice, sink);
@@ -3162,7 +3227,10 @@ impl GameState {
             let joined: u32 = b.defender_units.iter().map(units::total).sum();
             let on_joined = ha.min(joined);
             let def_loss = units::allocate(&b.defender_units, on_joined);
-            let h = units::pick_casualties(&self.kinds_at(to), ha - on_joined);
+            // Then the walls, then the target's own units.
+            let on_walls = (ha - on_joined).min(b.walls);
+            let h = units::pick_casualties(&self.kinds_at(to), ha - on_joined - on_walls);
+            self.battle.as_mut().unwrap().walls -= on_walls;
             units::add(&mut home, &h);
             self.hit_defenders_typed(&h, &def_loss, sink);
         }

@@ -44,6 +44,10 @@ pub struct ArmyBattle {
     /// can't retreat, so the battle is fought to the end once it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landing: Option<LandingParty>,
+    /// The target's walls still standing in this battle (`scenario_rules.fortresses`): extra
+    /// defending infantry that take the hits on the target before its own units.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub walls: u32,
 }
 
 /// The units landing from the sea in an army battle (`ArmyBattle::landing`). They have left

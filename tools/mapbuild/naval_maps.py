@@ -402,6 +402,25 @@ EUROPE_1805 = {
         "Sweden": 1, "Denmark": 1, "Westphalia and Hanover": 1, "Bavaria": 1, "Switzerland": 1,
         "Papal States": 1, "Naples": 1, "Sardinia": 0},
     "home_income_per": 2,
+    # Scaled province income (rule `scenario_rules.income_scale`, 5 points a unit; balance
+    # round): every province pays. Capitals 10, the other victory cities and rich provinces 5
+    # (the whole-unit values above times 5), recruiting towns 2, every other province 1
+    # (`province_points_default`); plus 2 points per home province held.
+    "province_points": {},
+    "home_points": 2,
+    # Fortresses and mountain strongholds (rule `scenario_rules.fortresses`; balance round):
+    # walls fight as extra defending infantry in every battle for the territory.
+    "fortresses": {
+        "Switzerland": {"name": "the Alps", "walls": 3},
+        # Austria's fortresses: the Bohemian line (Theresienstadt, Josefstadt, Olmütz) and
+        # Komárom on the Danube. Prussia's: Magdeburg on the Elbe, the Silesian fortresses
+        # (Glatz, Neisse, Kosel), Küstrin and Stettin on the Oder, Kolberg and Graudenz.
+        "Bohemia": {"name": "Theresienstadt and Olmütz", "walls": 2, "home_only": True},
+        "Hungary": {"name": "Komárom", "walls": 2, "home_only": True},
+        "Saxony": {"name": "Magdeburg", "walls": 2, "home_only": True},
+        "Silesia": {"name": "Glatz and Neisse", "walls": 2, "home_only": True},
+        "Pomerania and Posen": {"name": "Küstrin and Kolberg", "walls": 2, "home_only": True},
+    },
     "nations": [
         _nation("France", "#2c4f9e", {
             "Île-de-France and Picardy": 11, "Brabant and Flanders": 9, "Lombardy-Venetia": 8, "Aquitaine": 1,
@@ -511,6 +530,10 @@ EUROPE_1805_POLITICS = {
         "Prussia": {"capital": "Brandenburg", "army_drop": 0.5, "income": 1, "militia": 4, "cost": 3},
     },
 }
+# Scaled province points: the whole-unit values times 5, recruiting towns 2, the rest 1.
+EUROPE_1805["province_points"] = dict(
+    {t: 2 for t in EUROPE_1805["cities"]},
+    **{t: 5 * v for t, v in EUROPE_1805["province_values"].items() if v > 0})
 EUROPE_1805["nations"] += EUROPE_1805_REBELS
 EUROPE_1805["politics"] = EUROPE_1805_POLITICS
 

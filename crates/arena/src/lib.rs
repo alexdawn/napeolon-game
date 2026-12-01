@@ -317,6 +317,22 @@ pub fn scenario_setup(setup: &mut Value, state: &GameState, sc: &engine::scenari
             .map(|t| json!({"territory": t, "value": sc.value[t]}))
             .collect::<Vec<_>>());
         setup["home_income_per"] = json!(sc.home_income_per);
+        // Scaled province income: points per province (every one) and per home province held,
+        // and the points per unit.
+        if let Some(scale) = state.income_scale() {
+            setup["income_scale"] = json!(scale);
+            setup["province_points"] = json!((0..sc.points.len())
+                .map(|t| json!({"territory": t, "points": sc.points[t]}))
+                .collect::<Vec<_>>());
+            setup["home_points"] = json!(sc.def.home_points);
+        }
+    }
+    // Fortresses: walls per territory, and whether they count only for the home nation.
+    if r.fortresses {
+        setup["fortresses"] = json!((0..sc.walls.len())
+            .filter(|&t| sc.walls[t] > 0)
+            .map(|t| json!({"territory": t, "name": sc.fortress_names[t], "walls": sc.walls[t], "home_only": sc.walls_home_only[t]}))
+            .collect::<Vec<_>>());
     }
 }
 

@@ -1533,6 +1533,80 @@
     "Sardinia": 0
    },
    "home_income_per": 2,
+   "province_points": {
+    "Champagne and Lorraine": 2,
+    "Brittany and Normandy": 2,
+    "Provence and Corsica": 2,
+    "Northern England": 2,
+    "Ireland": 2,
+    "Bohemia": 5,
+    "Hungary": 5,
+    "Illyria": 2,
+    "East Prussia": 2,
+    "Silesia": 5,
+    "Lithuania": 2,
+    "Kyiv and Volhynia": 5,
+    "Crimea and the Steppe": 2,
+    "Andalusia": 2,
+    "Aragon and Catalonia": 2,
+    "Anatolia": 5,
+    "Serbia": 2,
+    "Macedonia": 2,
+    "Sweden": 5,
+    "Westphalia and Hanover": 5,
+    "Switzerland": 5,
+    "Sardinia": 2,
+    "Île-de-France and Picardy": 10,
+    "Holland": 5,
+    "Lombardy-Venetia": 5,
+    "Southern England": 10,
+    "Austria": 10,
+    "Brandenburg": 10,
+    "Saxony": 5,
+    "Warsaw": 5,
+    "Ingria": 10,
+    "Muscovy": 5,
+    "New Castile": 5,
+    "Portugal": 5,
+    "Rumelia": 10,
+    "Wallachia": 5,
+    "Denmark": 5,
+    "Bavaria": 5,
+    "Papal States": 5,
+    "Naples": 5
+   },
+   "home_points": 2,
+   "fortresses": {
+    "Switzerland": {
+     "name": "the Alps",
+     "walls": 3
+    },
+    "Bohemia": {
+     "name": "Theresienstadt and Olmütz",
+     "walls": 2,
+     "home_only": true
+    },
+    "Hungary": {
+     "name": "Komárom",
+     "walls": 2,
+     "home_only": true
+    },
+    "Saxony": {
+     "name": "Magdeburg",
+     "walls": 2,
+     "home_only": true
+    },
+    "Silesia": {
+     "name": "Glatz and Neisse",
+     "walls": 2,
+     "home_only": true
+    },
+    "Pomerania and Posen": {
+     "name": "Küstrin and Kolberg",
+     "walls": 2,
+     "home_only": true
+    }
+   },
    "nations": [
     {
      "name": "France",

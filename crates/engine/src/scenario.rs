@@ -46,10 +46,48 @@ pub struct ScenarioDef {
     /// this, rounded up (2: half an army per home province).
     #[serde(default = "two")]
     pub home_income_per: u32,
+    /// Fortresses and mountain strongholds (`scenario_rules.fortresses`, balance round):
+    /// territory name to its walls, extra defenders that every attack on it must get through.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fortresses: BTreeMap<String, FortressDef>,
+    /// Scaled province income (`scenario_rules.income_scale`, balance round): a province's
+    /// value in points (income points per unit = the scale). Provinces not listed are worth
+    /// `province_points_default`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub province_points: BTreeMap<String, u32>,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub province_points_default: u32,
+    /// Scaled province income: the home bonus in points per home province still held.
+    #[serde(default = "two", skip_serializing_if = "is_two_u32")]
+    pub home_points: u32,
 }
 
 fn two() -> u32 {
     2
+}
+
+fn is_one(x: &u32) -> bool {
+    *x == 1
+}
+
+fn is_two_u32(x: &u32) -> bool {
+    *x == 2
+}
+
+/// A fortress or mountain stronghold (`ScenarioDef::fortresses`). Its `walls` fight as that
+/// many extra defending infantry in every battle for the territory (blitz, attack, army
+/// battle, landing). They take the defender's hits first, are never lost for good (each
+/// battle starts with them whole) and never attack, move or eat.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FortressDef {
+    /// The fortress or the terrain, for logs and the UI ("Magdeburg", "the Alps").
+    pub name: String,
+    pub walls: u32,
+    /// The walls only count for the territory's home nation (a fortress line that a
+    /// conqueror can't use); otherwise for whoever holds it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub home_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -204,6 +242,13 @@ pub struct Scenario {
     /// shares its nation's home; this records the nation.
     pub home_of: Vec<PlayerId>,
     pub home_income_per: u32,
+    /// Per territory: walls, whether they count only for the home nation, and the name
+    /// (`ScenarioDef::fortresses`; 0 / false / "" elsewhere).
+    pub walls: Vec<u32>,
+    pub walls_home_only: Vec<bool>,
+    pub fortress_names: Vec<String>,
+    /// Per territory: value in points under `scenario_rules.income_scale`.
+    pub points: Vec<u32>,
 }
 
 impl Scenario {
@@ -354,6 +399,17 @@ impl Scenario {
             city[t] = true;
             city_names[t] = v.clone();
         }
+        let (mut walls, mut walls_home_only, mut fortress_names) = (vec![0u32; n], vec![false; n], vec![String::new(); n]);
+        for (k, f) in &def.fortresses {
+            let t = tid(k)? as usize;
+            walls[t] = f.walls;
+            walls_home_only[t] = f.home_only;
+            fortress_names[t] = f.name.clone();
+        }
+        let mut points = vec![def.province_points_default; n];
+        for (k, &v) in &def.province_points {
+            points[tid(k)? as usize] = v;
+        }
         let mut home_of = vec![PlayerId::MAX; n];
         for (p, h) in home.iter().enumerate() {
             if rebels[p] {
@@ -389,6 +445,10 @@ impl Scenario {
             city_names,
             home_of,
             home_income_per: def.home_income_per.max(1),
+            walls,
+            walls_home_only,
+            fortress_names,
+            points,
         })
     }
 }
