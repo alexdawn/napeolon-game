@@ -2054,6 +2054,7 @@ func _show_battle_result() -> void:
 	battle_view.show_battle(info)
 	battle_layer.set_meta("result", true)
 	battle_layer.remove_meta("watch")
+	levelup_layer.visible = false  # it opens once the result is closed
 	_battle_extra(false)
 	_clear(battle_box)
 	_battle_result_buttons()

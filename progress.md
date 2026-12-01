@@ -231,6 +231,84 @@ Checks: `cargo test -p strategy-godot` 17 pass; `tools/godot_check.sh` 238 + 187
 (new: preset picks Europe, join visibility, battle modal, BBCode, labels, points label, drag
 march, menu/confirm, save/load board equality, surrender plays on).
 
+## Phase 4 merge and playtest 2 (done, 2026-12-01)
+
+**Merge of `master` (phase 4 + treasury) into `godot`** (merge commit 070126f). Two conflicts:
+`crates/play/src/prompt.rs` (kept both sides: the Napoleonic `nap` fields and phase 4's `more`
+action list, both in `all_actions`), and `progress.md` (add/add: master's project snapshot
+first, then this file's godot progress). Everything else merged cleanly, including master's
+Godot replay reader changes for the 8 new events. All checks passed after the merge, before
+any new work.
+
+**Phase 4 for a human (play UI).**
+- Prompt (Rust): `groups` (every ship group, single ships too, with whole-group sail and
+  landing targets checked by the engine, fleet-battle odds for the group's fleets, typed landing
+  odds as an army battle with the armies that would join), `ShipInfo.group/marshal/units`,
+  `MarchInfo.embark`, `BattleInfo.landing` (no retreat), `treasury`. Test
+  `phase4_group_fields_match_rules` (random Europe games preferring naval actions: group targets
+  legal, every group action covered, embarks listed, landings seen as battles with no retreat).
+- UI: the client-side ship groups are replaced by the engine's: select a sea, pick one of its
+  groups (buttons), "Merge in" / "Merge all groups here" (`join_group`), "Split" per ship
+  (`split_ship`), click a ringed sea to sail (`move_group`), a coast to unload or land
+  (`unload_group`); loading stays per transport (`load`, infantry first). An army embarks from
+  its sheet ("⛵ Embark in …", room shown) or by clicking a green-ringed sea. Landings show in
+  the battle modal ("Landing at X", the landing party, joins from land, no retreat). "Bank the
+  rest (N) →" in placement; "Includes N from the treasury" under the points.
+- Replay board: ships keep their group and the marshal aboard (`ship_grouped`, `embarked`,
+  `army_landed`, `landing_started`, `marshal_lost_at_sea`); trail marks for `landing_started` /
+  `landing_ended` (a landing arrow with losses and ✓/✗) and `embarked` (a load arrow).
+- **AI landings in play:** the session runs master's agents, so greedy Britain now lands armies
+  (play_check: an all-AI Europe game sees landings by Britain; arena seed 3 has 23 landings,
+  most by Britain). The user's "GB does no naval invasion" was the branch predating phase 4.
+
+**Playtest 2, client side: all 15 done.**
+1. Sea zones as polygons: each sea's Voronoi cell over the map (`geometry.rs`
+   `voronoi_cells`), drawn under the land so only the water shows, in alternating blues with
+   faint edges; graph edges for seas are gone; dashed hints only where cells don't show a link
+   (Europe: 3 sea links, 3 coasts); a click on water picks its sea (`sea_cell_at`), as does a
+   click on a ship pill; selected / target seas are tinted and outlined.
+2. Level-up window ("Promotion!"): per marshal, +Movement (1 → 2 marches) or +Supply (train
+   +4 → +6), or "Decide later" (the side-panel buttons stay for the turn).
+3. Battle modal rebuilt (`battle_view.gd`): fixed title, subtitle, odds line, two fixed-width
+   side columns (4 rows, then "+N more"), a fixed-height rounds table with fixed columns, totals,
+   a note line and the buttons; nothing moves between rounds.
+4. New rounds animate: the numbers fade in, pop and count up, one round after another; the side
+   totals count down with a red flash.
+5. Separate tooltips: the counter (badge: units by type, in armies / garrison; army tag:
+   marshal, units by type, movement, supply, wins, spent) and the province (owner, region,
+   units, VP, income, forage, coasts).
+6./7. Army tags under the badge with the full name and size ("Masséna ⚔12"), several side by
+   side; spent ones darkened.
+8. New-game default AI: "MCTS (0.3 s)" (`mcts:time_ms=300`) is first in the presets.
+9. Armies at sea: their tag ("Ney ⚔9") right of their fleet's pill; the sea tooltip lists them.
+10. Rules window: `docs/rules-play.md`, a short player's guide (goal, a turn, armies and
+   garrisons, combat table, battles, joining, retreat, marshals, forage, ships, nations, keys);
+   classic and naval games still show `rules-naval.md`. Exported builds copy it.
+11. Log: once a battle is fought, its lines (march, joins, rounds) fold into one line
+   ("▸ ⚔ Victory: X taken · 3 rounds, losses 4 / 6"); clicking it unfolds them.
+12. Other seats' battles (and landings) play back in the battle modal, paced with the playback
+   speed (rounds animate, the result stays a moment, then it closes); "Continue", "Skip to my
+   turn" and a "Show AI battles" switch; off at Instant speed and when skipping. Human
+   defenders see "X held" / "X lost to Y".
+13. Parchment: a tileable noise texture multiplied over the fills and the sea (shape maps).
+14. Ship trails: a seat's ship moves that continue each other draw as one dashed path with one
+   arrowhead; past ship marks fade twice as fast; in playback a seat's run of ship moves (sail,
+   group, load, build) shows as one step.
+15. Income (I) and forage (G) layers colour provinces on a gradient (income cream → brown,
+   forage red → green), with a legend bottom left; one layer at a time.
+
+Also: the result banner says rounds, not turns.
+
+Not done (engine rule changes, by instruction): level-ups after the turn, slower level-ups,
+garrison battles like marshal battles, and the playtest-1 rule items.
+
+Limits: battle sides in watch mode come from the board before the battle (rows show starting
+strength; totals follow the rounds); defender joins are named by marshal only. The sea cells are
+plain Voronoi cells, so a sea's water can reach round a headland it doesn't touch in the map
+(the hints cover the links that matter).
+
+Try the screenshots: `$GODOT --path godot -s res://tools/play_shots.gd -- OUT_DIR [SEAT]`.
+
 ## Next steps
 
 - Windows export: `rustup target add x86_64-pc-windows-gnu`, mingw-w64, a `windows.*` line in
