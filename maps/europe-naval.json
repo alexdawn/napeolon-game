@@ -1596,13 +1596,13 @@
      "walls": 2,
      "home_only": true
     },
-    "Silesia": {
-     "name": "Glatz and Neisse",
+    "Champagne and Lorraine": {
+     "name": "Metz and Strasbourg",
      "walls": 2,
      "home_only": true
     },
-    "Pomerania and Posen": {
-     "name": "Küstrin and Kolberg",
+    "Brabant and Flanders": {
+     "name": "Lille",
      "walls": 2,
      "home_only": true
     }
@@ -2048,6 +2048,24 @@
       "sympathy": "Russia",
       "rebels": "Serbs",
       "armies": 2
+     },
+     "Wallachia": {
+      "score": 0.05,
+      "sympathy": "Russia",
+      "rebels": "Serbs",
+      "armies": 2
+     },
+     "Moldavia": {
+      "score": 0.05,
+      "sympathy": "Russia",
+      "rebels": "Serbs",
+      "armies": 2
+     },
+     "Greece": {
+      "score": 0.05,
+      "sympathy": "Russia",
+      "rebels": "Serbs",
+      "armies": 2
      }
     },
     "unrest": {
@@ -2094,8 +2112,12 @@
     ],
     "decay": {
      "Spain": {
-      "penalty": 1,
-      "cost": 4
+      "penalty": 3,
+      "cost": 15
+     },
+     "Ottomans": {
+      "penalty": 2,
+      "cost": 10
      }
     },
     "defeat_reform": {
@@ -2118,31 +2140,7 @@
      {
       "name": "the Third Coalition",
       "nations": [
-       "Britain",
-       "Austria"
-      ],
-      "rounds": 6
-     },
-     {
-      "name": "the Third Coalition",
-      "nations": [
-       "Britain",
-       "Russia"
-      ],
-      "rounds": 6
-     },
-     {
-      "name": "the Third Coalition",
-      "nations": [
        "Austria",
-       "Russia"
-      ],
-      "rounds": 6
-     },
-     {
-      "name": "the Treaty of Potsdam",
-      "nations": [
-       "Prussia",
        "Russia"
       ],
       "rounds": 6
@@ -2154,6 +2152,38 @@
        "Prussia"
       ],
       "rounds": 6
+     },
+     {
+      "name": "the Peace of Sistova",
+      "nations": [
+       "Austria",
+       "Ottomans"
+      ],
+      "rounds": 4
+     },
+     {
+      "name": "the Treaty of Potsdam",
+      "nations": [
+       "Prussia",
+       "Russia"
+      ],
+      "rounds": 6
+     },
+     {
+      "name": "the Peace of Basel",
+      "nations": [
+       "France",
+       "Prussia"
+      ],
+      "rounds": 6
+     },
+     {
+      "name": "the Treaty of San Ildefonso",
+      "nations": [
+       "France",
+       "Spain"
+      ],
+      "rounds": 4
      }
     ]
    }

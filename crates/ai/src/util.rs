@@ -291,6 +291,8 @@ mod nations_tests {
         let map = Arc::new(Map::load(std::path::Path::new(path)).unwrap());
         let n = map.scenario(None).unwrap().seats() as u8;
         let mut r = RulesConfig::preset("napoleonic-europe").unwrap();
+        // The tests switch the nation mechanics on one by one (the preset has them all on).
+        r.nations = Default::default();
         f(&mut r);
         GameState::new(map, Arc::new(r), n, 1)
     }

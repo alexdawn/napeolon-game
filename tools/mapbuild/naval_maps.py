@@ -412,14 +412,15 @@ EUROPE_1805 = {
     # walls fight as extra defending infantry in every battle for the territory.
     "fortresses": {
         "Switzerland": {"name": "the Alps", "walls": 3},
-        # Austria's fortresses: the Bohemian line (Theresienstadt, Josefstadt, Olmütz) and
-        # Komárom on the Danube. Prussia's: Magdeburg on the Elbe, the Silesian fortresses
-        # (Glatz, Neisse, Kosel), Küstrin and Stettin on the Oder, Kolberg and Graudenz.
+        # Fortress lines serve only their home nation (`home_only`): Austria's Bohemian line
+        # (Theresienstadt, Josefstadt, Olmütz) and Komárom on the Danube; Prussia's Magdeburg on
+        # the Elbe; France's Vauban belt (Metz and Strasbourg, Lille). Tried and dropped (too
+        # strong for Prussia, at Russia's cost): the Silesian fortresses, Küstrin and Kolberg.
         "Bohemia": {"name": "Theresienstadt and Olmütz", "walls": 2, "home_only": True},
         "Hungary": {"name": "Komárom", "walls": 2, "home_only": True},
         "Saxony": {"name": "Magdeburg", "walls": 2, "home_only": True},
-        "Silesia": {"name": "Glatz and Neisse", "walls": 2, "home_only": True},
-        "Pomerania and Posen": {"name": "Küstrin and Kolberg", "walls": 2, "home_only": True},
+        "Champagne and Lorraine": {"name": "Metz and Strasbourg", "walls": 2, "home_only": True},
+        "Brabant and Flanders": {"name": "Lille", "walls": 2, "home_only": True},
     },
     "nations": [
         _nation("France", "#2c4f9e", {
@@ -505,6 +506,11 @@ EUROPE_1805_POLITICS = {
         # The Tyrol (ceded to Bavaria in 1805) stands in the Bavaria territory.
         "Bavaria": {"score": 0.05, "sympathy": "Austria", "rebels": "Tyroleans", "armies": 2},
         "Serbia": {"score": 0.05, "sympathy": "Russia", "rebels": "Serbs", "armies": 2},
+        # Balance round: the Danubian principalities (under Russian occupation 1806-12) and
+        # Greece also lean to Russia (Russia-Ottoman friction).
+        "Wallachia": {"score": 0.05, "sympathy": "Russia", "rebels": "Serbs", "armies": 2},
+        "Moldavia": {"score": 0.05, "sympathy": "Russia", "rebels": "Serbs", "armies": 2},
+        "Greece": {"score": 0.05, "sympathy": "Russia", "rebels": "Serbs", "armies": 2},
     },
     # Britain's unrest under the generic system: +1 a turn, +1 more as income leader or when
     # not holding all home (the larger, or both with `nations.unrest_add`), +1 more with French
@@ -521,8 +527,11 @@ EUROPE_1805_POLITICS = {
         "Spain": {"France": 0.2},
     },
     "subsidisers": ["Britain"],
-    # Spain's Bourbon decay: an income penalty until reformed (like Russia and the Ottomans).
-    "decay": {"Spain": {"penalty": 1, "cost": 4}},
+    # Edge-nation decay: an income penalty until reformed (like Russia's and the Ottomans' own
+    # reforms). Spain's Bourbon decay (phase 5b: 1 for 4; balance round: 3 for 15, more than two
+    # turns' income, so it must save with the treasury) and the Ottomans' Janissary decay
+    # (balance round: 2 for 10, after their Nizam-i Cedid reform).
+    "decay": {"Spain": {"penalty": 3, "cost": 15}, "Ottomans": {"penalty": 2, "cost": 10}},
     # Reform after defeat (Prussia after Jena, Austria after 1805): unlocked by losing the
     # capital or half the starting armies.
     "defeat_reform": {
@@ -530,15 +539,18 @@ EUROPE_1805_POLITICS = {
         "Prussia": {"capital": "Brandenburg", "army_drop": 0.5, "income": 1, "militia": 4, "cost": 3},
     },
     # Treaties (`nations.treaties`; balance round): pairs at peace through round `rounds`
-    # (no attacks, marches or landings on each other). The Third Coalition (Britain, Austria,
-    # Russia, 1805), the Treaty of Potsdam (Prussia and Russia, November 1805), and the German
-    # powers' truce (Austria and Prussia; Basel 1795 kept Prussia out of the wars until 1806).
+    # (no attacks, marches or landings on each other). The Third Coalition (Austria and Russia,
+    # 1805); the Treaty of Potsdam (Prussia and Russia, November 1805); the German truce (Austria and Prussia: Basel 1795 kept Prussia out of the wars
+    # until 1806); the Peace of Sistova (Austria and the Ottomans, 1791: they did not fight
+    # again in this era); Prussia's neutrality toward France (Basel, then Schönbrunn, 1805);
+    # and France's alliance with Spain (San Ildefonso, 1796, until 1808).
     "treaties": [
-        {"name": "the Third Coalition", "nations": ["Britain", "Austria"], "rounds": 6},
-        {"name": "the Third Coalition", "nations": ["Britain", "Russia"], "rounds": 6},
         {"name": "the Third Coalition", "nations": ["Austria", "Russia"], "rounds": 6},
-        {"name": "the Treaty of Potsdam", "nations": ["Prussia", "Russia"], "rounds": 6},
         {"name": "the German truce", "nations": ["Austria", "Prussia"], "rounds": 6},
+        {"name": "the Peace of Sistova", "nations": ["Austria", "Ottomans"], "rounds": 4},
+        {"name": "the Treaty of Potsdam", "nations": ["Prussia", "Russia"], "rounds": 6},
+        {"name": "the Peace of Basel", "nations": ["France", "Prussia"], "rounds": 6},
+        {"name": "the Treaty of San Ildefonso", "nations": ["France", "Spain"], "rounds": 4},
     ],
 }
 # Scaled province points: the whole-unit values times 5, recruiting towns 2, the rest 1.
