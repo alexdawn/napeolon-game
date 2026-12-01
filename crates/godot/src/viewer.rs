@@ -126,6 +126,7 @@ pub fn marks(r: &Replay, pos: usize) -> Vec<Mark> {
         let ak = kind_of(a);
         let p = st.player;
         let mut atk: Option<usize> = None;
+        let mut landing: Option<usize> = None;
         if matches!(ak, "attack" | "blitz") {
             if let (Some(f), Some(t)) = (u(a, "from"), u(a, "to")) {
                 let k = get(&mut out, Mark::new("attack", p, f as u16, t as u16, false, false));
@@ -153,6 +154,12 @@ pub fn marks(r: &Replay, pos: usize) -> Vec<Mark> {
                         let k = get(&mut out, Mark::new("place", pl, t as u16, t as u16, false, false));
                         touch(&mut out[k], line);
                         out[k].total += u(e, "count").unwrap_or(0) as u32;
+                    }
+                }
+                "battle" if e.get("landing").and_then(Value::as_bool) == Some(true) => {
+                    if let Some(k) = landing {
+                        out[k].attacker_losses += u(e, "attacker_losses").unwrap_or(0) as u32;
+                        out[k].defender_losses += u(e, "defender_losses").unwrap_or(0) as u32;
                     }
                 }
                 "battle" => {
@@ -247,6 +254,30 @@ pub fn marks(r: &Replay, pos: usize) -> Vec<Mark> {
                     out[k].defender_losses += u(e, "defender_losses").unwrap_or(0) as u32;
                     out[k].conquered |= e.get("conquered").and_then(Value::as_bool) == Some(true);
                     out[k].moved += (u(e, "count").unwrap_or(0) as u32).saturating_sub(u(e, "attacker_losses").unwrap_or(0) as u32);
+                }
+                // Phase 4: a landing fought as an army battle (rounds follow as `battle` with
+                // `landing: true`), and marshals embarking with their armies.
+                "landing_started" => {
+                    let (Some(t), Some(z)) = (u(e, "to"), u(e, "zone")) else { continue };
+                    let k = get(&mut out, Mark::new("landing", pl, z as u16, t as u16, true, false));
+                    touch(&mut out[k], line);
+                    out[k].count += 1;
+                    out[k].total += u(e, "count").unwrap_or(0) as u32;
+                    landing = Some(k);
+                }
+                "landing_ended" => {
+                    if let Some(k) = landing {
+                        out[k].conquered |= e.get("conquered").and_then(Value::as_bool) == Some(true);
+                        out[k].moved += u(e, "landed").unwrap_or(0) as u32;
+                    }
+                }
+                "embarked" => {
+                    let Some(f) = u(e, "from") else { continue };
+                    let first = e.get("ships").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_u64);
+                    let Some(z) = ship_zone(&board, first) else { continue };
+                    let k = get(&mut out, Mark::new("load", pl, f as u16, z, false, true));
+                    touch(&mut out[k], line);
+                    out[k].total += u(e, "count").unwrap_or(0) as u32;
                 }
                 "ship_built" => {
                     let Some(z) = u(e, "zone") else { continue };

@@ -37,6 +37,9 @@ pub struct MarchInfo {
     pub supply: u8,
     pub wins: u32,
     pub to: Vec<MarchTo>,
+    /// Phase 4: ship groups the army may embark on (one ship of each group, for `embark`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub embark: Vec<engine::ShipId>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -91,6 +94,18 @@ pub struct BattleInfo {
     pub join: Vec<BattleArmy>,
     /// `battle` phase: press on or retreat; `join` phase: join or start the fight.
     pub can_retreat: bool,
+    /// A landing from the sea (phase 4): fought to the end, no retreat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landing: Option<BattleLanding>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct BattleLanding {
+    pub zone: engine::SeaId,
+    /// Marshals landing with their armies (the first leads).
+    pub marshals: Vec<MarshalId>,
+    /// Units of the landing party still in the battle.
+    pub units: u32,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -216,7 +231,20 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
                         to.push(MarchTo { to: t, attack: true, odds: Some(MarchOdds { attackers: a, defenders: d, p_win: r4(p_win) }), attrition: 0 });
                     }
                 }
-                if !to.is_empty() {
+                let mut embark: Vec<engine::ShipId> = Vec::new();
+                let mut groups_seen: Vec<(engine::SeaId, engine::ShipId)> = Vec::new();
+                if s.naval_battles() {
+                    for sh in s.ships.iter().filter(|sh| sh.owner == p) {
+                        if groups_seen.contains(&(sh.zone, sh.group)) {
+                            continue;
+                        }
+                        if ok(Action::Embark { marshal: m.id, ship: sh.id }) {
+                            groups_seen.push((sh.zone, sh.group));
+                            embark.push(sh.id);
+                        }
+                    }
+                }
+                if !to.is_empty() || !embark.is_empty() {
                     out.marches.push(MarchInfo {
                         marshal: m.id,
                         from,
@@ -227,6 +255,7 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
                         supply: m.supply,
                         wins: m.wins,
                         to,
+                        embark,
                     });
                 }
             }
@@ -262,7 +291,12 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
             } else {
                 Vec::new()
             },
-            can_retreat: s.phase == Phase::Battle,
+            can_retreat: s.phase == Phase::Battle && b.landing.is_none(),
+            landing: b.landing.as_ref().map(|l| BattleLanding {
+                zone: l.zone,
+                marshals: l.armies.iter().map(|a| a.0).collect(),
+                units: units::total(&l.total()),
+            }),
         });
     }
     if placing && s.scenario.is_some() {

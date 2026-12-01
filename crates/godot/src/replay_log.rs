@@ -75,6 +75,8 @@ pub fn board_view(r: &Replay, pos: usize, b: &Board) -> VarDictionary {
         put(&mut s, "kind", gs(&sh.kind));
         put(&mut s, "zone", (sh.zone as i64).to_variant());
         put(&mut s, "cargo", (sh.cargo as i64).to_variant());
+        put(&mut s, "group", (sh.group as i64).to_variant());
+        put(&mut s, "marshal", sh.marshal.map_or(-1, |m| m as i64).to_variant());
         ships.push(&s.to_variant());
     }
     put(&mut d, "ships", ships.to_variant());

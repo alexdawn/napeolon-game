@@ -3,7 +3,8 @@
 
 use engine::cards::{self, Card, CardBonus};
 use engine::rules::FortifyMode;
-use engine::{Action, BattleOdds, GameState, Phase, PlayerId, SeaId, ShipId, ShipKind, TerritoryId};
+use engine::units::Kinds;
+use engine::{Action, BattleOdds, GameState, MarshalId, Phase, PlayerId, SeaId, ShipId, ShipKind, TerritoryId};
 use serde::Serialize;
 use std::sync::OnceLock;
 
@@ -45,6 +46,35 @@ pub struct Prompt {
     /// objects.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<Action>,
+    /// Ship groups (attack phase): each group's `move_group` and `unload_group` targets with
+    /// odds, from `more`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<GroupInfo>,
+    /// Treasury rule on: the seat's banked points (already part of `pool` in its turn).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub treasury: Option<u32>,
+}
+
+/// One ship group of the prompted seat (phase 4): ships of one owner in one sea sharing a
+/// `group`, which `move_group` moves together.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct GroupInfo {
+    pub group: ShipId,
+    pub zone: SeaId,
+    pub ships: Vec<ShipId>,
+    pub fleets: u32,
+    pub transports: u32,
+    pub cargo: u32,
+    /// Marshals aboard (their armies are on the group's transports).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub marshals: Vec<MarshalId>,
+    pub moves_left: u8,
+    /// `move_group` targets (with battle odds for the group's fleets).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<ShipMove>,
+    /// `unload_group` targets: every loaded transport lands at once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unload: Vec<UnloadTo>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -72,6 +102,14 @@ pub struct ShipInfo {
     pub ship: ShipId,
     pub kind: ShipKind,
     pub zone: SeaId,
+    /// The ship's group (phase 4; a new ship is its own group).
+    pub group: ShipId,
+    /// A marshal's army transport: the marshal aboard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marshal: Option<MarshalId>,
+    /// Cargo by type, with unit types.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub units: Option<Kinds>,
     pub cargo: u32,
     /// Transport capacity (0 for fleets).
     pub capacity: u32,
@@ -140,6 +178,32 @@ pub struct Landing {
     pub p_win: f64,
     /// Expected survivors of the landed armies (whether or not the landing wins).
     pub expected_left: f64,
+    /// Landings as army battles: both sides by type if every land army in reach joins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attacker_kinds: Option<Kinds>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defender_kinds: Option<Kinds>,
+}
+
+/// Odds of landing `party` on `to`: an army battle (typed, with the land armies that would
+/// join) when landings are battles, else the classic one-shot assault.
+fn landing_odds(s: &GameState, party: Kinds, to: TerritoryId) -> Landing {
+    if s.naval_battles() {
+        let (a, d) = s.preview_landing(party, to);
+        let (na, nd) = (engine::units::total(&a), engine::units::total(&d));
+        Landing {
+            attackers: na,
+            defenders: nd,
+            p_win: r4(engine::units::p_win(&a, &d, true)),
+            expected_left: r4(battle_odds().expected_survivors(na, nd.max(1)).0),
+            attacker_kinds: Some(a),
+            defender_kinds: Some(d),
+        }
+    } else {
+        let (n, d) = (engine::units::total(&party), s.armies[to as usize]);
+        let o = battle_odds();
+        Landing { attackers: n, defenders: d, p_win: r4(o.p_win(n, d)), expected_left: r4(o.expected_survivors(n, d).0), attacker_kinds: None, defender_kinds: None }
+    }
 }
 
 pub(crate) fn battle_odds() -> &'static BattleOdds {
@@ -210,12 +274,20 @@ pub fn fleet_battle_outcome(a: u32, d: u32, p: f64) -> (Vec<f64>, f64) {
 /// Odds of the current player's fleet moving into `z` (where it is not yet): the engine fights
 /// each enemy with fleets there in seat order, with all our fleets in the sea.
 fn fleet_battle(s: &GameState, z: SeaId, p: PlayerId) -> Option<FleetBattle> {
+    fleet_battle_n(s, z, p, 1)
+}
+
+/// `fleet_battle` with `extra` fleets of ours sailing in (a group's fleets).
+fn fleet_battle_n(s: &GameState, z: SeaId, p: PlayerId, extra: u32) -> Option<FleetBattle> {
     let fleets = |q: PlayerId| s.ships.iter().filter(|sh| sh.zone == z && sh.owner == q && sh.kind == ShipKind::Fleet).count() as u32;
     let enemies: Vec<u32> = (0..s.num_players).filter(|&q| q != p).map(fleets).filter(|&d| d > 0).collect();
     if enemies.is_empty() {
         return None;
     }
-    let a0 = fleets(p) + 1;
+    let a0 = fleets(p) + extra;
+    if a0 == 0 {
+        return None;
+    }
     let hit = (7.0 - s.rules.naval.fleet_hit as f64).clamp(0.0, 6.0) / 6.0;
     // dist[k] = P(k of our fleets left) before the next enemy.
     let mut dist = vec![0.0; a0 as usize + 1];
@@ -275,6 +347,54 @@ fn build_info(s: &GameState, p: PlayerId) -> Option<BuildInfo> {
     })
 }
 
+/// The seat's ship groups with their `move_group` / `unload_group` targets from `more`.
+fn group_infos(s: &GameState, p: PlayerId, more: &[Action]) -> Vec<GroupInfo> {
+    let mut out: Vec<GroupInfo> = Vec::new();
+    for sh in s.ships.iter().filter(|sh| sh.owner == p) {
+        if out.iter().any(|g| g.zone == sh.zone && g.group == sh.group) {
+            continue;
+        }
+        let ships = s.group_of(sh.id);
+        let members: Vec<&engine::naval::Ship> = ships.iter().filter_map(|&i| s.ship(i)).collect();
+        let fleets = members.iter().filter(|x| x.kind == ShipKind::Fleet).count() as u32;
+        let mut marshals: Vec<MarshalId> = members.iter().filter_map(|x| x.marshal).collect();
+        marshals.dedup();
+        let mut moves = Vec::new();
+        let mut unload = Vec::new();
+        for a in more {
+            match *a {
+                Action::MoveGroup { ship, to } if ships.contains(&ship) && !moves.iter().any(|m: &ShipMove| m.to == to) => {
+                    let battle = if fleets > 0 { fleet_battle_n(s, to, p, fleets) } else { None };
+                    let sinks = if fleets > 0 { enemy_transports(s, to, p) } else { 0 };
+                    moves.push(ShipMove { to, battle, sinks });
+                }
+                Action::UnloadGroup { ship, to } if ships.contains(&ship) && !unload.iter().any(|u: &UnloadTo| u.to == to) => {
+                    let party = members.iter().filter(|x| x.loaded_turn != s.turn).fold([0; 3], |mut k, x| {
+                        engine::units::add(&mut k, &x.units);
+                        k
+                    });
+                    let landing = (s.owner[to as usize] != p).then(|| landing_odds(s, party, to));
+                    unload.push(UnloadTo { to, landing });
+                }
+                _ => {}
+            }
+        }
+        out.push(GroupInfo {
+            group: sh.group,
+            zone: sh.zone,
+            fleets,
+            transports: members.len() as u32 - fleets,
+            cargo: members.iter().map(|x| x.cargo).sum(),
+            marshals,
+            moves_left: s.group_moves(sh.id),
+            ships,
+            moves,
+            unload,
+        });
+    }
+    out
+}
+
 /// The seat's ships; with `options`, what each can do now (mirrors `GameState::check`).
 fn ship_infos(s: &GameState, p: PlayerId, options: bool) -> Vec<ShipInfo> {
     let cap = s.rules.naval.transport_capacity;
@@ -287,6 +407,9 @@ fn ship_infos(s: &GameState, p: PlayerId, options: bool) -> Vec<ShipInfo> {
                 ship: sh.id,
                 kind: sh.kind,
                 zone: sh.zone,
+                group: sh.group,
+                marshal: sh.marshal,
+                units: s.units_on().then_some(sh.units),
                 cargo: sh.cargo,
                 capacity: if transport { cap } else { 0 },
                 moves_left: sh.moves_left,
@@ -312,16 +435,15 @@ fn ship_infos(s: &GameState, p: PlayerId, options: bool) -> Vec<ShipInfo> {
                     if s.check(&Action::Unload { ship: sh.id, to: t }).is_err() {
                         continue;
                     }
-                    let landing = (s.owner[t as usize] != p).then(|| {
-                        let d = s.armies[t as usize];
-                        let o = battle_odds();
-                        Landing {
-                            attackers: sh.cargo,
-                            defenders: d,
-                            p_win: r4(o.p_win(sh.cargo, d)),
-                            expected_left: r4(o.expected_survivors(sh.cargo, d).0),
-                        }
-                    });
+                    // An army's transport lands the whole army.
+                    let party = match sh.marshal {
+                        Some(m) => s.ships.iter().filter(|x| x.marshal == Some(m)).fold([0; 3], |mut k, x| {
+                            engine::units::add(&mut k, &x.units);
+                            k
+                        }),
+                        None => sh.units,
+                    };
+                    let landing = (s.owner[t as usize] != p).then(|| landing_odds(s, party, t));
                     info.unload.push(UnloadTo { to: t, landing });
                 }
             }
@@ -471,6 +593,8 @@ impl Prompt {
             can_end: None,
             nap: crate::napoleonic::build(s, p),
             more: Vec::new(),
+            groups: Vec::new(),
+            treasury: s.rules.treasury.enabled.then(|| s.treasury.get(p as usize).copied().unwrap_or(0)),
         };
         if s.current == p {
             out.more = s
@@ -492,6 +616,9 @@ impl Prompt {
         }
         if s.phase != Phase::SetupPlace && s.phase != Phase::GameOver {
             out.ships = ship_infos(s, p, s.phase == Phase::Attack);
+        }
+        if s.phase == Phase::Attack && s.current == p {
+            out.groups = group_infos(s, p, &out.more);
         }
         let owned: Vec<TerritoryId> = s.owned_by(p).collect();
         match s.phase {
@@ -753,6 +880,100 @@ mod tests {
             assert!(seen.contains(k), "never saw {k}: {seen:?}");
         }
         eprintln!("napoleonic prompt features seen: {seen:?}");
+    }
+
+    /// Phase 4 on the Europe scenario: the group fields only offer legal `move_group` /
+    /// `unload_group` targets, every group action in `more` is covered by a group, the
+    /// treasury shows, and random play that prefers naval actions reaches embarking, group
+    /// moves and landings fought as army battles (with `battle.landing` set and no retreat).
+    #[test]
+    fn phase4_group_fields_match_rules() {
+        let europe = load("europe-naval.json");
+        let rules = Arc::new(RulesConfig::preset("napoleonic-europe").unwrap());
+        let seats = europe.scenario(rules.scenario.as_deref()).unwrap().seats() as u8;
+        let mut seen = HashSet::new();
+        for seed in 0..6u64 {
+            let mut s = GameState::new(europe.clone(), rules.clone(), seats, seed * 13 + 1);
+            let mut dice = RngDice::for_game(seed);
+            let mut rng = engine::Rng::new(seed + 77);
+            let mut steps = 0;
+            while !s.is_over() && steps < 4000 {
+                let p = Prompt::new(&s, s.current);
+                assert!(p.treasury.is_some());
+                for g in &p.groups {
+                    for m in &g.moves {
+                        s.check(&Action::MoveGroup { ship: g.ships[0], to: m.to }).unwrap();
+                    }
+                    for u in &g.unload {
+                        s.check(&Action::UnloadGroup { ship: g.ships[0], to: u.to }).unwrap();
+                        if let Some(l) = &u.landing {
+                            assert!((0.0..=1.0).contains(&l.p_win));
+                            seen.insert("landing_odds");
+                        }
+                    }
+                }
+                for a in &p.more {
+                    match *a {
+                        Action::MoveGroup { ship, to } => {
+                            assert!(p.groups.iter().any(|g| g.ships.contains(&ship) && g.moves.iter().any(|m| m.to == to)));
+                            seen.insert("move_group");
+                        }
+                        Action::UnloadGroup { ship, to } => {
+                            assert!(p.groups.iter().any(|g| g.ships.contains(&ship) && g.unload.iter().any(|u| u.to == to)));
+                        }
+                        Action::Embark { marshal, ship } => {
+                            let g = s.group_of(ship);
+                            assert!(p.nap.marches.iter().any(|m| m.marshal == marshal && m.embark.iter().any(|x| g.contains(x))),
+                                "embark {marshal} onto {ship} not in the marches");
+                            seen.insert("embark");
+                        }
+                        Action::Bank => {
+                            seen.insert("bank");
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(b) = &p.nap.battle {
+                    if b.landing.is_some() {
+                        assert!(!b.can_retreat);
+                        seen.insert("landing_battle");
+                    }
+                }
+                for m in &p.nap.marches {
+                    for &ship in &m.embark {
+                        s.check(&Action::Embark { marshal: m.marshal, ship }).unwrap();
+                    }
+                }
+                if p.groups.iter().any(|g| !g.marshals.is_empty()) {
+                    seen.insert("army_at_sea");
+                }
+                let all = p.all_actions();
+                let pref = |f: &dyn Fn(&Action) -> bool| -> Vec<Action> { all.iter().copied().filter(|a| f(a)).collect() };
+                let unloads = pref(&|a| matches!(a, Action::UnloadGroup { .. } | Action::Unload { .. }));
+                let embarks = pref(&|a| matches!(a, Action::Embark { .. }));
+                let sails = pref(&|a| matches!(a, Action::MoveGroup { .. }));
+                let builds = pref(&|a| matches!(a, Action::Build { ship_kind: ShipKind::Transport, .. }));
+                let pick = if !unloads.is_empty() && rng.below(10) < 8 {
+                    unloads[rng.below(unloads.len() as u32) as usize]
+                } else if !embarks.is_empty() && rng.below(10) < 8 {
+                    embarks[rng.below(embarks.len() as u32) as usize]
+                } else if !sails.is_empty() && rng.below(10) < 6 {
+                    sails[rng.below(sails.len() as u32) as usize]
+                } else if !builds.is_empty() && rng.below(10) < 6 {
+                    builds[rng.below(builds.len() as u32) as usize]
+                } else if s.phase == Phase::Join {
+                    Action::ContinueBattle
+                } else {
+                    all[rng.below(all.len() as u32) as usize]
+                };
+                s.apply(pick, &mut dice, &mut ()).unwrap();
+                steps += 1;
+            }
+        }
+        eprintln!("phase 4 prompt features seen: {seen:?}");
+        for k in ["move_group", "embark", "bank", "landing_odds", "landing_battle", "army_at_sea"] {
+            assert!(seen.contains(k), "never saw {k}: {seen:?}");
+        }
     }
 
     /// Playtest report: "joined with a marshal from another territory, nothing happened". On

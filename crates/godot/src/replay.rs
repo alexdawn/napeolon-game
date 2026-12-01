@@ -117,6 +117,9 @@ pub struct ShipState {
     pub kind: String,
     pub zone: u16,
     pub cargo: u32,
+    /// Phase 4: the ship's group, and the marshal whose army it carries.
+    pub group: u32,
+    pub marshal: Option<u32>,
 }
 
 /// The board at one position. Unit types (`cavalry`, `artillery`) are empty without them;
@@ -323,6 +326,8 @@ impl Board {
                 kind: if s(sh, "kind") == "fleet" { "fleet".into() } else { "transport".into() },
                 zone: u(sh, "zone").unwrap_or(0) as u16,
                 cargo: u(sh, "cargo").unwrap_or(0) as u32,
+                group: u(sh, "group").or(u(sh, "id")).unwrap_or(0) as u32,
+                marshal: u(sh, "marshal").map(|m| m as u32),
             });
         }
         let marshals = setup.get("marshals").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -515,6 +520,8 @@ impl Board {
                 kind: if matches!(ship_kind, engine::ShipKind::Fleet) { "fleet".into() } else { "transport".into() },
                 zone: *zone,
                 cargo: 0,
+                group: *ship,
+                marshal: None,
             }),
             Event::Loaded { ship, from, count, units, .. } if ok(*from) => {
                 sub(&mut self.armies[*from as usize], *count);
@@ -546,6 +553,12 @@ impl Board {
             Event::LandingStarted { ships, .. } => {
                 for sh in self.ships.iter_mut().filter(|x| ships.contains(&x.id)) {
                     sh.cargo = 0;
+                    sh.marshal = None;
+                }
+            }
+            Event::ShipGrouped { ship, group, .. } => {
+                if let Some(sh) = self.ships.iter_mut().find(|x| x.id == *ship) {
+                    sh.group = *group;
                 }
             }
             Event::LandingEnded { to, conquered: true, landed, units, .. } if ok(*to) => {
@@ -555,7 +568,10 @@ impl Board {
                     self.artillery[*to as usize] = k[2];
                 }
             }
-            Event::Embarked { marshal, count, .. } => {
+            Event::Embarked { marshal, count, ships, .. } => {
+                for sh in self.ships.iter_mut().filter(|x| ships.contains(&x.id)) {
+                    sh.marshal = Some(*marshal as u32);
+                }
                 if let Some(m) = self.marshal_mut(*marshal) {
                     m["territory"] = Value::Null;
                     m["aboard"] = Value::from(true);
@@ -563,6 +579,9 @@ impl Board {
                 }
             }
             Event::ArmyLanded { marshal, to, count, units, .. } => {
+                for sh in self.ships.iter_mut().filter(|x| x.marshal == Some(*marshal as u32)) {
+                    sh.marshal = None;
+                }
                 if let Some(m) = self.marshal_mut(*marshal) {
                     m["territory"] = Value::from(*to);
                     m["aboard"] = Value::from(false);
@@ -576,6 +595,9 @@ impl Board {
                 }
             }
             Event::MarshalLostAtSea { marshal, .. } => {
+                for sh in self.ships.iter_mut().filter(|x| x.marshal == Some(*marshal as u32)) {
+                    sh.marshal = None;
+                }
                 if let Some(m) = self.marshal_mut(*marshal) {
                     m["territory"] = Value::Null;
                     m["aboard"] = Value::from(false);
