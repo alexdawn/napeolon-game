@@ -40,6 +40,45 @@ pub struct ArmyBattle {
     /// The defending marshal credited with a defensive win.
     pub defending_marshal: Option<MarshalId>,
     pub rounds: u32,
+    /// A landing from the sea (battle ruleset): the landing party fights from its ships. It
+    /// can't retreat, so the battle is fought to the end once it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing: Option<LandingParty>,
+}
+
+/// The units landing from the sea in an army battle (`ArmyBattle::landing`). They have left
+/// their ships (whose cargo is now empty) and stand on no territory until the battle ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandingParty {
+    pub zone: crate::map::SeaId,
+    /// The transports they came from (survivors who can't move in go back aboard).
+    pub ships: Vec<crate::naval::ShipId>,
+    /// Garrison units (not in an army) still in the battle, by type.
+    pub units: Kinds,
+    /// Armies landing with their marshals, and their units still in the battle (the first,
+    /// the largest, leads the landing).
+    pub armies: Vec<(MarshalId, Kinds)>,
+}
+
+impl LandingParty {
+    /// Every unit of the party still in the battle.
+    pub fn total(&self) -> Kinds {
+        let mut k = self.units;
+        for (_, a) in &self.armies {
+            crate::units::add(&mut k, a);
+        }
+        k
+    }
+}
+
+impl ArmyBattle {
+    /// The marshal leading the attack: the landing's lead army, else the first attacker.
+    pub fn lead(&self) -> Option<MarshalId> {
+        match &self.landing {
+            Some(l) => l.armies.first().map(|a| a.0),
+            None => self.attackers.first().map(|a| a.0),
+        }
+    }
 }
 
 /// A marshal's two skills, levelled by battles won.
@@ -78,6 +117,10 @@ pub struct Marshal {
     /// While lost: owner's turns until the marshal returns (`u8::MAX` = never, owner
     /// eliminated).
     pub away: u8,
+    /// At sea with his army aboard transports (`Action::Embark`; `territory` is `None`, the
+    /// army is the cargo of the ships whose `marshal` is this one).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aboard: bool,
 }
 
 fn is_zero(v: &u32) -> bool {

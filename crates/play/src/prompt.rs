@@ -40,6 +40,11 @@ pub struct Prompt {
     /// under the classic and naval rules).
     #[serde(flatten)]
     pub nap: crate::napoleonic::Napoleonic,
+    /// Ship groups and the treasury (phase 4): the legal `move_group`, `join_group`,
+    /// `split_ship`, `unload_group`, `embark`, `load_units` and `bank` actions, as action
+    /// objects.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<Action>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -296,13 +301,17 @@ fn ship_infos(s: &GameState, p: PlayerId, options: bool) -> Vec<ShipInfo> {
             if transport && !sh.moved && sh.cargo < cap {
                 for &t in s.map.sea_coasts(sh.zone) {
                     let a = s.armies[t as usize];
-                    if s.owner[t as usize] == p && a >= 2 {
-                        info.load.push(LoadFrom { from: t, max: (cap - sh.cargo).min(a - 1) });
+                    let free = if s.marshals_on() { engine::units::total(&s.load_kinds(t)) } else { a.saturating_sub(1) };
+                    if s.owner[t as usize] == p && free >= 1 && sh.marshal.is_none() {
+                        info.load.push(LoadFrom { from: t, max: (cap - sh.cargo).min(free) });
                     }
                 }
             }
             if transport && sh.cargo > 0 && sh.loaded_turn != s.turn {
                 for &t in s.map.sea_coasts(sh.zone) {
+                    if s.check(&Action::Unload { ship: sh.id, to: t }).is_err() {
+                        continue;
+                    }
                     let landing = (s.owner[t as usize] != p).then(|| {
                         let d = s.armies[t as usize];
                         let o = battle_odds();
@@ -461,7 +470,26 @@ impl Prompt {
             ships: Vec::new(),
             can_end: None,
             nap: crate::napoleonic::build(s, p),
+            more: Vec::new(),
         };
+        if s.current == p {
+            out.more = s
+                .legal_actions()
+                .into_iter()
+                .filter(|a| {
+                    matches!(
+                        a,
+                        Action::MoveGroup { .. }
+                            | Action::JoinGroup { .. }
+                            | Action::SplitShip { .. }
+                            | Action::UnloadGroup { .. }
+                            | Action::Embark { .. }
+                            | Action::LoadUnits { .. }
+                            | Action::Bank
+                    )
+                })
+                .collect();
+        }
         if s.phase != Phase::SetupPlace && s.phase != Phase::GameOver {
             out.ships = ship_infos(s, p, s.phase == Phase::Attack);
         }
@@ -594,6 +622,7 @@ impl Prompt {
             v.extend(sh.moves.iter().map(|m| Action::MoveShip { ship: sh.ship, to: m.to }));
             v.extend(sh.unload.iter().map(|u| Action::Unload { ship: sh.ship, to: u.to }));
         }
+        v.extend(self.more.iter().copied());
         if let Some(o) = &self.occupy {
             v.extend((o.min..=o.max).map(|count| Action::Occupy { count }));
             if let Some(k) = &o.kinds {

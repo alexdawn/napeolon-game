@@ -87,7 +87,7 @@ fn trade_zones_pay_their_controller() {
     // A French fleet in the Channel contests it: nobody gains it.
     let id = s.next_ship_id;
     s.next_ship_id += 1;
-    s.ships.push(Ship { id, owner: france, kind: ShipKind::Fleet, zone: channel, cargo: 0, moves_left: 0, moved: false, loaded_turn: 0 });
+    s.ships.push(Ship::new(id, france, ShipKind::Fleet, channel));
     assert_eq!(s.zone_controller(channel), None);
     assert_eq!(s.trade_income(britain), 2);
     assert_eq!(s.trade_income(france), 0);
@@ -100,7 +100,7 @@ fn trade_zones_pay_their_controller() {
     let atlantic = sid(&s, "North Atlantic");
     s.ships.retain(|x| x.zone != atlantic);
     let id = s.next_ship_id;
-    s.ships.push(Ship { id, owner: spain, kind: ShipKind::Fleet, zone: atlantic, cargo: 0, moves_left: 0, moved: false, loaded_turn: 0 });
+    s.ships.push(Ship::new(id, spain, ShipKind::Fleet, atlantic));
     assert_eq!(s.zone_controller(atlantic), Some(spain));
     assert_eq!(s.trade_income(spain), 1);
     // Income includes it.
@@ -695,27 +695,38 @@ fn city_recruiting_places_only_in_cities_at_double_cost_away() {
 
 #[test]
 fn an_unspendable_pool_is_lost_under_city_recruiting() {
-    let mut s = economy(|r| r.scenario_rules.city_recruiting = true);
-    let mut dice = RngDice::for_game(3);
-    // Sweden without Stockholm holds no city: its pool is lost and it goes to attacking.
-    let sweden = seat(&s, "Sweden");
-    let russia = seat(&s, "Russia");
-    give(&mut s, "Sweden", russia);
-    let mut ev = Vec::new();
-    while s.current != sweden && s.result.is_none() {
-        let legal = s.legal_actions();
-        let a = legal
-            .iter()
-            .copied()
-            .find(|a| matches!(a, Action::Place { .. }))
-            .or_else(|| legal.iter().copied().find(|a| matches!(a, Action::EndAttack | Action::EndTurn)))
-            .unwrap_or(legal[0]);
-        ev.clear();
-        s.apply(a, &mut dice, &mut ev).unwrap();
+    // Without the treasury the pool is lost; with it (the preset's default) it is banked.
+    for treasury in [false, true] {
+        let mut s = economy(|r| {
+            r.scenario_rules.city_recruiting = true;
+            r.treasury.enabled = treasury;
+        });
+        let mut dice = RngDice::for_game(3);
+        // Sweden without Stockholm holds no city: its pool can't be spent and it goes to attacking.
+        let sweden = seat(&s, "Sweden");
+        let russia = seat(&s, "Russia");
+        give(&mut s, "Sweden", russia);
+        let mut ev = Vec::new();
+        while s.current != sweden && s.result.is_none() {
+            let legal = s.legal_actions();
+            let a = legal
+                .iter()
+                .copied()
+                .find(|a| matches!(a, Action::Place { .. }))
+                .or_else(|| legal.iter().copied().find(|a| matches!(a, Action::EndAttack | Action::EndTurn)))
+                .unwrap_or(legal[0]);
+            ev.clear();
+            s.apply(a, &mut dice, &mut ev).unwrap();
+        }
+        assert_eq!(s.phase, Phase::Attack);
+        assert_eq!(s.pool, 0);
+        if treasury {
+            assert!(ev.contains(&Event::Banked { player: sweden, amount: 1, treasury: 1, lost: 0 }), "{ev:?}");
+            assert_eq!(s.treasury[sweden as usize], 1);
+        } else {
+            assert!(ev.contains(&Event::ReinforcementsLost { player: sweden, count: 1 }));
+        }
     }
-    assert_eq!(s.phase, Phase::Attack);
-    assert_eq!(s.pool, 0);
-    assert!(ev.contains(&Event::ReinforcementsLost { player: sweden, count: 1 }));
 }
 
 #[test]
@@ -789,17 +800,27 @@ fn army_sizes_and_loaded_types_replay_from_events() {
                         assert_eq!(kinds.map(|k| k.iter().sum::<u32>()), Some(units));
                     }
                     Event::MarshalPlaced { marshal, units, .. } => size[marshal as usize] = units,
-                    Event::MarshalLost { marshal, .. } => size[marshal as usize] = 0,
-                    Event::Loaded { from, count, units, .. } => {
+                    Event::MarshalLost { marshal, .. } | Event::MarshalLostAtSea { marshal, .. } => size[marshal as usize] = 0,
+                    Event::Embarked { marshal, count, .. } | Event::ArmyLanded { marshal, count, .. } => size[marshal as usize] = count,
+                    Event::Loaded { count, units, .. } => {
                         let k = units.expect("typed");
                         assert_eq!(k.iter().sum::<u32>(), count);
-                        let mut want = before[from as usize];
-                        units::sub(&mut want, &s.kinds_at(from));
-                        assert_eq!(k, want);
                         loads += 1;
                     }
                     _ => {}
                 }
+            }
+            // What boarded (all `loaded` of the action together) left its territory.
+            let mut boarded: std::collections::HashMap<TerritoryId, Kinds> = std::collections::HashMap::new();
+            for e in &ev {
+                if let Event::Loaded { from, units: Some(k), .. } = *e {
+                    units::add(boarded.entry(from).or_insert([0; 3]), &k);
+                }
+            }
+            for (from, k) in boarded {
+                let mut want = before[from as usize];
+                units::sub(&mut want, &s.kinds_at(from));
+                assert_eq!(k, want);
             }
             for m in &s.marshals {
                 if m.territory.is_some() {

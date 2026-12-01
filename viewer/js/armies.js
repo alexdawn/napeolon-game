@@ -8,7 +8,7 @@
 // snapshot (positions between turn ends come from events, unit counts may lag).
 
 export const ARMY_ICON = '⚔';
-export const ARMY_EVENT_KINDS = new Set(['army_moved', 'army_battle', 'marshal_victory', 'marshal_level', 'marshal_lost', 'marshal_placed', 'army_size']);
+export const ARMY_EVENT_KINDS = new Set(['army_moved', 'army_battle', 'marshal_victory', 'marshal_level', 'marshal_lost', 'marshal_placed', 'army_size', 'embarked', 'army_landed', 'marshal_lost_at_sea']);
 
 function num(x) {
   const n = Number(x);
@@ -66,8 +66,21 @@ export function applyArmyEvent(state, ev) {
         else { m.cavalry = Math.min(m.cavalry || 0, m.units); m.artillery = Math.min(m.artillery || 0, m.units - m.cavalry); }
       }
       break;
-    case 'marshal_lost':
-      if (m) { m.territory = null; m.units = 0; m.cavalry = 0; m.artillery = 0; m.pending = 0; }
+    case 'marshal_lost': case 'marshal_lost_at_sea':
+      if (m) { m.territory = null; m.aboard = false; m.units = 0; m.cavalry = 0; m.artillery = 0; m.pending = 0; }
+      break;
+    // Naval play (phase 4): a marshal boards his army, and lands with it.
+    case 'embarked':
+      if (m) {
+        m.territory = null; m.aboard = true; m.units = num(ev.count);
+        if (Array.isArray(ev.units)) { m.cavalry = num(ev.units[1]); m.artillery = num(ev.units[2]); }
+      }
+      break;
+    case 'army_landed':
+      if (m) {
+        m.territory = ev.to; m.aboard = false; m.units = num(ev.count);
+        if (Array.isArray(ev.units)) { m.cavalry = num(ev.units[1]); m.artillery = num(ev.units[2]); }
+      }
       break;
     case 'marshal_level':
       if (m) { if (ev.skill === 'movement') m.movement = num(ev.level); else m.supply = num(ev.level); m.pending = Math.max(0, m.pending - 1); }

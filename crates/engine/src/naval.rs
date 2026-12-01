@@ -7,6 +7,8 @@
 
 use crate::action::PlayerId;
 use crate::map::SeaId;
+use crate::marshal::MarshalId;
+use crate::units::Kinds;
 use serde::{Deserialize, Serialize};
 
 pub type ShipId = u32;
@@ -24,14 +26,35 @@ pub struct Ship {
     pub owner: PlayerId,
     pub kind: ShipKind,
     pub zone: SeaId,
-    /// Armies aboard (transports only).
+    /// Armies aboard (transports only): the total of `units`.
     pub cargo: u32,
+    /// The cargo by type `[infantry, cavalry, artillery]` (all infantry without unit types).
+    pub units: Kinds,
+    /// The ship's group (`GameState::group_of`): ships of one owner in one sea with the same
+    /// `group` move together with `MoveGroup`. A new ship is its own group (its id).
+    pub group: ShipId,
+    /// A marshal's army transport: the cargo is part of this marshal's army (he is aboard
+    /// the army's transports, which always share a group and a sea).
+    pub marshal: Option<MarshalId>,
     /// Sea zones it may still move this turn (0 in the turn it was built).
     pub moves_left: u8,
     /// Has moved this turn (a transport can only load before it moves).
     pub moved: bool,
     /// Turn in which cargo was last loaded (no unloading in that same turn).
     pub loaded_turn: u32,
+}
+
+impl Ship {
+    /// A new, empty ship with no moves this turn, alone in its group.
+    pub fn new(id: ShipId, owner: PlayerId, kind: ShipKind, zone: SeaId) -> Ship {
+        Ship { id, owner, kind, zone, cargo: 0, units: [0; 3], group: id, marshal: None, moves_left: 0, moved: false, loaded_turn: 0 }
+    }
+
+    /// Set the cargo to `k` (keeping `cargo` the total).
+    pub fn set_units(&mut self, k: Kinds) {
+        self.units = k;
+        self.cargo = k[0] + k[1] + k[2];
+    }
 }
 
 /// Exact outcome probabilities of a naval battle fought to the end, by DP over

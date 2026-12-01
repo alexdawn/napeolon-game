@@ -62,6 +62,25 @@ pub enum Action {
     /// Subsidies (`nations.subsidies`): a subsidiser pays `amount` points from its pool to
     /// major power `to`, which receives them at the start of its next turn.
     Subsidy { to: PlayerId, amount: u32 },
+    // Naval play under the Napoleonic rules (phase 4).
+    /// Load this mix `[infantry, cavalry, artillery]` of garrison units onto a transport
+    /// (`load` with a count: infantry first).
+    LoadUnits { ship: ShipId, from: TerritoryId, units: Kinds },
+    /// Battle ruleset: a marshal boards his army onto the empty transports of `ship`'s group
+    /// in a sea his territory touches, as many units as they carry (his march for the turn).
+    Embark { marshal: MarshalId, ship: ShipId },
+    /// Move `ship`'s group (`GameState::group_of`) one sea: shared moves (the smallest moves
+    /// left), and its fleets fight as one side. A group with a fleet may enter a sea holding
+    /// enemy fleets; its transports are sunk if its fleets lose.
+    MoveGroup { ship: ShipId, to: SeaId },
+    /// Put `ship`'s whole group into the group of `into` (same owner and sea). Free.
+    JoinGroup { ship: ShipId, into: ShipId },
+    /// Take `ship` out of its group (not a transport of an army spread over several). Free.
+    SplitShip { ship: ShipId },
+    /// Land every loaded transport of `ship`'s group (that may unload) on a coast at once.
+    UnloadGroup { ship: ShipId, to: TerritoryId },
+    /// Treasury (`treasury.enabled`): end placement and keep the rest of the pool for later.
+    Bank,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +119,10 @@ pub enum Event {
         /// Unit types: the losses by type.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by_unit: Option<UnitLosses>,
+        /// A round of a landing (`landing_started`): the attacker's losses are the landing
+        /// party's, at sea (`from` is `to`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        landing: bool,
     },
     Conquered { player: PlayerId, from: TerritoryId, to: TerritoryId, previous_owner: PlayerId },
     Moved {
@@ -114,7 +137,15 @@ pub enum Event {
     CardsTraded { player: PlayerId, cards: Vec<Card>, armies: u32 },
     CardDrawn { player: PlayerId, card: Card },
     Eliminated { player: PlayerId, by: PlayerId, cards_taken: u32 },
-    TurnStarted { player: PlayerId, turn: u32, round: u32, reinforcements: u32 },
+    TurnStarted {
+        player: PlayerId,
+        turn: u32,
+        round: u32,
+        reinforcements: u32,
+        /// Treasury: points drawn from the treasury (part of `reinforcements`).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        treasury: u32,
+    },
     GameOver { reason: EndReason },
     // Naval ruleset.
     ShipBuilt { player: PlayerId, ship: ShipId, ship_kind: ShipKind, zone: SeaId },
@@ -209,8 +240,17 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by_unit: Option<Kinds>,
     },
-    /// Armies unloaded into a friendly territory.
-    Unloaded { player: PlayerId, ship: ShipId, to: TerritoryId, count: u32 },
+    /// Armies unloaded into a friendly territory (`count` of the ship's cargo; the rest, if
+    /// any, stays aboard).
+    Unloaded {
+        player: PlayerId,
+        ship: ShipId,
+        to: TerritoryId,
+        count: u32,
+        /// Unit types: the units unloaded by type.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        units: Option<Kinds>,
+    },
     /// Amphibious assault with `count` armies. If `conquered`, `to` changes owner and holds the
     /// `count - attacker_losses` survivors.
     Landed {
@@ -293,6 +333,77 @@ pub enum Event {
     /// Reform after defeat: unlocked at the start of `player`'s turn (`reason`: its capital
     /// lost, or its armies down to a share of their start).
     ReformUnlocked { player: PlayerId, reason: UnlockReason },
+    /// A marshal boarded his army (`count` units, `units` by type) from `from` onto `ships`
+    /// (each also gets a `loaded`). He is at sea until the army lands (`army_landed`) or its
+    /// last transport is sunk (`marshal_lost`).
+    Embarked {
+        player: PlayerId,
+        marshal: MarshalId,
+        from: TerritoryId,
+        ships: Vec<ShipId>,
+        count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        units: Option<Kinds>,
+    },
+    /// A marshal at sea lost his army's last transport (`zone`); he returns like a captured
+    /// marshal.
+    MarshalLostAtSea { player: PlayerId, marshal: MarshalId, zone: SeaId },
+    /// `ship` is now in group `group` (join or split; groups are informational for replays).
+    ShipGrouped { player: PlayerId, ship: ShipId, group: ShipId },
+    /// Unit types: the cargo of `ship` after a change other than `loaded` (a partial unload,
+    /// survivors going back aboard), `count` units (`units` by type).
+    CargoChanged {
+        ship: ShipId,
+        count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        units: Option<Kinds>,
+    },
+    /// Battle ruleset: a landing on `to` from `zone` begins. The cargo of `ships` (now empty)
+    /// lands: `count` units (`units` by type), with the armies of `marshals`. The battle
+    /// follows as usual (`battle` events with `landing`: the attacker's losses are the
+    /// party's, not on a territory); `landing_ended` closes it.
+    LandingStarted {
+        player: PlayerId,
+        to: TerritoryId,
+        zone: SeaId,
+        ships: Vec<ShipId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        marshals: Vec<MarshalId>,
+        count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        units: Option<Kinds>,
+        previous_owner: PlayerId,
+    },
+    /// Battle ruleset: the landing on `to` is over. If `conquered` (after `conquered`), `to`
+    /// holds the `landed` units that moved in (`armies[to] = landed`); landed armies get
+    /// `army_landed`, and survivors that had no room went back aboard (`cargo_changed`).
+    LandingEnded {
+        player: PlayerId,
+        to: TerritoryId,
+        conquered: bool,
+        landed: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        units: Option<Kinds>,
+    },
+    /// A marshal's army came ashore on `to` with `count` units (part of `to`'s total, which
+    /// `unloaded` or `landing_ended` already set).
+    ArmyLanded {
+        player: PlayerId,
+        marshal: MarshalId,
+        to: TerritoryId,
+        count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        units: Option<Kinds>,
+    },
+    /// Treasury: `player` ended placement keeping `amount` (its treasury is now `treasury`;
+    /// `lost` points above the cap are gone).
+    Banked {
+        player: PlayerId,
+        amount: u32,
+        treasury: u32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        lost: u32,
+    },
 }
 
 fn is_zero(x: &u32) -> bool {

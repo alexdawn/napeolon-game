@@ -2,6 +2,8 @@
 
 ## Implemented (engine v0)
 
+*Under the Napoleonic rules (battles with unit types) naval play has changed since: typed cargo, marshals embarking, ship groups, landings as army battles and the garrison cap on unloading (`docs/europe.md`, "Phase 4"). Below is the classic ruleset, which is unchanged apart from ship groups (`move_group`, `join_group`, `split_ship`, `unload_group`), which every map with seas has.*
+
 The engine implements the rules below as a **superset of Risk**: a map without seas plays exactly as before (checked against logs from the previous build), and agents that know nothing about ships keep working. Where this differs from the original draft (kept further down), the implementation wins:
 
 - **Map format:** sea zones are optional `seas`, `coasts` (`[territory, sea]`) and `sea_adjacency` (`[sea, sea]`) lists. They have their own id space (`SeaId`), so territory ids and everything indexed by them are unchanged. The validator checks connectivity over land, coast and sea edges together; a territory may be an island with coasts only.

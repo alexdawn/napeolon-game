@@ -9,6 +9,7 @@ pub mod baseline;
 pub mod features;
 pub mod greedy;
 pub mod greedy_invasion;
+pub mod greedy_landing;
 pub mod greedy_marshal;
 pub mod greedy_naval;
 pub mod greedy_units;

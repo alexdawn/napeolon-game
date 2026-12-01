@@ -393,10 +393,13 @@ impl Board {
                     k[un.index()] = *count;
                     change(*territory, &k, 1);
                 }
-                Event::Battle { from, to, by_unit: Some(b), .. } => {
-                    change(*from, &b.attacker, -1);
+                Event::Battle { from, to, by_unit: Some(b), landing, .. } => {
+                    if !landing {
+                        change(*from, &b.attacker, -1);
+                    }
                     change(*to, &b.defender, -1);
                 }
+                Event::Unloaded { to, units: Some(k), .. } => change(*to, k, 1),
                 Event::Moved { from, to, units: Some(k), .. } | Event::ArmyMoved { from, to, units: Some(k), .. } => {
                     change(*from, k, -1);
                     change(*to, k, 1);
@@ -412,8 +415,10 @@ impl Board {
         }
         match e {
             Event::Placed { territory, count, .. } if ok(*territory) => self.armies[*territory as usize] += count,
-            Event::Battle { from, to, attacker_losses, defender_losses, .. } if ok(*from) && ok(*to) => {
-                sub(&mut self.armies[*from as usize], *attacker_losses);
+            Event::Battle { from, to, attacker_losses, defender_losses, landing, .. } if ok(*from) && ok(*to) => {
+                if !landing {
+                    sub(&mut self.armies[*from as usize], *attacker_losses);
+                }
                 sub(&mut self.armies[*to as usize], *defender_losses);
             }
             Event::Conquered { player, to, .. } if ok(*to) => self.owner[*to as usize] = *player,
@@ -528,9 +533,54 @@ impl Board {
             Event::ShipSunk { ship, .. } => self.ships.retain(|x| x.id != *ship),
             Event::Unloaded { ship, to, count, .. } if ok(*to) => {
                 if let Some(sh) = self.ships.iter_mut().find(|x| x.id == *ship) {
-                    sh.cargo = 0;
+                    sh.cargo = sh.cargo.saturating_sub(*count);
                 }
                 self.armies[*to as usize] += count;
+            }
+            // Naval play under the Napoleonic rules (phase 4).
+            Event::CargoChanged { ship, count, .. } => {
+                if let Some(sh) = self.ships.iter_mut().find(|x| x.id == *ship) {
+                    sh.cargo = *count;
+                }
+            }
+            Event::LandingStarted { ships, .. } => {
+                for sh in self.ships.iter_mut().filter(|x| ships.contains(&x.id)) {
+                    sh.cargo = 0;
+                }
+            }
+            Event::LandingEnded { to, conquered: true, landed, units, .. } if ok(*to) => {
+                self.armies[*to as usize] = *landed;
+                if let (Some(k), false) = (units, self.cavalry.is_empty()) {
+                    self.cavalry[*to as usize] = k[1];
+                    self.artillery[*to as usize] = k[2];
+                }
+            }
+            Event::Embarked { marshal, count, .. } => {
+                if let Some(m) = self.marshal_mut(*marshal) {
+                    m["territory"] = Value::Null;
+                    m["aboard"] = Value::from(true);
+                    m["units"] = Value::from(*count);
+                }
+            }
+            Event::ArmyLanded { marshal, to, count, units, .. } => {
+                if let Some(m) = self.marshal_mut(*marshal) {
+                    m["territory"] = Value::from(*to);
+                    m["aboard"] = Value::from(false);
+                    m["units"] = Value::from(*count);
+                    if let Some(k) = units {
+                        if m.get("cavalry").is_some() {
+                            m["cavalry"] = Value::from(k[1]);
+                            m["artillery"] = Value::from(k[2]);
+                        }
+                    }
+                }
+            }
+            Event::MarshalLostAtSea { marshal, .. } => {
+                if let Some(m) = self.marshal_mut(*marshal) {
+                    m["territory"] = Value::Null;
+                    m["aboard"] = Value::from(false);
+                    m["units"] = Value::from(0);
+                }
             }
             Event::Landed { player, ship, to, count, attacker_losses, defender_losses, conquered, .. } if ok(*to) => {
                 if let Some(sh) = self.ships.iter_mut().find(|x| x.id == *ship) {

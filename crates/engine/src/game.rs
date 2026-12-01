@@ -19,6 +19,7 @@ use std::fmt;
 use std::sync::Arc;
 
 mod nations;
+mod sea;
 pub use nations::NationState;
 
 /// The most seats a game can have (scenarios with rebel seats need more than 16).
@@ -150,6 +151,8 @@ pub struct GameState {
     /// Nation mechanics of phase 5b (`crate::politics`): reforms, subsidies. Empty without a
     /// scenario.
     pub nations: NationState,
+    /// Treasury (`treasury.enabled`): points each seat banked for later turns.
+    pub treasury: Vec<u32>,
 }
 
 /// Read-only view given to agents. For now it shows the whole state; it exists so hidden
@@ -168,6 +171,9 @@ pub struct PlayerStats {
     pub cards: Vec<u32>,
     pub income: Vec<u32>,
     pub alive: Vec<bool>,
+    /// Treasury: points banked per seat (left out when the rule is off).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub treasury: Vec<u32>,
 }
 
 impl GameState {
@@ -260,6 +266,7 @@ impl GameState {
             reformed,
             unrest,
             nations: NationState::new(np, scenario_on),
+            treasury: vec![0; np],
         };
         if s.rules.units.enabled {
             s.cavalry = vec![0; n];
@@ -530,11 +537,29 @@ impl GameState {
             return;
         }
         if self.pool > 0 && !self.can_spend_pool() {
+            if self.rules.treasury.enabled {
+                self.bank(sink);
+                return;
+            }
             let (p, count) = (self.current, self.pool);
             sink.emit(|| Event::ReinforcementsLost { player: p, count });
             self.pool = 0;
             self.phase = Phase::Attack;
         }
+    }
+
+    /// Treasury: keep the rest of the pool (up to the cap) and end placement.
+    fn bank<S: EventSink>(&mut self, sink: &mut S) {
+        let p = self.current;
+        let amount = std::mem::take(&mut self.pool);
+        let t = &mut self.treasury[p as usize];
+        *t += amount;
+        let cap = self.rules.treasury.cap;
+        let lost = if cap > 0 && *t > cap { *t - cap } else { 0 };
+        *t -= lost;
+        let treasury = *t;
+        sink.emit(|| Event::Banked { player: p, amount, treasury, lost });
+        self.phase = Phase::Attack;
     }
 
     /// Scenario minor power (`crate::scenario`): no cards, its own income, not placed.
@@ -636,6 +661,7 @@ impl GameState {
                     pending: 0,
                     wins: 0,
                     away: 0,
+                    aboard: false,
                 });
             }
         }
@@ -643,7 +669,7 @@ impl GameState {
             for &(p, kind, zone) in sc.ships.iter() {
                 let id = self.next_ship_id;
                 self.next_ship_id += 1;
-                self.ships.push(Ship { id, owner: p, kind, zone, cargo: 0, moves_left: 0, moved: false, loaded_turn: 0 });
+                self.ships.push(Ship::new(id, p, kind, zone));
             }
         }
     }
@@ -695,6 +721,7 @@ impl GameState {
             cards: self.hands.iter().map(|h| h.len() as u32).collect(),
             income: (0..np as u8).map(|p| self.reinforcement(p)).collect(),
             alive: self.alive.clone(),
+            treasury: if self.rules.treasury.enabled { self.treasury.clone() } else { Vec::new() },
         }
     }
 
@@ -752,6 +779,9 @@ impl GameState {
                         out.push(Action::Reform);
                     }
                     self.push_subsidies(out);
+                    if self.rules.treasury.enabled && self.pool > 0 {
+                        out.push(Action::Bank);
+                    }
                     let most = self.appease_max(p);
                     if most > 0 {
                         // 1, enough to be safe this turn, and all that can be paid.
@@ -954,31 +984,46 @@ impl GameState {
         }
     }
 
-    /// Load (1 or as many as fit), move one zone, and unload, for the current player's ships.
+    /// Load (1 or as many as fit), move one zone, and unload, for the current player's ships;
+    /// then the phase 4 actions (`push_sea`: groups, embarking).
     fn push_naval(&self, out: &mut Vec<Action>) {
         let p = self.current;
         let cap = self.rules.naval.transport_capacity;
+        let marshals = self.marshals_on();
         for sh in self.ships.iter().filter(|s| s.owner == p) {
             if sh.kind == ShipKind::Transport {
-                if !sh.moved && sh.cargo < cap {
+                if !sh.moved && sh.cargo < cap && sh.marshal.is_none() {
                     for &t in self.map.sea_coasts(sh.zone) {
-                        let a = self.armies[t as usize];
-                        if self.owner[t as usize] == p && a >= 2 {
-                            let k = (cap - sh.cargo).min(a - 1);
-                            out.push(Action::Load { ship: sh.id, from: t, count: k });
-                            if k > 1 {
-                                out.push(Action::Load { ship: sh.id, from: t, count: 1 });
+                        if self.owner[t as usize] != p {
+                            continue;
+                        }
+                        let free = if marshals { units::total(&self.load_kinds(t)) } else { self.armies[t as usize].saturating_sub(1) };
+                        if free == 0 {
+                            continue;
+                        }
+                        let k = (cap - sh.cargo).min(free);
+                        out.push(Action::Load { ship: sh.id, from: t, count: k });
+                        if self.units_on() {
+                            for mix in units::candidate_mixes(&self.load_kinds(t), k).into_iter().skip(1) {
+                                out.push(Action::LoadUnits { ship: sh.id, from: t, units: mix });
                             }
+                        }
+                        if k > 1 {
+                            out.push(Action::Load { ship: sh.id, from: t, count: 1 });
                         }
                     }
                 }
-                if sh.cargo > 0 && sh.loaded_turn != self.turn {
+                // An army's landing is offered once, by its first transport.
+                let army_rep = sh.marshal.is_none_or(|m| self.army_ships(m).first() == Some(&sh.id));
+                if (sh.cargo > 0 || sh.marshal.is_some()) && sh.loaded_turn != self.turn && army_rep {
                     for &t in self.map.sea_coasts(sh.zone) {
-                        out.push(Action::Unload { ship: sh.id, to: t });
+                        if !marshals || self.check_landing(&self.unload_set(sh.id), t).is_ok() {
+                            out.push(Action::Unload { ship: sh.id, to: t });
+                        }
                     }
                 }
             }
-            if sh.moves_left > 0 {
+            if sh.moves_left > 0 && !sh.marshal.is_some_and(|m| self.army_ships(m).len() > 1) {
                 for &z in self.map.sea_neighbours(sh.zone) {
                     if sh.kind == ShipKind::Fleet || !self.enemy_fleets_in(z, p) {
                         out.push(Action::MoveShip { ship: sh.id, to: z });
@@ -986,6 +1031,7 @@ impl GameState {
                 }
             }
         }
+        self.push_sea(out);
     }
 
     /// Connected-component label for each territory owned by `p` (`u16::MAX` for others).
@@ -1021,6 +1067,9 @@ impl GameState {
         let p = self.current;
         let own = |t: TerritoryId| (t as usize) < self.owner.len() && self.owner[t as usize] == p;
         let valid_t = |t: TerritoryId| (t as usize) < self.owner.len();
+        if let Some(r) = self.check_sea(action) {
+            return r.or_else(|m| err(m));
+        }
         match (self.phase, *action) {
             (Phase::GameOver, _) => err("game is over"),
             (Phase::SetupPlace, Action::Place { territory, count }) => {
@@ -1179,10 +1228,14 @@ impl GameState {
                     err("transport has already moved")
                 } else if !own(from) || !self.map.is_coast(from, sh.zone) {
                     err("load from your own territory on the transport's coast")
+                } else if sh.marshal.is_some() {
+                    err("an army is aboard")
                 } else if count == 0 || sh.cargo + count > self.rules.naval.transport_capacity {
                     err("bad load count")
                 } else if count >= self.armies[from as usize] {
                     err("must leave one army behind")
+                } else if self.marshals_on() && count > units::total(&self.load_kinds(from)) {
+                    err("only free garrison units board (an army boards with embark)")
                 } else {
                     Ok(())
                 }
@@ -1191,6 +1244,8 @@ impl GameState {
                 let Some(sh) = self.ship(ship).filter(|s| s.owner == p) else { return err("not your ship") };
                 if sh.moves_left == 0 {
                     err("ship has no moves left")
+                } else if sh.marshal.is_some_and(|m| self.army_ships(m).len() > 1) {
+                    err("an army's transports move together (move_group)")
                 } else if to as usize >= self.map.num_seas() || !self.map.sea_neighbours(sh.zone).contains(&to) {
                     err("not an adjacent sea")
                 } else if sh.kind == ShipKind::Transport && self.enemy_fleets_in(to, p) {
@@ -1198,6 +1253,12 @@ impl GameState {
                 } else {
                     Ok(())
                 }
+            }
+            (Phase::Attack, Action::Unload { ship, to }) if self.marshals_on() => {
+                if self.ship(ship).filter(|s| s.owner == p).is_none() {
+                    return err("not your ship");
+                }
+                self.check_landing(&self.unload_set(ship), to).or_else(|m| err(m))
             }
             (Phase::Attack, Action::Unload { ship, to }) => {
                 let Some(sh) = self.ship(ship).filter(|s| s.owner == p) else { return err("not your ship") };
@@ -1253,6 +1314,9 @@ impl GameState {
                 if ok { Ok(()) } else { err("territories not connected") }
             }
             (Phase::Fortify, Action::EndTurn) => Ok(()),
+            (Phase::Battle, Action::RetreatBattle) if self.battle.as_ref().is_some_and(|b| b.landing.is_some()) => {
+                err("a landing can't retreat")
+            }
             (Phase::Battle, Action::ContinueBattle | Action::RetreatBattle) if self.battle.is_some() => Ok(()),
             (Phase::Join, Action::ContinueBattle) if self.battle.is_some() => Ok(()),
             (Phase::Join, Action::JoinBattle { marshal }) if self.battle.is_some() => {
@@ -1404,6 +1468,7 @@ impl GameState {
                     defender_losses: dl as u32,
                     rolls: 1,
                     by_unit: None,
+                    landing: false,
                 });
                 if defender.is_some() {
                     let won = self.armies[to as usize] == 0;
@@ -1420,7 +1485,7 @@ impl GameState {
                 self.armies[from as usize] -= al;
                 self.armies[to as usize] -= dl;
                 self.fix_units(to);
-                sink.emit(|| Event::Battle { from, to, attacker_losses: al, defender_losses: dl, rolls, by_unit: None });
+                sink.emit(|| Event::Battle { from, to, attacker_losses: al, defender_losses: dl, rolls, by_unit: None, landing: false });
                 let won = self.armies[to as usize] == 0;
                 if let Some(d) = defender {
                     sink.emit(|| Event::ArmyBattle { attacker: None, defender, attacker_won: won });
@@ -1488,7 +1553,7 @@ impl GameState {
                 self.pool -= self.build_cost(zone, kind);
                 let id = self.next_ship_id;
                 self.next_ship_id += 1;
-                self.ships.push(Ship { id, owner: p, kind, zone, cargo: 0, moves_left: 0, moved: false, loaded_turn: 0 });
+                self.ships.push(Ship::new(id, p, kind, zone));
                 sink.emit(|| Event::ShipBuilt { player: p, ship: id, ship_kind: kind, zone });
                 if kind == ShipKind::Fleet {
                     // No enemy fleets can be here, but unescorted enemy transports are sunk.
@@ -1499,6 +1564,24 @@ impl GameState {
                 }
                 self.settle_pool(sink);
             }
+            (_, Action::Load { ship, from, count }) if self.marshals_on() => {
+                let k = units::pick_moving(&self.load_kinds(from), count);
+                self.load_units(ship, from, k, sink);
+            }
+            (_, Action::LoadUnits { ship, from, units: k }) => self.load_units(ship, from, k, sink),
+            (_, Action::Embark { marshal, ship }) => self.embark(marshal, ship, sink),
+            (_, Action::MoveGroup { ship, to }) => self.move_group(ship, to, dice, sink),
+            (_, Action::JoinGroup { ship, into }) => self.join_group(ship, into, sink),
+            (_, Action::SplitShip { ship }) => self.detach(ship, sink),
+            (_, Action::UnloadGroup { ship, to }) => {
+                let set = self.unload_group_set(ship);
+                self.land(set, to, dice, sink);
+            }
+            (_, Action::Unload { ship, to }) if self.marshals_on() => {
+                let set = self.unload_set(ship);
+                self.land(set, to, dice, sink);
+            }
+            (_, Action::Bank) => self.bank(sink),
             (_, Action::Load { ship, from, count }) => {
                 let k0 = self.kinds_at(from);
                 self.armies[from as usize] -= count;
@@ -1511,10 +1594,12 @@ impl GameState {
                 let turn = self.turn;
                 let sh = self.ship_mut(ship);
                 sh.cargo += count;
+                sh.units[0] += count;
                 sh.loaded_turn = turn;
                 sink.emit(|| Event::Loaded { player: p, ship, from, count, units });
             }
             (_, Action::MoveShip { ship, to }) => {
+                self.detach(ship, sink);
                 let sh = self.ship_mut(ship);
                 let (from, kind) = (sh.zone, sh.kind);
                 sh.zone = to;
@@ -1669,26 +1754,34 @@ impl GameState {
     }
 
     fn sink_ships<S: EventSink>(&mut self, which: impl Fn(&Ship) -> bool, sink: &mut S) {
+        let mut armies = Vec::new();
         self.ships.retain(|sh| {
             if which(sh) {
                 sink.emit(|| Event::ShipSunk { ship: sh.id, owner: sh.owner, zone: sh.zone, cargo: sh.cargo });
+                if sh.marshal.is_some() {
+                    armies.push((sh.marshal, sh.units, sh.zone));
+                }
                 false
             } else {
                 true
             }
         });
+        if !armies.is_empty() {
+            self.armies_sunk(&armies, sink);
+        }
     }
 
     fn unload<D: Dice + ?Sized, S: EventSink>(&mut self, ship: ShipId, to: TerritoryId, dice: &mut D, sink: &mut S) {
         let p = self.current;
         let sh = self.ship_mut(ship);
         let count = std::mem::take(&mut sh.cargo);
+        sh.units = [0; 3];
         sh.moves_left = 0;
         sh.moved = true;
         let prev = self.owner[to as usize];
         if prev == p {
             self.armies[to as usize] += count;
-            sink.emit(|| Event::Unloaded { player: p, ship, to, count });
+            sink.emit(|| Event::Unloaded { player: p, ship, to, count, units: None });
             return;
         }
         // Amphibious assault: every landed army fights, there is no retreat to the ship, and
@@ -1770,6 +1863,7 @@ impl GameState {
         self.sink_ships(|sh| sh.owner == prev, sink);
         for m in self.marshals.iter_mut().filter(|m| m.owner == prev) {
             m.territory = None;
+            m.aboard = false;
             m.set_kinds(&[0; 3]);
             m.away = u8::MAX;
         }
@@ -1947,7 +2041,8 @@ impl GameState {
         self.current = p;
         self.turn += 1;
         self.conquered_this_turn = false;
-        self.pool = self.reinforcement(p);
+        let drawn = std::mem::take(&mut self.treasury[p as usize]);
+        self.pool = self.reinforcement(p) + drawn;
         // Only a scenario's minor power can start a turn with nothing to place (its income
         // counts home territories alone): it goes straight to attacking.
         self.phase = if self.pool == 0 && self.hands[p as usize].is_empty() { Phase::Attack } else { Phase::Reinforce };
@@ -1961,7 +2056,7 @@ impl GameState {
             sh.moved = false;
         }
         let (turn, round, pool) = (self.turn, self.round, self.pool);
-        sink.emit(|| Event::TurnStarted { player: p, turn, round, reinforcements: pool });
+        sink.emit(|| Event::TurnStarted { player: p, turn, round, reinforcements: pool, treasury: drawn });
         self.unrest_rise_now(p, sink);
         self.nations_turn_start(p, sink);
         if self.scenario.is_some() {
@@ -2353,7 +2448,7 @@ impl GameState {
         self.take_home_losses(to, &dl);
         let by_unit = Some(crate::action::UnitLosses { attacker: al, defender: dl });
         let (alt, dlt) = (units::total(&al), units::total(&dl));
-        sink.emit(|| Event::Battle { from, to, attacker_losses: alt, defender_losses: dlt, rolls, by_unit });
+        sink.emit(|| Event::Battle { from, to, attacker_losses: alt, defender_losses: dlt, rolls, by_unit, landing: false });
         let won = self.armies[to as usize] == 0;
         if let Some(dm) = defender {
             sink.emit(|| Event::ArmyBattle { attacker: None, defender, attacker_won: won });
@@ -2522,6 +2617,7 @@ impl GameState {
                     pending: 0,
                     wins: 0,
                     away: 0,
+                    aboard: false,
                 });
                 sink.emit(|| Event::MarshalPlaced { player: p, marshal: id, territory: t, units });
             }
@@ -2540,7 +2636,7 @@ impl GameState {
                 m.moves_left = m.movement;
                 continue;
             }
-            if m.away == u8::MAX {
+            if m.away == u8::MAX || m.aboard {
                 continue;
             }
             m.away = m.away.saturating_sub(1);
@@ -2630,7 +2726,7 @@ impl GameState {
             m.units = movers - al;
             m.moves_left = 0;
         }
-        sink.emit(|| Event::Battle { from, to, attacker_losses: al, defender_losses: dl, rolls, by_unit: None });
+        sink.emit(|| Event::Battle { from, to, attacker_losses: al, defender_losses: dl, rolls, by_unit: None, landing: false });
         let won = self.armies[to as usize] == 0;
         sink.emit(|| Event::ArmyBattle { attacker: Some(id), defender, attacker_won: won });
         if !won {
@@ -2665,7 +2761,7 @@ impl GameState {
     /// Units still fighting on each side of the current battle: (attackers, defenders).
     pub fn battle_strength(&self) -> (u32, u32) {
         let Some(b) = &self.battle else { return (0, 0) };
-        let a = b.attackers.iter().map(|x| x.2).sum();
+        let a = b.attackers.iter().map(|x| x.2).sum::<u32>() + b.landing.as_ref().map_or(0, |l| units::total(&l.total()));
         let d = self.armies[b.to as usize] + b.defenders.iter().map(|x| x.2).sum::<u32>();
         (a, d)
     }
@@ -2750,10 +2846,10 @@ impl GameState {
             .filter(|x| x.2 > 0)
             .collect();
         cands.sort_by_key(|x| (std::cmp::Reverse(x.2), x.0));
-        let a: u32 = b.attackers.iter().map(|x| x.2).sum();
+        let a: u32 = b.attackers.iter().map(|x| x.2).sum::<u32>() + b.landing.as_ref().map_or(0, |l| units::total(&l.total()));
         let mut d = self.armies[b.to as usize];
         let typed = self.units_on();
-        let a_k = Self::sum_kinds(&b.attacker_units);
+        let a_k = Self::attacker_side(b);
         let mut d_k = self.kinds_at(b.to);
         let mut out = Vec::new();
         let mut used: std::collections::HashMap<TerritoryId, u32> = std::collections::HashMap::new();
@@ -2804,6 +2900,7 @@ impl GameState {
             defender_units: Vec::new(),
             defending_marshal: None,
             rounds: 0,
+            landing: None,
         });
         let mut a_k = lead_k;
         while let Some(&m) = s.join_candidates().first() {
@@ -2839,7 +2936,7 @@ impl GameState {
         let Some(b) = &self.battle else { return ([0; 3], [0; 3]) };
         let mut d = Self::sum_kinds(&b.defender_units);
         units::add(&mut d, &self.kinds_at(b.to));
-        (Self::sum_kinds(&b.attacker_units), d)
+        (Self::attacker_side(b), d)
     }
 
     /// A marshal's level for `marshals.battle_dice`: skill levels gained (spent or pending).
@@ -2853,7 +2950,7 @@ impl GameState {
     pub fn battle_bonus_dice(&self) -> (u32, u32) {
         let k = self.rules.marshals.battle_dice;
         let Some(b) = self.battle.as_ref().filter(|_| k > 0) else { return (0, 0) };
-        let a = b.attackers.first().map_or(0, |x| self.marshal_level(x.0));
+        let a = b.lead().map_or(0, |m| self.marshal_level(m));
         let d = b.defending_marshal.map_or(0, |m| self.marshal_level(m));
         (k * a, k * d)
     }
@@ -2894,6 +2991,7 @@ impl GameState {
             defender_units: Vec::new(),
             defending_marshal: None,
             rounds: 0,
+            landing: None,
         });
         if self.join_candidates().is_empty() {
             self.begin_fighting(dice, sink);
@@ -2917,7 +3015,19 @@ impl GameState {
         let dm = self.defending_marshal(to).or_else(|| joiners.iter().max_by_key(|x| (x.2, std::cmp::Reverse(x.0))).map(|x| x.0));
         self.battle.as_mut().unwrap().defending_marshal = dm;
         self.phase = Phase::Battle;
+        let landing = self.battle.as_ref().is_some_and(|b| b.landing.is_some());
+        if landing && self.rules.naval.landing_first_round {
+            self.landing_first_round(dice, sink);
+            if self.battle_strength().0 == 0 {
+                self.attacker_loses(dice, sink);
+                return;
+            }
+        }
         self.fight_round(dice, sink);
+        // A landing can't retreat, so it is fought to the end at once.
+        while landing && self.phase == Phase::Battle && self.battle.is_some() {
+            self.fight_round(dice, sink);
+        }
     }
 
     /// Take `n` losses off a list of contributions, one at a time from the largest.
@@ -3010,7 +3120,8 @@ impl GameState {
             home_loss += home;
             self.hit_defenders(home, &loss, sink);
         }
-        sink.emit(|| Event::Battle { from, to, attacker_losses: lead_loss, defender_losses: home_loss, rolls, by_unit: None });
+        let landing = self.battle.as_ref().is_some_and(|b| b.landing.is_some());
+        sink.emit(|| Event::Battle { from, to, attacker_losses: lead_loss, defender_losses: home_loss, rolls, by_unit: None, landing });
         self.after_round(dice, sink);
     }
 
@@ -3044,8 +3155,7 @@ impl GameState {
                 (ha.min(units::total(&d)), hd.min(units::total(&a)))
             };
             let ha = units::cap_mutual(ha, hd, units::total(&a), units::total(&d));
-            let b = self.battle.as_ref().unwrap();
-            let att_loss = units::allocate(&b.attacker_units, hd);
+            let att_loss = units::allocate(&self.attacker_contribs(), hd);
             units::add(&mut lead, &self.hit_attackers_typed(&att_loss, sink));
             // Joined defenders first (the field army covering the territory), then the target.
             let b = self.battle.as_ref().unwrap();
@@ -3058,18 +3168,37 @@ impl GameState {
         }
         let by_unit = Some(crate::action::UnitLosses { attacker: lead, defender: home });
         let (al, dl) = (units::total(&lead), units::total(&home));
-        sink.emit(|| Event::Battle { from, to, attacker_losses: al, defender_losses: dl, rolls: phases, by_unit });
+        let landing = self.battle.as_ref().is_some_and(|b| b.landing.is_some());
+        sink.emit(|| Event::Battle { from, to, attacker_losses: al, defender_losses: dl, rolls: phases, by_unit, landing });
         self.after_round(dice, sink);
     }
 
-    /// Unit types: losses `loss[i]` on `attackers[i]`; `army_losses` for joined armies.
-    /// Returns the lead army's.
+    /// Unit types: losses on the attacking side, parallel to `attacker_contribs` (a landing
+    /// party's garrison units and armies, then `attackers`); `army_losses` for joined armies.
+    /// Returns the lead's (the whole landing party's in a landing, else the first army's).
     fn hit_attackers_typed<S: EventSink>(&mut self, loss: &[Kinds], sink: &mut S) -> Kinds {
         let p = self.current;
         let mut lead = [0; 3];
         let b = self.battle.clone().expect("in battle");
+        let mut off = 0;
+        if let Some(l) = &b.landing {
+            off = 1 + l.armies.len();
+            let bm = self.battle.as_mut().unwrap();
+            let lm = bm.landing.as_mut().unwrap();
+            units::sub(&mut lm.units, &loss[0]);
+            units::add(&mut lead, &loss[0]);
+            for (j, &(m, _)) in l.armies.iter().enumerate() {
+                let x = loss[1 + j];
+                units::sub(&mut lm.armies[j].1, &x);
+                units::add(&mut lead, &x);
+                let _ = m;
+            }
+            for (j, &(m, _)) in l.armies.iter().enumerate() {
+                self.army_remove(m, &loss[1 + j]);
+            }
+        }
         for (i, &(id, t, _)) in b.attackers.iter().enumerate() {
-            let l = loss[i];
+            let l = loss[off + i];
             let n = units::total(&l);
             if n == 0 {
                 continue;
@@ -3079,7 +3208,7 @@ impl GameState {
             units::sub(&mut bm.attacker_units[i], &l);
             self.remove_kinds(t, &l);
             self.army_remove(id, &l);
-            if i == 0 {
+            if i == 0 && b.landing.is_none() {
                 lead = l;
             } else {
                 sink.emit(|| Event::ArmyLosses { player: p, marshal: id, territory: t, count: n, by_unit: Some(l) });
@@ -3316,8 +3445,8 @@ impl GameState {
     fn attacker_wins<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
         let p = self.current;
         let b = self.battle.take().expect("in battle");
-        let lead = b.attackers[0].0;
-        sink.emit(|| Event::ArmyBattle { attacker: Some(lead), defender: b.defending_marshal, attacker_won: true });
+        let lead = b.lead();
+        sink.emit(|| Event::ArmyBattle { attacker: lead, defender: b.defending_marshal, attacker_won: true });
         for x in &b.defenders {
             if self.marshals[x.0 as usize].units == 0 {
                 self.lose_in_battle(x.0, dice, sink);
@@ -3330,10 +3459,25 @@ impl GameState {
         }
         sink.emit(|| Event::Conquered { player: p, from: b.from, to: b.to, previous_owner: b.defender });
         let over = self.take_territory(b.to, sink);
-        // Only the lead army advances (the largest surviving attacker if the lead fell).
+        if let Some(party) = &b.landing {
+            // Landed armies whose units all fell are lost on the beach.
+            for &(m, k) in &party.armies {
+                if units::total(&k) == 0 {
+                    let mm = &mut self.marshals[m as usize];
+                    mm.aboard = false;
+                    mm.territory = Some(b.to);
+                    self.lose_in_battle(m, dice, sink);
+                }
+            }
+            self.landing_won(party, b.to, sink);
+        }
+        // Only the lead army advances (the largest surviving attacker if the lead fell; in a
+        // landing, the landing party).
         // Joined armies stay where they fought from; under forage limits they follow only as
         // far as the conquered territory can feed them (their trains included).
-        let advancing = if b.attackers[0].2 > 0 {
+        let advancing = if b.landing.is_some() {
+            None
+        } else if b.attackers[0].2 > 0 {
             Some(0)
         } else {
             (1..b.attackers.len()).filter(|&i| b.attackers[i].2 > 0).max_by_key(|&i| (b.attackers[i].2, std::cmp::Reverse(i)))
@@ -3362,7 +3506,9 @@ impl GameState {
             let units = (!b.attacker_units.is_empty()).then_some(k);
             sink.emit(|| Event::ArmyMoved { player: p, marshal: id, from: t, to: b.to, count: n, units });
         }
-        self.award_win(lead, sink);
+        if let Some(lead) = lead.filter(|&m| self.marshals[m as usize].territory.is_some()) {
+            self.award_win(lead, sink);
+        }
         if over {
             self.finish(EndReason::Conquest, sink);
         } else {
@@ -3371,7 +3517,7 @@ impl GameState {
     }
 
     fn end_battle_defended<D: Dice + ?Sized, S: EventSink>(&mut self, b: ArmyBattle, dice: &mut D, sink: &mut S) {
-        sink.emit(|| Event::ArmyBattle { attacker: Some(b.attackers[0].0), defender: b.defending_marshal, attacker_won: false });
+        sink.emit(|| Event::ArmyBattle { attacker: b.lead(), defender: b.defending_marshal, attacker_won: false });
         for &(id, _, _) in &b.attackers {
             if self.marshals[id as usize].units == 0 {
                 self.lose_in_battle(id, dice, sink);
@@ -3387,6 +3533,9 @@ impl GameState {
 
     fn attacker_loses<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
         let b = self.battle.take().expect("in battle");
+        if let Some(party) = &b.landing {
+            self.landing_lost(party, b.to, dice, sink);
+        }
         self.end_battle_defended(b, dice, sink);
     }
 

@@ -444,6 +444,47 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
 - measure Europe without cards (game length, balance);
 - design events as a separate small system.
 
+**Phase 5b results (merged into master 2026-11-28).** Sanity runs: 7 × greedy, 150 games each, with the preset. Mean place score; 0.5 = even.
+
+| run | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|
+| preset | .35 | .72 | .09 | .24 | .55 | .75 | .80 |
+| uprisings | .32 | .69 | .09 | .28 | .51 | .78 | .82 |
+| Spain's decay | .35 | .74 | .10 | .27 | .55 | .73 | .77 |
+| reform after defeat | .30 | .72 | .14 | .31 | .48 | .75 | .80 |
+| subsidies | .35 | .60 | .10 | .21 | .71 | .78 | .75 |
+| all five | .29 | .58 | .24 | .17 | .79 | .77 | .67 |
+| attitudes, historical relations | .25 | .74 | .17 | .25 | .57 | .74 | .78 |
+
+- **Every mechanic fires:**
+  - about 5 risings a game, 3 of them successful;
+  - Spain liberates about 1.2 territories a game;
+  - Austria and Prussia make the reform after defeat in almost every game;
+  - Spain always makes its decay reform;
+  - Britain pays about 80 subsidy points a game, and spends about 23 on unrest with only rare revolts.
+- **Effect on balance:** reform after defeat helps both middle powers. Historical relations help Austria, but only for AIs with a personality, since they act through attitudes. Subsidies mostly feed Russia. With all five on, Austria reaches .24 but Prussia falls to .17, while Spain (.77) and Russia (.79) stay high.
+- **Left undone:**
+  - Garrisoning against uprisings is a one-unit placement, which city-only recruiting usually forbids.
+  - The aggressive, passive and random agents ignore the mechanics.
+  - Pre-5b sample logs (16 seats) replay from their events but can no longer be re-simulated from their seed (the scenario now has 20 seats).
+- **Open questions for the balance round:**
+  1. Should the subsidy "leader" be measured by VP or placement score rather than income? Income usually points at an edge power, so the money goes to Russia.
+  2. Should balance runs give greedy personalities, so historical relations take effect?
+  3. Should garrisoning against uprisings use fortify moves, given city-only recruiting?
+  4. Guerrillas in Spain hit Britain hardest: it lands there and loses about 0.9 provinces a game. Is that intended?
+
+**Seasons (user, 2026-11-29; queued after phase 4).**
+- **Scale:** a round is one season. Spring, summer and autumn are campaigning rounds; winter is every 4th round. 30 rounds is about 7.5 years (1805–1812); consider 40 rounds to reach 1815. This replaces the docs' half-year rounds.
+  - *Why:* in 1812 Napoleon covered roughly 8–10 of our territories in about 3 months, which is a few turns at 1–2 territories a turn.
+- **Winter by territory:** a per-territory (or per-region) winter factor applied to forage limits.
+  - Harsher in Scandinavia and the east (Russia, Poland, the Baltic).
+  - Milder in the oceanic west (Britain, the Low Countries, western France) and the south (Iberia, Italy, the Ottoman Mediterranean).
+  - Builds on the existing `forage.winter_every` / `winter_factor`; scenario data holds the factors.
+- **Unpredictability:** a small chance each winter to be extra harsh (a lower factor), and/or a late spring where winter effects drag on into the next round. Use the game RNG and log it as events ("a harsh winter", "a late spring"), so it stays deterministic.
+- **On screen, Total War style:** the season and year ("Spring 1806") in the Godot UI and the web viewer, a winter overlay or tint, and the weather events in the action log.
+- **Agents:** forage limits already constrain them. Check that greedy, wolf and MCTS avoid wintering big stacks in harsh territories; MCTS sees the season through the state.
+- **Measure:** game length, attrition losses, and how often big eastern campaigns fail in winter (the 1812 test).
+
 **After round 5a (user, 2026-11-28):**
 - **Border gore:** set aside; it is a side effect of expansion. City recruiting stays an option, off.
 - **Greedy:** no further tuning for its own sake. It matters as MCTS's rollout and prior policy, and as the cheap reference agent. Fix it only where it plays new rules badly (e.g. city recruiting, logistics).
@@ -487,6 +528,27 @@ The design draft is `docs/europe.md` (branch `europe`). These are the user's ans
 **Round 5a (2026-11-28, built):** every item above is a rule option (`docs/europe.md`, "Economy (round 5a)"; measurements in `docs/notes.md`, "Europe 1805: round 5a (economy)"). In the preset now: no region bonuses, province income with the home bonus, no cards, minor turtle with fortress capitals (+3). City-only recruiting (double cost away) stays off pending a decision: it needs the middle length at 7 VP. Greedy `trade_weight` is 1. Replay events `loaded.units` and `army_size` are in.
 
 Difficulty calibration and the learned evaluation assume cards, so redo both for Europe once this lands. The standard Risk-style maps keep fixed cards until mercenaries or events replace them.
+
+**Phase 4 and the treasury (2026-11-29, branch `europe`):** naval play under the Napoleonic rules is built (typed cargo, marshals embark, ship groups, landings as army battles, garrison cap on unload; greedy plans marshal landings), and the treasury is on in the preset. Invasions of Britain: attempted in about 25 of 100 games, successful in 12–16; Britain's score unchanged (.72 with 7 greedy), France up (.35 → .58). Details in `docs/notes.md`, "Europe 1805: phase 4".
+- **Merged into master (2026-11-29).** The merged master passes the workspace tests with overflow checks.
+- **Open questions from phase 4:**
+  - Allow escorted embarkation from a contested sea (the Channel)?
+  - MCTS doesn't join ship groups, so its armies sail without escort; about 0.6 marshals a game are lost at sea.
+  - wolf and hahn don't use ships.
+  - The learned evaluation doesn't value the treasury.
+  - Make Russia's and the Ottomans' reforms cost more than a turn's income, so saving for them is a real choice?
+- **Balance after phase 4:** the problem is France and the Ottomans high, Austria and Prussia low, rather than invasions of Britain.
+
+**Godot playtest 1 (user, 2026-11-29):** the notes are in `godot-play-test.md`. Quick wins (UI only) are on branch `godot`. Rules changes held back for one design pass, closer to Shogun than Risk:
+- undo for purchases and movement until the first attack;
+- moving units between garrison and army;
+- garrisons moving 1;
+- one combined move-and-attack phase instead of a separate end-of-turn move;
+- provinces allowed to drop to 0 troops.
+- From playtest 2 (2026-12-01):
+  - marshal level-ups take effect after the turn, so a marshal can't snowball extra movement;
+  - level-ups are slower: more points per ability step (in Shogun it took about 3 level-ups before a general moved 2);
+  - garrison battles play like marshal battles: rounds with Continue/Retreat, instead of the classic 1–3 dice and blitz.
 
 **To playtest:**
 - per-nation balance (target 0.35–0.65 mean placement);
