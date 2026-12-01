@@ -233,6 +233,16 @@ fn politics_setup(state: &GameState, sc: &engine::scenario::Scenario) -> Value {
             .filter_map(|p| pol.defeat[p].as_ref().map(|d| json!({"player": p, "capital": d.capital, "army_drop": d.army_drop, "income": d.income, "militia": d.militia, "cost": d.cost})))
             .collect::<Vec<_>>());
     }
+    if rn.treaties {
+        // Each treaty once (a < b): the two seats and the last round it holds.
+        v["treaties"] = json!((0..seats)
+            .flat_map(|a| (a + 1..seats).map(move |b| (a, b)))
+            .filter_map(|(a, b)| {
+                let r = pol.peace_until(a as engine::PlayerId, b as engine::PlayerId);
+                (r > 0).then(|| json!({"players": [a, b], "rounds": r}))
+            })
+            .collect::<Vec<_>>());
+    }
     v
 }
 
