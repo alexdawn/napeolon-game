@@ -380,7 +380,7 @@ impl GameSession {
 
     /// What the new-game screen offers: `{maps: [{file, id, name, territories, regions, naval,
     /// shapes, scenarios: [{id, name, majors}]}], agent_kinds, personalities, difficulties,
-    /// presets: [{id, label, spec}]}`.
+    /// presets: [{id, label, spec}]}` (the first preset is the new-game default: MCTS 0.3 s).
     #[func]
     fn options(repo_root: GString) -> VarDictionary {
         let root = PathBuf::from(repo_root.to_string());
@@ -413,11 +413,11 @@ impl GameSession {
                 "personalities": ai::attitudes::PERSONALITIES,
                 "difficulties": ["off", "easy", "normal", "hard", "expert"],
                 "presets": [
+                    {"id": "mcts-fast", "label": "MCTS (0.3 s)", "spec": "mcts:time_ms=300"},
                     {"id": "greedy", "label": "Greedy", "spec": "greedy"},
                     {"id": "wolf", "label": "Wolf", "spec": "wolf"},
                     {"id": "hahn", "label": "Hahn (best settings)", "spec": "hahn:supply=border,attack=high,reinforce=border"},
                     {"id": "mcts", "label": "MCTS strong (1 s)", "spec": "mcts:selection=puct,rollout_policy=greedy,eval=learned,time_ms=1000"},
-                    {"id": "mcts-fast", "label": "MCTS (0.3 s)", "spec": "mcts:time_ms=300"},
                     {"id": "aggressive", "label": "Aggressive (baseline)", "spec": "aggressive"},
                     {"id": "passive", "label": "Passive (baseline)", "spec": "passive"},
                     {"id": "random", "label": "Random (baseline)", "spec": "random"}

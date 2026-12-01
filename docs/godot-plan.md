@@ -1,6 +1,6 @@
 # Plan: a Godot front end for the Rust engine and agents
 
-Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5, M6, M7 Linux (2026-11-28), playtest quick wins (2026-11-29) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
+Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5, M6, M7 Linux (2026-11-28), playtest quick wins (2026-11-29), the phase 4 merge and playtest 2 UI items (2026-12-01) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
 
 Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, then (2) plays every ruleset the engine has (classic, naval, Napoleonic, later the Europe scenario) with humans and AI seats. The Rust crates stay the only implementation of the rules and the agents. The arena keeps running headless from the same crates.
 
@@ -189,7 +189,7 @@ All are `#[derive(GodotClass)] #[class(base=RefCounted)]`, with only plain data 
   - Each territory is a `Polygon2D` per ring, with the owner colour as a modulate. Holes need `Geometry2D.triangulate_polygon` with care: use `Geometry2D.clip_polygons` for the rings with holes. There are only a few (lakes), and Rust can pre-flag them. A `Line2D` draws each border. Border width scales with zoom using a shader or `width_curve`, or by redrawing on zoom change.
   - Each picking area is an `Area2D` with a `CollisionPolygon2D` per ring, or point-in-polygon in Rust (`MapData.territory_at(pos)`). That is cheaper on Europe's 12,500 vertices and avoids 60+ physics bodies, so use the Rust call.
   - Maps without shapes draw territories as circles and adjacency as `Line2D`s, dashed between regions, as in the viewer.
-  - Sea zones have no polygons today, only `x, y`. Draw them as markers with names, with dashed coast links and sea lanes, as `seamap.js` does. Later: generate sea polygons (a Voronoi of the sea points clipped to the land), or draw a background image per map.
+  - Sea zones have no polygons in the map files, only `x, y`. Maps without shapes draw them as markers with names, with dashed coast links and sea lanes, as `seamap.js` does. Shape maps (Europe) give each sea its Voronoi cell (built 2026-12-01, `geometry.rs`), drawn under the land so only the water shows.
   - Labels are a `Label` at each anchor, hidden below a zoom threshold. Army counts are a small badge scene (`ArmyBadge.tscn`) per territory. Army pills and ship badges are pooled scenes.
   - A `Camera2D` gives pan and zoom (wheel, drag, pinch), with clamping that replaces `panzoom.js`.
 - Cost: Europe is 61 territories and about 12.5k vertices. That's trivial for `Polygon2D` on GL Compatibility. Build once per map load, and change only colours and badge text per step.
@@ -342,3 +342,32 @@ trail mark (`viewer.rs`) and are listed in the battle modal.
 
 Skipped as rule changes: undo before the first attack, garrison/army transfers, garrisons
 moving 1, a single move-and-attack phase, provinces at zero.
+
+### Phase 4 merge and playtest 2 (branch `godot`, 2026-12-01)
+
+**Merge.** `master` (phase 4: naval play under the Napoleonic rules, the treasury) merged into
+`godot`. Conflicts: `crates/play/src/prompt.rs` (both kept: the Napoleonic fields and phase 4's
+`more` action list) and `progress.md` (master's snapshot, then the godot progress).
+
+**Phase 4 in the play UI.** The prompt grew (Rust, `play::prompt`): `groups` (each ship group
+with its `move_group` / `unload_group` targets, battle and landing odds; single ships too),
+`ShipInfo.group / marshal / units`, typed landing odds as an army battle with the armies that
+would join (`GameState::preview_landing`), `MarchInfo.embark` (groups an army may board),
+`BattleInfo.landing` (no retreat), `treasury`. The UI uses the engine's groups instead of its
+own: select a sea, pick a group, merge groups or split ships off (free), sail the group
+(`move_group`), unload or land it (`unload_group`); an army embarks from its sheet or by
+clicking a green sea; a landing is fought in the battle modal; "Bank the rest" ends placement.
+The replay board follows `ship_grouped` and the marshal aboard each ship; trail marks cover
+`landing_started` / `landing_ended` and `embarked`. AI Britain lands armies in play
+(`play_check.gd`, all-AI game).
+
+**Playtest 2 (client side).** Sea cells (Voronoi of the sea points over the map, the land
+drawn on top; hints only for links the cells don't show; clicks on water pick the cell);
+level-up window; battle modal rebuilt (`battle_view.gd`: fixed layout, rounds count up with a
+pop and flash, totals count down), other seats' battles played back in it with a skip and a
+"Show AI battles" switch; separate tooltips for counters and provinces; army tags with full
+names side by side; armies at sea as tags next to their fleet; MCTS 0.3 s as the new-game
+default; player rules (`docs/rules-play.md`) in the rules window; fought battles fold into one
+log line; parchment texture (noise, multiplied over the fills); ship trails chained per group
+and faded faster, a seat's run of ship moves played back as one step; income and forage
+layers as gradients with a legend; the result says rounds.

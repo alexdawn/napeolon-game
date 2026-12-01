@@ -214,11 +214,14 @@ func set_sea_rings(r: Dictionary) -> void:
 		lines.erase(c)
 		c.queue_free()
 	for z in sea_polys.size():
-		sea_polys[z].color = sea_fill(z).lerp(r[z], 0.28) if r.has(z) else sea_fill(z)
+		var col: Color = r.get(z, Color.TRANSPARENT)
+		# A dark ring colour (the selection) lightens the water instead of darkening it.
+		var tint := Color.WHITE if col.get_luminance() < 0.25 else col
+		sea_polys[z].color = sea_fill(z).lerp(tint, 0.3 if tint == Color.WHITE else 0.22) if r.has(z) else sea_fill(z)
 		if r.has(z):
 			var cell := data.sea_cell(z)
 			if cell.size() >= 3:
-				_sea_rings.add_child(_line(cell, r[z], 3.0, true))
+				_sea_rings.add_child(_line(cell, col, 2.0, true))
 
 
 ## The sea under a map position: a sea marker within `radius` (map units), else the water
@@ -351,12 +354,44 @@ func set_selected(t: int) -> void:
 	set_zoom(zoom)
 
 
+## Value layer (playtest 2: income and forage): per territory values drawn as a gradient over
+## the fills, low to high; empty: off. `value_range` is [low, high] of the scale.
+var value_layer := PackedInt32Array()
+var value_gradient: Gradient
+var value_range := Vector2i.ZERO
+
+
+## Colour provinces by value (income, forage) on a gradient (`grad`, low to high); an empty
+## array turns it off. Returns [min, max] of the values.
+func set_value_layer(values: PackedInt32Array, grad: Gradient) -> Vector2i:
+	value_layer = values
+	value_gradient = grad
+	var lo := 1 << 30
+	var hi := -(1 << 30)
+	for v in values:
+		lo = mini(lo, v)
+		hi = maxi(hi, v)
+	value_range = Vector2i(lo, hi) if not values.is_empty() else Vector2i.ZERO
+	set_territory_colours(territory_colours)
+	return value_range
+
+
+func _value_colour(t: int, base: Color) -> Color:
+	if value_layer.is_empty() or t >= value_layer.size() or value_gradient == null:
+		return base
+	var span := maxf(1.0, float(value_range.y - value_range.x))
+	var c := value_gradient.sample((value_layer[t] - value_range.x) / span)
+	# Keep a hint of the owner's colour.
+	return c.lerp(base, 0.18)
+
+
 ## Owner colours per territory (replays). Shape maps recolour their polygons; node maps
 ## their nodes. An empty array goes back to region colours.
 func set_territory_colours(cols: PackedColorArray) -> void:
 	territory_colours = cols
 	for t in territory_nodes.size():
 		var c := owner_fill(cols[t]) if t < cols.size() else fill_colour(data.territory_region(t))
+		c = _value_colour(t, c)
 		for p in territory_nodes[t].get_children():
 			(p as Polygon2D).color = c
 	links.node_colours = cols

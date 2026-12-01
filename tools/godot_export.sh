@@ -25,7 +25,7 @@ cp "$root/godot/bin/libstrategy_godot.so" "$out/libstrategy_godot.so"
 strip --strip-debug "$out/libstrategy_godot.so" 2>/dev/null || true
 mkdir -p "$out/maps" "$out/docs" "$out/viewer/samples" "$out/runs/human"
 cp "$root"/maps/*.json "$out/maps/"
-cp "$root"/docs/rules-napoleonic.md "$root"/docs/rules-naval.md "$out/docs/"
+cp "$root"/docs/rules-play.md "$root"/docs/rules-napoleonic.md "$root"/docs/rules-naval.md "$out/docs/"
 cp "$root"/viewer/samples/*.jsonl "$out/viewer/samples/"
 cat > "$out/README.txt" <<'TXT'
 Strategy Game (Godot front end), Linux x86_64 build.

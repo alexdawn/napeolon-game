@@ -47,7 +47,7 @@ pub struct Prompt {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<Action>,
     /// Ship groups (attack phase): each group's `move_group` and `unload_group` targets with
-    /// odds, from `more`.
+    /// odds (every group, single ships too).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<GroupInfo>,
     /// Treasury rule on: the seat's banked points (already part of `pool` in its turn).
@@ -347,8 +347,8 @@ fn build_info(s: &GameState, p: PlayerId) -> Option<BuildInfo> {
     })
 }
 
-/// The seat's ship groups with their `move_group` / `unload_group` targets from `more`.
-fn group_infos(s: &GameState, p: PlayerId, more: &[Action]) -> Vec<GroupInfo> {
+/// The seat's ship groups with their `move_group` / `unload_group` targets.
+fn group_infos(s: &GameState, p: PlayerId) -> Vec<GroupInfo> {
     let mut out: Vec<GroupInfo> = Vec::new();
     for sh in s.ships.iter().filter(|sh| sh.owner == p) {
         if out.iter().any(|g| g.zone == sh.zone && g.group == sh.group) {
@@ -359,24 +359,26 @@ fn group_infos(s: &GameState, p: PlayerId, more: &[Action]) -> Vec<GroupInfo> {
         let fleets = members.iter().filter(|x| x.kind == ShipKind::Fleet).count() as u32;
         let mut marshals: Vec<MarshalId> = members.iter().filter_map(|x| x.marshal).collect();
         marshals.dedup();
+        // Every group's targets (single ships too; the legal-action list only names groups of
+        // two or more): a whole-group move and a whole-group landing, as the engine checks them.
+        let rep = sh.id;
         let mut moves = Vec::new();
+        for &to in s.map.sea_neighbours(sh.zone) {
+            if s.check(&Action::MoveGroup { ship: rep, to }).is_ok() {
+                let battle = if fleets > 0 { fleet_battle_n(s, to, p, fleets) } else { None };
+                let sinks = if fleets > 0 { enemy_transports(s, to, p) } else { 0 };
+                moves.push(ShipMove { to, battle, sinks });
+            }
+        }
         let mut unload = Vec::new();
-        for a in more {
-            match *a {
-                Action::MoveGroup { ship, to } if ships.contains(&ship) && !moves.iter().any(|m: &ShipMove| m.to == to) => {
-                    let battle = if fleets > 0 { fleet_battle_n(s, to, p, fleets) } else { None };
-                    let sinks = if fleets > 0 { enemy_transports(s, to, p) } else { 0 };
-                    moves.push(ShipMove { to, battle, sinks });
-                }
-                Action::UnloadGroup { ship, to } if ships.contains(&ship) && !unload.iter().any(|u: &UnloadTo| u.to == to) => {
-                    let party = members.iter().filter(|x| x.loaded_turn != s.turn).fold([0; 3], |mut k, x| {
-                        engine::units::add(&mut k, &x.units);
-                        k
-                    });
-                    let landing = (s.owner[to as usize] != p).then(|| landing_odds(s, party, to));
-                    unload.push(UnloadTo { to, landing });
-                }
-                _ => {}
+        for &to in s.map.sea_coasts(sh.zone) {
+            if s.check(&Action::UnloadGroup { ship: rep, to }).is_ok() {
+                let party = members.iter().filter(|x| x.loaded_turn != s.turn).fold([0; 3], |mut k, x| {
+                    engine::units::add(&mut k, &x.units);
+                    k
+                });
+                let landing = (s.owner[to as usize] != p).then(|| landing_odds(s, party, to));
+                unload.push(UnloadTo { to, landing });
             }
         }
         out.push(GroupInfo {
@@ -618,7 +620,7 @@ impl Prompt {
             out.ships = ship_infos(s, p, s.phase == Phase::Attack);
         }
         if s.phase == Phase::Attack && s.current == p {
-            out.groups = group_infos(s, p, &out.more);
+            out.groups = group_infos(s, p);
         }
         let owned: Vec<TerritoryId> = s.owned_by(p).collect();
         match s.phase {

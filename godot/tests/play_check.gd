@@ -329,7 +329,7 @@ func _initialize() -> void:
 	check(hd.players[0].agent == "human" and str(hd.players[0].label).contains("Ann"), "human seat labelled")
 	# The scene's board is the session's.
 	var st := s.state(s.step_count())
-	check(scene.view.badges.counts == st.armies and scene.log_list.item_count == s.step_count(), "scene shows the final board and every line")
+	check(scene.view.badges.counts == st.armies and scene.log_line_count() == s.step_count(), "scene shows the final board and every line")
 	check(scene.result_box.visible and scene.result_label.text.contains("Log:"), "result shown: %s" % scene.result_label.text)
 	# The log file replays in the viewer with the same final board, and has the seed on disk.
 	var log_path: String = scene._log_path()
@@ -408,7 +408,8 @@ func _initialize() -> void:
 		if kind == "move_ship" and prev.get("kind", "") == "move_ship" and int(prev.to) == int(l.action.to):
 			group_moves += 1
 		prev = l.action
-	check(counts.get("build", 0) > 0 and counts.get("move_ship", 0) > 0 and counts.get("load", 0) > 0 and counts.get("unload", 0) > 0,
+	check(counts.get("build", 0) > 0 and counts.get("move_ship", 0) + counts.get("move_group", 0) > 0 and counts.get("load", 0) > 0
+		and counts.get("unload", 0) + counts.get("unload_group", 0) > 0,
 		"human naval actions through the scene: %s (%d group moves)" % [counts, group_moves])
 	var nrl := ReplayLog.open(scene._log_path(), repo)
 	check(nrl.is_ok() and nrl.turn_ends_mismatched() == 0 and nrl.step_count() == scene.session.step_count(), "naval log replays")
@@ -563,7 +564,7 @@ func _initialize() -> void:
 				continue
 		if ph == "attack":
 			# Land first: a group with an unload target.
-			var acted := false
+			var p4_acted := false
 			for g in p.get("groups", []):
 				if not (g.get("marshals", []) as Array).is_empty():
 					p4.sea_army += 1
@@ -577,9 +578,9 @@ func _initialize() -> void:
 					scene.confirm()
 					if scene.prompt == null or scene.steps != before:
 						p4.land += 1
-						acted = true
+						p4_acted = true
 					break
-			if acted:
+			if p4_acted:
 				continue
 			# Sail a group with an army aboard.
 			for g in p.get("groups", []):
@@ -590,9 +591,9 @@ func _initialize() -> void:
 					scene.click_sea(int(g.moves[brng.randi() % (g.moves as Array).size()].to))
 					if scene.prompt == null or scene.steps != before:
 						p4.sail += 1
-						acted = true
+						p4_acted = true
 					break
-			if acted:
+			if p4_acted:
 				continue
 			# Embark an army (once a turn).
 			if embarked_turn != int(p.turn):
@@ -608,9 +609,9 @@ func _initialize() -> void:
 							if scene.prompt == null:
 								p4.embark += 1
 								embarked_turn = int(p.turn)
-								acted = true
+								p4_acted = true
 						break
-			if acted:
+			if p4_acted:
 				continue
 		human_move(scene, brng, batt)
 	check(p4.embark > 0 and p4.land > 0 and p4.treasury > 0, "phase 4 through the scene: %s" % p4)

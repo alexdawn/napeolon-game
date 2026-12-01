@@ -54,8 +54,8 @@ jumps there.
 
 Players are named by nation in scenario logs ("France (vengeful)"), otherwise "Player 2 — greedy
 (vengeful)"; hover a name for the full agent spec. Scenario logs with victory cities add a VP
-column. On the map, a gold-ringed disc marks a marshal's army (its initial, or the count when
-several share a territory), and a small bar under the badge splits armies into infantry (white),
+column. On the map, a gold-edged tag under the badge marks each marshal's army ("Masséna ⚔12";
+several side by side), armies at sea sit next to their fleet's pill, and a small bar under the badge splits armies into infantry (white),
 cavalry (gold) and artillery (dark red) where there is any cavalry or artillery. Hover a
 territory for its owner, armies and unit mix, marshals and victory city. "Retry from here"
 takes over the seat picked beside it from the position shown: a new game that replays the log
@@ -85,10 +85,13 @@ to start their turn; the AI moves since their last turn play after Start. Logs g
 `runs/human/` and open in the replay viewer (button at the end, or the Recent menu). Leaving the
 game or closing the window stops it.
 
-Naval maps (M5): build ships in the reinforce phase by clicking a ringed sea. In the attack
-phase click a sea with your ships to select them as one group (untick ships in the panel to
-split it), then click a ringed sea to sail, a green coast to load, or a coast to unload or land
-(the odds are shown before you confirm). Each group order is sent as one action per ship.
+Naval maps (M5, phase 4): build ships in the reinforce phase by clicking a ringed sea. In the
+attack phase click a sea (its shape on Europe, its marker elsewhere) to select one of your ship
+groups there (the engine's groups: merge them or split ships off in the panel, both free), then
+click a ringed sea to sail the group, a green coast to load, or a coast to unload or land (the
+odds are shown before you confirm). Under the Napoleonic rules an army embarks from its sheet
+(or by clicking a green sea), and a landing is an army battle in the battle window. With the
+treasury, "Bank the rest" keeps unspent points for later turns.
 
 Napoleonic rules and the Europe 1805 preset (M6): pick "Napoleonic Europe 1805" with the Europe
 map in the new-game screen, or `-- --play maps/europe-naval.json --ai greedy,greedy,greedy,greedy,greedy,greedy
@@ -107,15 +110,18 @@ when the scenario offers them.
 - `scripts/map_camera.gd` (`MapCamera`): pan, zoom, fit to the area the UI leaves free.
 - `scripts/replay.gd` (`scenes/replay.tscn`): the replay viewer. All state comes from
   `ReplayLog` (Rust): `state(pos)` per position, `texts()` for the log, `turn_starts()`.
-- `scripts/badge_layer.gd`: army count badges, unit bars, marshal markers and army pills
-  (`_draw()`, constant screen size).
+- `scripts/badge_layer.gd`: army count badges, unit bars and army tags (`_draw()`, constant
+  screen size), with hover targets for the counter tooltip.
+- `scripts/battle_view.gd` (`BattleView`): the battle window's fixed layout and round animations.
+- `tools/play_shots.gd`: screenshots of the play scene in a few states (needs a display).
 - `scripts/trail_layer.gd`, `scripts/ship_layer.gd`: the turn trail and ship pills (`_draw()`).
 - `scripts/chart_view.gd` (`ChartView`), `scripts/decision_panel.gd` (`DecisionPanel`): side tabs.
 - `scripts/new_game.gd`, `scripts/play.gd`: the new-game screen and the play scene over
   `GameSession` (Rust: `crates/godot/src/game_session.rs`).
 - `scripts/recent_logs.gd` (`RecentLogs`): the recent-logs list in `user://`.
 - `scripts/map_view.gd` (`MapView`): builds the map nodes from `MapData`: a `Polygon2D` per
-  filled piece (holes already cut by Rust), `Line2D` outlines, coasts and region borders, labels.
+  filled piece (holes already cut by Rust), `Line2D` outlines, coasts and region borders, labels,
+  sea cells under the land (shape maps with seas), the parchment overlay, value layers.
 - `scripts/link_layer.gd`: `_draw()` for edges, nodes (maps without shapes), sea zones and links.
 - `tests/smoke.gd`, `tests/replay_check.gd`, `tests/play_check.gd`: the headless tests run by
   `tools/godot_check.sh`.

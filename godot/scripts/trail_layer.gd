@@ -46,7 +46,25 @@ func _draw() -> void:
 	# Past marks first, the current one on top.
 	var order := marks.duplicate()
 	order.sort_custom(func(a, b): return int(a.current) < int(b.current))
+	# Ship moves of one seat that continue each other (a group sailing A→B→C) are one trail.
+	var chained := {}
+	for chain in _sail_chains(order):
+		if chain.size() < 2:
+			continue
+		var pts := PackedVector2Array([point(int(chain[0].from), true)])
+		var emph := 0.0
+		var cur := false
+		for m in chain:
+			chained[m] = true
+			pts.append(point(int(m.to), true))
+			emph = maxf(emph, float(m.emphasis))
+			cur = cur or bool(m.current)
+		var col := _colour(int(chain[0].player))
+		col.a = emph
+		_path(pts, WIDTH_PX * 0.7 * (1.4 if cur else 1.0) * px, col, px)
 	for m in order:
+		if chained.has(m):
+			continue
 		var col := _colour(int(m.player))
 		col.a = float(m.emphasis)
 		var a := point(int(m.from), bool(m.from_sea))
@@ -62,6 +80,51 @@ func _draw() -> void:
 		var mid := _arrow(a, b, int(m.slot), w * px, col, dashed, px)
 		if str(m.label) != "":
 			_label(mid, m.label, col, font, px)
+
+
+## Sail marks linked into chains: same seat, each starting where the previous ended (in line
+## order). Each chain is an Array of marks.
+static func _sail_chains(marks: Array) -> Array:
+	var sails := marks.filter(func(m): return str(m.kind) == "sail")
+	sails.sort_custom(func(a, b): return int((a.lines as Array)[0]) < int((b.lines as Array)[0]) if not (a.lines as Array).is_empty() and not (b.lines as Array).is_empty() else false)
+	var used := {}
+	var out := []
+	for m in sails:
+		if used.has(m):
+			continue
+		used[m] = true
+		var chain := [m]
+		var grew := true
+		while grew:
+			grew = false
+			var last: Dictionary = chain[chain.size() - 1]
+			for n in sails:
+				if not used.has(n) and int(n.player) == int(last.player) and int(n.from) == int(last.to) and int(n.to) != int(last.from):
+					used[n] = true
+					chain.append(n)
+					grew = true
+					break
+		out.append(chain)
+	return out
+
+
+## A dashed path through `pts` with one arrowhead at the end (a chained ship trail).
+func _path(pts: PackedVector2Array, w: float, col: Color, px: float) -> void:
+	var dense := PackedVector2Array()
+	for i in pts.size() - 1:
+		for j in 8:
+			dense.append(pts[i].lerp(pts[i + 1], j / 8.0))
+	dense.append(pts[pts.size() - 1])
+	var cut := 13.0 * px
+	while dense.size() > 2 and dense[dense.size() - 1].distance_to(pts[pts.size() - 1]) < cut:
+		dense.remove_at(dense.size() - 1)
+	for i in range(0, dense.size() - 1, 2):
+		draw_line(dense[i], dense[i + 1], col, w, true)
+	var tip := dense[dense.size() - 1]
+	var dir := (tip - dense[dense.size() - 2]).normalized()
+	var hl := HEAD_PX * px
+	draw_colored_polygon(PackedVector2Array([tip + dir * hl * 0.5, tip - dir * hl * 0.6 + dir.orthogonal() * hl * 0.5,
+		tip - dir * hl * 0.6 - dir.orthogonal() * hl * 0.5]), col)
 
 
 ## Curved arrow a -> b (bent by slot so parallel arrows separate). Returns the midpoint.

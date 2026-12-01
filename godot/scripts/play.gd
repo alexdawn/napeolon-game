@@ -133,6 +133,14 @@ var _drawn := {}  ## seat -> points drawn from the treasury at its last turn sta
 var end_panel: PanelContainer
 var battle_layer: Control  ## the battle modal (dims and blocks the map)
 var battle_view: BattleView
+var value_legend: PanelContainer
+var value_legend_title: Label
+var value_legend_bar: TextureRect
+var value_legend_lo: Label
+var value_legend_hi: Label
+var levelup_layer: Control  ## the level-up window (playtest 2)
+var levelup_box: VBoxContainer
+var _levelup_later := {}  ## "seat:turn" -> true: "Decide later" pressed
 var show_ai_battles := true  ## other seats' battles play back in the modal
 var _watch_hold := 0.0  ## seconds the playback waits for a watched battle
 var _watch_close := false  ## close the watched battle when the wait is over
@@ -327,7 +335,86 @@ func province_values(hd: Dictionary) -> PackedInt32Array:
 
 func set_income(on: bool) -> void:
 	income_on = on and not _income.is_empty()
+	if income_on and forage_on:
+		forage_on = false
+		view.badges.set_forage(PackedInt32Array())
 	view.badges.set_income(_income if income_on else PackedInt32Array())
+	_update_value_layer()
+
+
+## Income and forage layers colour the provinces by value (playtest 2), with a legend.
+const INCOME_GRADIENT := [Color("#f4ecd8"), Color("#e9c46a"), Color("#c47f17"), Color("#7a3f06")]
+const FORAGE_GRADIENT := [Color("#c0392b"), Color("#ee9a3a"), Color("#f2e394"), Color("#7cc06a"), Color("#1e7b3a")]
+
+
+func _gradient(stops: Array) -> Gradient:
+	var g := Gradient.new()
+	var offs := PackedFloat32Array()
+	var cols := PackedColorArray()
+	for i in stops.size():
+		offs.append(float(i) / (stops.size() - 1))
+		cols.append(stops[i])
+	g.offsets = offs
+	g.colors = cols
+	return g
+
+
+func _update_value_layer() -> void:
+	if view == null or value_legend == null:
+		return
+	if income_on and not _income.is_empty():
+		var g := _gradient(INCOME_GRADIENT)
+		var r := view.set_value_layer(_income, g)
+		_show_value_legend("Province income", g, r)
+	elif forage_on and not _forage.is_empty():
+		var g := _gradient(FORAGE_GRADIENT)
+		var f := PackedInt32Array()
+		for v in _forage:
+			f.append(mini(v, 12))
+		var r := view.set_value_layer(f, g)
+		_show_value_legend("Forage (units fed)", g, r)
+	else:
+		view.set_value_layer(PackedInt32Array(), null)
+		value_legend.visible = false
+
+
+func _show_value_legend(title: String, g: Gradient, r: Vector2i) -> void:
+	value_legend.visible = true
+	var tex := GradientTexture2D.new()
+	tex.gradient = g
+	tex.width = 200
+	tex.height = 14
+	value_legend_bar.texture = tex
+	value_legend_title.text = title
+	value_legend_lo.text = str(r.x)
+	value_legend_hi.text = str(r.y)
+
+
+func _build_value_legend(ui: CanvasLayer) -> void:
+	value_legend = PanelContainer.new()
+	value_legend.visible = false
+	value_legend.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	value_legend.anchor_top = 1.0
+	value_legend.anchor_bottom = 1.0
+	value_legend.offset_left = 12
+	value_legend.offset_top = -BOTTOM_H - 70
+	value_legend.offset_bottom = -BOTTOM_H - 10
+	ui.add_child(value_legend)
+	var col := VBoxContainer.new()
+	value_legend.add_child(col)
+	value_legend_title = Label.new()
+	col.add_child(value_legend_title)
+	var row := HBoxContainer.new()
+	col.add_child(row)
+	value_legend_lo = Label.new()
+	row.add_child(value_legend_lo)
+	value_legend_bar = TextureRect.new()
+	value_legend_bar.custom_minimum_size = Vector2(200, 14)
+	value_legend_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	value_legend_bar.stretch_mode = TextureRect.STRETCH_SCALE
+	row.add_child(value_legend_bar)
+	value_legend_hi = Label.new()
+	row.add_child(value_legend_hi)
 
 
 # ------------------------------------------------------------------------- polling and pacing
@@ -341,6 +428,8 @@ func _process(delta: float) -> void:
 		return
 	advance(delta)
 	_update_prompt_ui()
+	if tooltip.visible and (battle_layer.visible or levelup_layer.visible or menu_layer.visible):
+		tooltip.visible = false
 
 
 ## One poll of the session (also called by tests).
@@ -370,7 +459,9 @@ func advance(delta: float) -> void:
 		if _watch_hold > 0.0 and not skipping and speed != SPEEDS.size() - 1:
 			return
 		_watch_hold = 0.0
-		if _watch_close or skipping or speed == SPEEDS.size() - 1 or shown >= steps:
+		# Close when the battle is over, or when the human may move (an unfinished battle
+		# stays open while an AI thinks between rounds).
+		if _watch_close or skipping or speed == SPEEDS.size() - 1 or (shown >= steps and (prompt != null or finished)):
 			_close_watch()
 	if holding:
 		if prompt != null and int(prompt.seat) != last_human and is_human(int(prompt.seat)) and alive_humans() >= 2:
@@ -386,6 +477,10 @@ func advance(delta: float) -> void:
 		var l := session.line(k)
 		var p := int(l.player)
 		var instant := skipping or speed == SPEEDS.size() - 1 or is_human(p) or k <= session.fork_prefix()
+		# Playtest 2: a seat's run of ship moves plays as one step (only its first line waits).
+		if not instant and k > 1 and _is_naval_move(l):
+			var prev := session.line(k - 1)
+			instant = int(prev.player) == p and _is_naval_move(prev)
 		if not instant:
 			var wait := step_delay(k)
 			if _acc < wait:
@@ -410,11 +505,8 @@ func advance(delta: float) -> void:
 
 func show_line(k: int) -> void:
 	var l := session.line(k)
-	var icon: Texture2D = null
-	var img := Image.create(10, 10, false, Image.FORMAT_RGBA8)
-	img.fill(seat_colour(int(l.player)))
-	icon = ImageTexture.create_from_image(img)
-	var i := log_list.add_item(str(l.text), icon)
+	var i := log_list.add_item(str(l.text), _seat_icon(int(l.player)))
+	log_list.set_item_metadata(i, {"k": k})
 	if _is_battle_line(l):
 		log_list.set_item_custom_fg_color(i, Color("#f2c46b"))
 	log_list.select(i)
@@ -425,9 +517,100 @@ func show_line(k: int) -> void:
 		if str(e.get("kind", "")) == "turn_started":
 			_drawn[int(e.get("player", -1))] = int(e.get("treasury", 0)) if e.get("treasury") != null else 0
 	var in_battle := _track_battle(l)
+	if in_battle:
+		if not battle_track.has("lines"):
+			battle_track["lines"] = []
+		(battle_track.lines as Array).append(k)
 	_draw_position(k)
 	if in_battle and not is_human(int(battle_track.get("attacker", -1))):
 		_watch_battle(k)
+	if in_battle and battle_track.get("ended", false):
+		_collapse_battle_log()
+
+
+var _icons := {}
+
+
+func _seat_icon(seat: int) -> Texture2D:
+	if not _icons.has(seat):
+		var img := Image.create(10, 10, false, Image.FORMAT_RGBA8)
+		img.fill(seat_colour(seat))
+		_icons[seat] = ImageTexture.create_from_image(img)
+	return _icons[seat]
+
+
+## Playtest 2: once a battle is fought, its lines (the march, joins, each round) fold into one
+## summary line; clicking it shows them again.
+func _collapse_battle_log() -> void:
+	var ks: Array = battle_track.get("lines", [])
+	if ks.size() < 2:
+		return
+	var first := -1
+	for i in range(log_list.item_count - 1, -1, -1):
+		var md = log_list.get_item_metadata(i)
+		if md is Dictionary and md.has("k") and ks.has(int(md.k)):
+			log_list.remove_item(i)
+			first = i
+	if first < 0:
+		return
+	var rounds: Array = battle_track.get("rounds", [])
+	var la := 0
+	var ld := 0
+	for r in rounds:
+		la += int(r[0])
+		ld += int(r[1])
+	var head: String = _result_head()[0]
+	var text := "▸ ⚔ %s · %d round%s, losses %d / %d" % [head, rounds.size(), "" if rounds.size() == 1 else "s", la, ld]
+	var i := log_list.add_item(text, _seat_icon(int(battle_track.get("attacker", -1))))
+	log_list.set_item_metadata(i, {"summary": true, "ks": ks.duplicate(), "expanded": false})
+	log_list.set_item_custom_fg_color(i, Color("#f2c46b"))
+	log_list.set_item_tooltip(i, "Click to show the battle's lines")
+	log_list.move_item(i, first)
+	log_list.select(first)
+	log_list.ensure_current_is_visible.call_deferred()
+
+
+## Expand or fold a battle summary in the log.
+func _on_log_clicked(index: int, _at: Vector2, _button: int) -> void:
+	var md = log_list.get_item_metadata(index)
+	if not (md is Dictionary and md.get("summary", false)):
+		return
+	var ks: Array = md.ks
+	if md.expanded:
+		for j in ks.size():
+			log_list.remove_item(index + 1)
+		md.expanded = false
+		log_list.set_item_text(index, "▸" + log_list.get_item_text(index).substr(1))
+	else:
+		for j in ks.size():
+			var k := int(ks[j])
+			var l := session.line(k)
+			var n := log_list.add_item("      " + str(l.text), _seat_icon(int(l.player)))
+			log_list.set_item_metadata(n, {"k": k, "child": true})
+			log_list.set_item_custom_fg_color(n, Color("#d8c9a0"))
+			log_list.move_item(n, index + 1 + j)
+		md.expanded = true
+		log_list.set_item_text(index, "▾" + log_list.get_item_text(index).substr(1))
+	log_list.set_item_metadata(index, md)
+
+
+## Lines the log shows (a folded battle counts its lines).
+func log_line_count() -> int:
+	var n := 0
+	for i in log_list.item_count:
+		var md = log_list.get_item_metadata(i)
+		if md is Dictionary and md.get("summary", false):
+			n += 0 if md.expanded else (md.ks as Array).size()
+		else:
+			n += 1
+	return n
+
+
+const NAVAL_MOVES := ["move_ship", "move_group", "join_group", "split_ship", "load", "load_units", "build"]
+
+
+static func _is_naval_move(l: Dictionary) -> bool:
+	return str((l.get("action", {}) as Dictionary).get("kind", "")) in NAVAL_MOVES and not _is_battle_line(l)
 
 
 static func _is_battle_line(l: Dictionary) -> bool:
@@ -515,7 +698,11 @@ func marshal_name(id: int) -> String:
 
 func set_forage(on: bool) -> void:
 	forage_on = on
+	if on and income_on:
+		income_on = false
+		view.badges.set_income(PackedInt32Array())
 	view.badges.set_forage(_forage if on else PackedInt32Array())
+	_update_value_layer()
 
 
 func show_cover(seat: int) -> void:
@@ -545,7 +732,11 @@ func _show_result() -> void:
 	elif res != null:
 		var w = res.get("winner")
 		text = ("Winner: %s" % names[int(w)]) if w != null and int(w) < names.size() else "Game over (%s)" % res.get("reason", "?")
-		if res.get("turns") != null:
+		# Rounds (every seat moved once), not per-seat turns (playtest 2).
+		var rounds := int(state.get("round", 0))
+		if rounds > 0:
+			text += " after %d round%s" % [rounds, "" if rounds == 1 else "s"]
+		elif res.get("turns") != null:
 			text += " after %d turns" % int(res.turns)
 	result_label.text = text + "\nLog: " + session.log_file()
 	result_box.visible = true
@@ -643,11 +834,13 @@ func _rebuild_prompt() -> void:
 	pool_label.visible = false
 	treasury_label.visible = false
 	error_label.text = ""
-	_clear(battle_box)
+	if not battle_layer.has_meta("watch"):
+		_clear(battle_box)
 	var keep_result := battle_layer.visible and battle_layer.has_meta("result")
 	if not keep_result and not battle_layer.has_meta("watch"):
 		battle_layer.visible = false
 	_update_piece_marks()
+	levelup_layer.visible = false
 	if not can_act():
 		view.badges.set_rings({})
 		view.ships.set_rings({})
@@ -687,6 +880,7 @@ func _rebuild_prompt() -> void:
 		_forage = PackedInt32Array(p.forage)
 		if forage_on:
 			view.badges.set_forage(_forage)
+			_update_value_layer()
 	match phase:
 		"setup_place", "reinforce", "place_after_trade", "forced_trade":
 			if sel_zone >= 0 and _build_zone(sel_zone).size() > 0:
@@ -2062,10 +2256,84 @@ func _prompt_level_ups(p: Dictionary) -> void:
 		for sk in lu.skills:
 			var b := Button.new()
 			b.text = "+" + str(sk)
-			b.tooltip_text = "movement: one more march per turn; supply: a bigger forage train" 
+			b.tooltip_text = "movement: one more march per turn; supply: a bigger forage train"
 			var skill := str(sk)
 			b.pressed.connect(func(): act({"kind": "level_up", "marshal": id, "skill": skill}))
 			row.add_child(b)
+	_show_levelup_modal(p)
+
+
+## Playtest 2: a level-up opens a window (so it isn't missed): each marshal's choice with
+## what it does; "Decide later" leaves the choice in the side panel for the rest of the turn.
+func _show_levelup_modal(p: Dictionary) -> void:
+	var lus: Array = p.get("level_ups", [])
+	var key := "%d:%d" % [int(p.seat), int(p.turn)]
+	if lus.is_empty() or _levelup_later.has(key) or battle_layer.visible:
+		levelup_layer.visible = false
+		return
+	_clear(levelup_box)
+	var title := Label.new()
+	title.text = "Promotion!" if lus.size() == 1 else "Promotions!"
+	title.add_theme_font_size_override("font_size", 26)
+	title.add_theme_color_override("font_color", Color("#f2c46b"))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	levelup_box.add_child(title)
+	for lu in lus:
+		var id := int(lu.marshal)
+		var m := {}
+		for mm in state.get("marshals", []):
+			if int(mm.id) == id:
+				m = mm
+		var head := Label.new()
+		head.text = "%s won a battle and gains a level. Choose a skill:" % marshal_name(id)
+		head.autowrap_mode = TextServer.AUTOWRAP_WORD
+		head.custom_minimum_size = Vector2(460, 0)
+		levelup_box.add_child(head)
+		var row := HBoxContainer.new()
+		row.alignment = BoxContainer.ALIGNMENT_CENTER
+		row.add_theme_constant_override("separation", 12)
+		levelup_box.add_child(row)
+		for sk in lu.skills:
+			var skill := str(sk)
+			var text := ""
+			if skill == "movement":
+				var mv := int(m.get("movement", 1))
+				text = "+Movement\n%d → %d marches a turn" % [mv, mv + 1]
+			else:
+				var sp := int(m.get("supply", 0))
+				text = "+Supply\nforage train +%d → +%d" % [4 + 2 * sp, 4 + 2 * (sp + 1)]
+			var b := _button(text, func(): act({"kind": "level_up", "marshal": id, "skill": skill}),
+				"movement: one more march per turn (reach, joining battles from further away); supply: his army feeds more units where it stands")
+			b.custom_minimum_size = Vector2(200, 64)
+			b.name = "LevelUp_" + skill
+			row.add_child(b)
+	var later := _button("Decide later", func():
+		_levelup_later[key] = true
+		levelup_layer.visible = false, "Close this window; the choice stays in the side panel this turn")
+	levelup_box.add_child(later)
+	levelup_layer.visible = true
+
+
+func _build_levelup_modal() -> void:
+	var cl := CanvasLayer.new()
+	cl.layer = 4
+	add_child(cl)
+	var dim := ColorRect.new()
+	dim.color = Color(0.03, 0.05, 0.09, 0.5)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.visible = false
+	cl.add_child(dim)
+	levelup_layer = dim
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.add_child(center)
+	var box := PanelContainer.new()
+	box.add_theme_stylebox_override("panel", _flat(Color("#16202f"), Color("#d9b45a"), 2, 8))
+	center.add_child(box)
+	levelup_box = VBoxContainer.new()
+	levelup_box.add_theme_constant_override("separation", 10)
+	box.add_child(levelup_box)
 
 
 func _by_type_toggle() -> void:
@@ -2116,7 +2384,10 @@ func show_rules() -> void:
 		rt.bbcode_enabled = true
 		rt.selection_enabled = true
 		var text := ""
-		for f in ["docs/rules-napoleonic.md", "docs/rules-naval.md"]:
+		# Player-facing rules (playtest 2: rules, not the design documents); classic and
+		# naval games still show the naval rules.
+		var files := ["docs/rules-play.md"] if _is_napoleonic() else ["docs/rules-naval.md"]
+		for f in files:
 			var t := FileAccess.get_file_as_string(root_dir.path_join(f))
 			if t != "":
 				text += md_to_bbcode(t) + "\n\n"
@@ -2124,6 +2395,11 @@ func show_rules() -> void:
 		rules_dialog.add_child(rt)
 		add_child(rules_dialog)
 	rules_dialog.popup_centered()
+
+
+func _is_napoleonic() -> bool:
+	var r = session.header().get("rules") if session != null else null
+	return r is Dictionary and r.get("marshals") is Dictionary and bool(r.marshals.get("enabled", false))
 
 
 ## Markdown (the rules docs) to RichTextLabel BBCode: headings, bold, italics, inline code,
@@ -2389,6 +2665,9 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _hover(screen_pos: Vector2) -> void:
 	if data == null or state.is_empty():
+		return
+	if battle_layer.visible or levelup_layer.visible or menu_layer.visible:
+		tooltip.visible = false
 		return
 	var mp := camera.screen_to_map(screen_pos)
 	var t := data.territory_at(mp)
@@ -2656,6 +2935,7 @@ func _build_ui() -> void:
 	pool_label.visible = false
 	col.add_child(pool_label)
 	treasury_label = Label.new()
+	treasury_label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	treasury_label.add_theme_color_override("font_color", Color("#d9c08a"))
 	treasury_label.visible = false
 	col.add_child(treasury_label)
@@ -2676,6 +2956,7 @@ func _build_ui() -> void:
 	log_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	log_list.add_theme_font_size_override("font_size", 13)
 	log_list.focus_mode = Control.FOCUS_NONE
+	log_list.item_clicked.connect(_on_log_clicked)
 	col.add_child(log_list)
 
 	var bottom := PanelContainer.new()
@@ -2715,7 +2996,9 @@ func _build_ui() -> void:
 	end_btn.pressed.connect(end_phase)
 	epad.add_child(end_btn)
 
+	_build_value_legend(ui)
 	_build_battle_modal(ui)
+	_build_levelup_modal()
 	_build_menu_modal()
 	drag_ghost = Control.new()
 	drag_ghost.visible = false

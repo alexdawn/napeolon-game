@@ -356,6 +356,10 @@ pub fn marks(r: &Replay, pos: usize) -> Vec<Mark> {
     let np = past.len().max(1) as f32;
     for (rank, &k) in past.iter().enumerate() {
         out[k].emphasis = 0.3 + 0.55 * (rank as f32 + 1.0) / np;
+        // Ship moves fade faster (playtest 2: naval trails cluttered the map).
+        if matches!(out[k].kind, "sail" | "load" | "build") {
+            out[k].emphasis *= 0.5;
+        }
     }
     for m in &mut out {
         if m.current {
