@@ -28,3 +28,26 @@ All comments are for napoleonic rules:
 - default godot grey theme UI is not very pleasing to the eye
 - move and attacks should have a click drag option
 - while clicked the currently selected army should move with the mouse like a counter
+
+## playtest 2
+
+- sea zones should be polygons as well (carry out the voronoi cells plan, then no need to show graph edges if the sea zones have shape)
+- marshall level up option should also be a modal, so not missed
+- marshall level ups should take effect after the turn so a marshal cannot just snowball +movement
+- the level ups should be slower it should need more points spent before the abilities upgrades, I think Shogun you needed 3 level ups before a marshall could move two
+- battle modal is much better, however each round of combat the text jumps around a lot, the styling should keep the text with consistent placement
+- marshal battles and garrison battles should play the same (no roll 1,2,3 dice, blitz)
+- animate the current round kill and loss for more focus and excitement
+- separate tooltip hovers for the province and unit counter
+- multiple marshals in one province should put their counters next to each other instead of stacked
+- marshall should have a full surname for label instead of initials
+- new game default AI should be MCTS 0.3 second
+- armies at sea should have their normal counter next to the fleet label otherwise are not prominent enough
+- rules modal needs to be similar, it's rules not a design document
+- the game log should collapse and hide in battle round actions after it is fought
+- while playing through the AI turns, the battle screen modal should show same as for the human player
+- map should have a paper/parchment texture
+- naval movement trails gets very cluttered, and all the ship movements for GB take a long time as it gets more an more ships (will be fixed by grouping ship in to fleets somewhat)
+- GB does no naval invasion (not sure if marshal movement is merged in yet for godot branch?)
+
+- income and forage layers should colour code province outlines to clearly indicate relative value

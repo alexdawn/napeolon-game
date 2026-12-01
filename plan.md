@@ -545,6 +545,10 @@ Difficulty calibration and the learned evaluation assume cards, so redo both for
 - garrisons moving 1;
 - one combined move-and-attack phase instead of a separate end-of-turn move;
 - provinces allowed to drop to 0 troops.
+- From playtest 2 (2026-12-01):
+  - marshal level-ups take effect after the turn, so a marshal can't snowball extra movement;
+  - level-ups are slower: more points per ability step (in Shogun it took about 3 level-ups before a general moved 2);
+  - garrison battles play like marshal battles: rounds with Continue/Retreat, instead of the classic 1–3 dice and blitz.
 
 **To playtest:**
 - per-nation balance (target 0.35–0.65 mean placement);
