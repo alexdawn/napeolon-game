@@ -30,5 +30,7 @@ Ottomans take 17.9 territories a game from Russia and win 49% of games by sudden
 ## Steps
 - [x] measure 5b options on phase 4
 - [x] engine options: fortresses (walls), income scale, treaties
-- [ ] pairs
-- [ ] final checks, tests, docs
+- [x] pairs (table in docs/notes.md, "Europe 1805: balance round")
+- [x] preset set; final checks g/a/m (runs/balance/*-final)
+- [x] docs (europe.md, notes.md, plan.md, log-format.md)
+- [ ] test suites (overflow, viewer, godot)

@@ -1278,3 +1278,70 @@ Reading:
 - **Marshals lost at sea:** 0.1 a game with greedy, 0.6 in the mixed field (MCTS embarks without escorts).
 
 **Open:** greedy embarks from seas with no enemy fleet only (the Channel usually holds British fleets, so France sails from the North Sea or after a sea battle); the follow-up value uses current ownership; MCTS doesn't join groups (so its armies sail without escorts); wolf and hahn don't use ships at all.
+
+## Europe 1805: balance round (2026-12-01, branch `balance`)
+
+The user's balance decisions (`plan.md`, "Balance round"): lift Austria and Prussia by **pairs** (each nerf to an edge or strong nation with a buff to the middle), scale province values, a defence bonus for Switzerland, decide the phase 5b options, keep difficulty frozen. Options and data: `docs/europe.md`, "Balance round".
+
+**Built:** `scenario_rules.fortresses` (walls), `scenario_rules.income_scale` (province points, carried remainder), `nations.treaties` (peace pairs through a round), subsidy leader by VP; the setup line logs `fortresses`, `income_scale`/`province_points`/`home_points` and `politics.treaties` (`docs/log-format.md`; no new events, viewer and Godot replays unchanged). Tests: `crates/engine/tests/balance.rs` (walls take hits first and aren't reported, home-only walls, previews; scaled income and carry; treaties legal and lapsing; random games), and the older tests now start from the old state where they test one option. Tools: `runs/balance/run.sh FIELD NAME RULES` (fields: `g` 7 greedy, 600 games, seed 71; `a` 7 × `greedy:personality=neutral`, so historical relations act through attitudes, 600 games; `m` greedy / wolf / `mcts:eval=learned,iterations=100`, 60 deals = 420 games, seed 72), `runs/balance/table.py`, `tools/conquest_flow.py` (territories taken per game, taker × loser, rounds 1–5 too; eliminations; victory cities at the end). Data variants were tried as maps written from the scenario before being put in `tools/mapbuild/naval_maps.py`.
+
+**Diagnosis at the start** (master, 7 greedy): Austria eliminated in 94% of games (mean round 7), Prussia in 86% (round 9.6). In rounds 1–5 Austria and Prussia took 2.6 / 3.7 territories from each other, Russia 4.4 from Prussia and 2.6 from Austria, France 2.2–2.6 from each. The Ottomans took 17.9 territories a game from Russia and won 49% of games by sudden death (they ended holding Moscow, St Petersburg, Warsaw, Vienna and Berlin in over half of them).
+
+**Phase 5b options on phase 4** (one at a time, 600 games):
+
+| run | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|
+| preset (master), 7 greedy | .57 | .72 | .09 | .20 | .47 | .63 | .81 |
+| reform after defeat | .57 | .71 | .13 | .24 | .43 | .63 | .79 |
+| uprisings | .59 | .67 | .09 | .20 | .46 | .70 | .80 |
+| Spain's decay (1 for 4) | .54 | .74 | .10 | .21 | .45 | .65 | .82 |
+| subsidies (leader by VP) | .52 | .62 | .10 | .17 | .49 | .75 | .85 |
+| scaled income (5) | .56 | .74 | .08 | .19 | .53 | .63 | .77 |
+| fortresses (first set: + Silesia, Pomerania) | .45 | .73 | .18 | .49 | .41 | .53 | .73 |
+| preset, greedy with attitudes | .56 | .72 | .09 | .23 | .41 | .64 | .85 |
+| historical relations (attitudes) | .40 | .74 | .15 | .24 | .49 | .67 | .82 |
+
+Subsidies by VP still went to whoever had the longest front with the leader (Ottomans 13–21, Russia, Austria, Spain points a game) until historical relations steered them (then Austria ~50, Russia ~20).
+
+**The pairs** (7 greedy, cumulative from fortresses on; each row adds to the one above unless noted; Δ in the Austria/Prussia columns is the buff's effect):
+
+| # | nerf (edge or strong nation) | buff (middle) | Fra | Bri | Aus | Pru | Rus | Spa | Ott | TL |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | (start) | | .57 | .72 | .09 | .20 | .47 | .63 | .81 | 10% |
+| 1 | the Alps (Switzerland, walls 3): France | fortress lines in Bohemia, Hungary, Saxony, Silesia, Pomerania | .45 | .73 | .18 | .49 | .41 | .53 | .73 | 34% |
+| 2a | Ottoman decay 2 for 8 | | .37 | .76 | .21 | .50 | .47 | .54 | .67 | 42% |
+| 2b | | reform after defeat (alone on 1) | .40 | .72 | .25 | .59 | .33 | .52 | .70 | 39% |
+| 3 | Ottoman decay + Balkan resistance, Britain's unrest, Spain's guerrillas (uprisings); Pomerania fortress dropped | treaties: Austria at peace with Prussia, Russia, Ottomans (6) | .19 | .66 | .41 | .44 | .37 | .68 | .74 | 42% |
+| 4 | | + reform after defeat | .14 | .64 | .50 | .54 | .35 | .68 | .65 | 44% |
+| 5 | (France collapses: everyone hits it) | France: Vauban fortresses (Metz/Strasbourg, Lille), France–Spain peace (6) | .22 | .64 | .47 | .55 | .33 | .70 | .60 | 47% |
+| 6 | | France–Prussia peace (6); France–Spain 12; Austria–Ottomans 4 | .32 | .65 | .37 | .58 | .32 | .74 | .53 | 52% |
+| 7 | Prussia: Silesia fortress dropped; partisans join 1/4 (Spain) | Austria–Russia peace kept | .36 | .64 | .40 | .44 | .35 | .75 | .56 | 50% |
+| 8 | Britain: subsidies | historical relations (subsidies to Austria, Russia) | .40 | .48 | .56 | .48 | .37 | .77 | .44 | 51% |
+| 9 | Spain: decay 3 for 15; France–Spain 6 | | .43 | .52 | .60 | .53 | .41 | .52 | .49 | 42% |
+| 10 | (scaled income 5 added; user decision) | | .46 | .52 | .60 | .48 | .31 | .56 | .58 | 37% |
+| 11 | Ottomans: decay 2 for 10 | Russia: Treaty of Potsdam (Prussia–Russia, 6) | .42 | .50 | .53 | .57 | .51 | .55 | .43 | 32% |
+| 12 | France–Spain 4 (**the preset**) | | **.40** | **.51** | **.54** | **.58** | **.52** | **.52** | **.43** | 32% |
+
+Other variants tried: Ottoman decay 1 for 5 (Ott .71), 3 for 12 (Ott .20–.24 with greedy: too strong); treaties among all of Britain, Austria, Prussia, Russia (6 rounds: Prussia .70, France .23); Austria-only treaties at 8 rounds (Aus .47, France .19); Spain's decay 2 for 12 (Spa .69); 3 for 18 (no change from 3 for 15); Alps walls 2 (no change); extra relations (Prussia–Russia friendly, Britain wary of Spain: no change).
+
+**The preset, final check** (`runs/balance/{g,a,m}-final`):
+
+| field | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|---|---|
+| 7 greedy (600) | 32% | 25.6 | .403 | .506 | .540 | .583 | .519 | .516 | .434 |
+| 7 greedy with attitudes (600) | 46% | 26.5 | .344 | .458 | .475 | .611 | .362 | .639 | .613 |
+| mixed (420) | 40% | 26.7 | .563 | .481 | .490 | .546 | .586 | .500 | .334 |
+| *before:* 7 greedy | 10% | 20.2 | .572 | .723 | .094 | .201 | .474 | .627 | .809 |
+| *before:* mixed (210) | 21% | 23.2 | .513 | .654 | .116 | .356 | .494 | .656 | .711 |
+
+- Every major is inside 0.35–0.65 with 7 greedy; with attitudes France is .344 (just under); in the mixed field the Ottomans are .334 (just under). Austria and Prussia are now at or above even in every field. Agent scores in the mixed field: wolf .63, MCTS .48, greedy .43 (before .52 / .56 / .45): wolf gains most from the longer, more defensive games.
+- What fires (7 greedy, per game): Britain subsidises Austria 49 and Russia 22 points; Austria makes its reform after defeat in every game, Prussia in 89%; the Ottomans make both reforms (decay in 80%); **Spain makes its decay reform in only 10% of games** (15 is more than two turns' income), so Spain plays the game at −3; risings 1.8 Ottoman provinces taken by the Serbs, Spanish guerrillas against France 1.0 and against Austria 0.6.
+- Costs: games are longer (turn limit 10% → 32% with greedy, 21% → 40% mixed), minors survive less (3.9 → 2.5 of 8; Switzerland still falls in 99% of games despite the Alps, now usually after costly attacks), and Britain is invaded more (12% → 28% of games), since it no longer leads.
+- The scaled income alone barely moves balance (Russia +.05, Ottomans −.03 on master); it shortens games when the fortresses lengthen them.
+
+**Open questions:**
+1. Spain's decay at 3 for 15 is in effect permanent: keep it as a permanent "Bourbon decay" (a simpler rule), or lower the cost (2 for 10 gave Spain .69)?
+2. The treaties carry much of the balance (France–Prussia and Prussia–Russia peace are what keep France and Russia afloat). Should treaties be breakable (at a price: unrest, relations) for human players?
+3. Games run longer (a third to almost half reach round 30). Lower the middle length to 8 VP, or accept it?
+4. The attitudes field still has Russia low (.36) and Spain/Ottomans higher (.64/.61); the mixed field has the Ottomans at .33. Fine-tune with the Ottoman decay cost (2 for 10 to 3 for 12 swings the Ottomans .43 → .20 with greedy: very sensitive)?
+5. Switzerland is still taken in almost every game: more walls, or a neutrality guarantee (diplomacy) later?
