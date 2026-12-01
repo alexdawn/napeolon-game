@@ -315,7 +315,16 @@ Try the screenshots: `$GODOT --path godot -s res://tools/play_shots.gd -- OUT_DI
   `strategy.gdextension`, a Windows preset.
 - Animation tweens; dice animation in the battle panel; defender prompts (engine gap).
 
-## Check status (final, 2026-11-28)
+## Check status (2026-12-01, after the phase 4 merge and playtest 2)
+
+- `cargo test --release -p strategy-godot`: 19 pass (new: Voronoi cells, Europe sea cells).
+- `cargo test --release -p play`: all pass (new: `phase4_group_fields_match_rules`).
+- `tools/godot_check.sh`: 240 + 187 + 86 checks pass (new: sea cells and sea picking; group
+  merge then `move_group`; phase 4 as Britain: bank, embark, land; AI Britain lands in play).
+- `node --test viewer/test/`: 78 pass, 3 skipped.
+- `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true cargo test --release --workspace`: passes.
+
+## Check status (2026-11-28)
 
 - `tools/godot_check.sh`: 238 + 187 + 60 checks pass.
 - `cargo test -p strategy-godot`: 17 pass. `cargo test --release -p play`: all pass.
