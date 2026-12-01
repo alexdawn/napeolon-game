@@ -1,0 +1,1 @@
+,"scenario_rules":{"fortresses":true},"nations":{"uprisings":true}

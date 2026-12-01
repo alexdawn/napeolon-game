@@ -6,7 +6,7 @@
 #   e.g. ',"nations":{"defeat_reform":true}'. Output: runs/balance/FIELD-NAME/summary.txt.
 cd "$(dirname "$0")/../.."
 A=${ARENA:-./target-feat/release/arena}
-M=maps/europe-naval.json
+M=${MAP:-maps/europe-naval.json}
 D=runs/balance
 field=$1; name=$2; rules=$3
 out=$D/$field-$name
