@@ -181,6 +181,17 @@ pub struct ScenarioRules {
     /// its forage limit are this much higher (0: off). Lets a minor turtle there.
     #[serde(skip_serializing_if = "is_zero_u32")]
     pub minor_fortress: u32,
+    /// Fortresses and mountain strongholds (`ScenarioDef::fortresses`, balance round): their
+    /// walls fight as extra defending infantry in every battle for the territory. Needs unit
+    /// types (typed combat); without them it has no effect.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fortresses: bool,
+    /// Scaled province income (balance round): with `province_income`, provinces pay in points
+    /// (`ScenarioDef::province_points`, unlisted `province_points_default`, plus `home_points`
+    /// per home province held) and this many points make one unit of income; the remainder is
+    /// carried to the next turn (`GameState::income_carry`). 0 or 1: off (whole-unit values).
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub income_scale: u32,
 }
 
 /// Named game lengths (`ScenarioRules::length`): victory cities with sudden death at a VP
@@ -230,6 +241,8 @@ impl Default for ScenarioRules {
             away_cost: 2,
             minor_turtle: false,
             minor_fortress: 0,
+            fortresses: false,
+            income_scale: 0,
         }
     }
 }
@@ -574,7 +587,9 @@ impl RulesConfig {
     /// permanent marshal death; and since round 5a the province economy: no region bonuses,
     /// province income with the home bonus, no cards, minors turtling in fortress capitals
     /// (+3). City-only recruiting stays an option (`docs/europe.md`, "Economy"). Since phase 4
-    /// the treasury is on (no cap): an unspent pool can be banked for later turns.
+    /// the treasury is on (no cap): an unspent pool can be banked for later turns. Since the
+    /// balance round: fortresses, scaled province income (5 points a unit), and every nation
+    /// mechanic of phase 5b plus treaties (`docs/europe.md`, "Balance round").
     /// `napoleonic-europe-short`, `-middle` (the same as the plain name) and `-total` pick the
     /// game length (`GameLength`).
     pub fn preset(name: &str) -> Option<RulesConfig> {
@@ -601,9 +616,21 @@ impl RulesConfig {
                 province_income: true,
                 minor_turtle: true,
                 minor_fortress: 3,
+                fortresses: true,
+                income_scale: 5,
                 ..Default::default()
             },
             treasury: TreasuryRules { enabled: true, cap: 0 },
+            nations: crate::politics::NationRules {
+                uprisings: true,
+                join_fraction: 0.25,
+                decay: true,
+                defeat_reform: true,
+                relations: crate::politics::Relations::Historical,
+                subsidies: true,
+                treaties: true,
+                ..Default::default()
+            },
             ..Default::default()
         })
     }

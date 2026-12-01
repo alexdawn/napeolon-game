@@ -92,6 +92,9 @@ impl GameState {
         if ships.iter().any(|&i| self.ship(i).is_some_and(|s| s.loaded_turn == self.turn)) {
             return Err("can't unload in the turn of loading");
         }
+        if self.at_peace(self.current, self.owner[to as usize]) {
+            return Err("at peace with its owner (a treaty)");
+        }
         if self.owner[to as usize] == self.current && self.marshals_on() && !any_army && self.garrison_room(to) == 0 {
             return Err("no garrison room there (the cargo would stay aboard)");
         }
@@ -514,6 +517,7 @@ impl GameState {
             defending_marshal: None,
             rounds: 0,
             landing: Some(party),
+            walls: self.walls(to),
         });
         if self.join_candidates().is_empty() {
             self.begin_fighting(dice, sink);
@@ -648,6 +652,7 @@ impl GameState {
             defending_marshal: None,
             rounds: 0,
             landing: Some(LandingParty { zone, ships: Vec::new(), units: party, armies: Vec::new() }),
+            walls: self.walls(to),
         });
         let mut a_k = party;
         while let Some(&m) = s.join_candidates().first() {
@@ -660,7 +665,7 @@ impl GameState {
             bm.attackers.push((m, t, c));
             bm.attacker_units.push(k);
         }
-        let mut d_k = s.kinds_at(to);
+        let mut d_k = s.defence_kinds(to);
         for (m, _, c) in s.defender_joiners() {
             units::add(&mut d_k, &s.commit_kinds(m, c));
         }

@@ -20,6 +20,10 @@ fn classic_preset() -> RulesConfig {
     r.scenario_rules.province_income = false;
     r.scenario_rules.minor_turtle = false;
     r.scenario_rules.minor_fortress = 0;
+    // Nor the balance round's options (fortresses, scaled income, nation mechanics).
+    r.scenario_rules.fortresses = false;
+    r.scenario_rules.income_scale = 0;
+    r.nations = Default::default();
     r
 }
 
@@ -875,9 +879,17 @@ fn the_preset_has_the_round_5a_economy() {
     assert!(r.scenario_rules.province_income && r.scenario_rules.minor_turtle);
     assert_eq!(r.scenario_rules.minor_fortress, 3);
     assert!(!r.scenario_rules.city_recruiting && !r.scenario_rules.unrest);
+    // Since the balance round: fortresses, scaled income and the nation mechanics.
+    assert!(r.scenario_rules.fortresses && r.scenario_rules.income_scale == 5);
+    let nr = &r.nations;
+    assert!(nr.uprisings && nr.decay && nr.defeat_reform && nr.subsidies && nr.treaties);
+    assert_eq!(nr.relations, engine::politics::Relations::Historical);
+    assert_eq!(nr.join_fraction, 0.25);
     let map = europe();
     let n = map.scenario(Some("1805")).unwrap().seats() as u8;
     let s = GameState::new(map, Arc::new(r), n, 1);
-    assert_eq!(s.reinforcement(seat(&s, "France")), 10);
+    // France's first income: 53 points, 10 units (3 points carried to its next turn).
+    assert_eq!(s.pool, 10);
+    assert_eq!(s.province_points(seat(&s, "France")), 53);
     assert_eq!(s.reinforcement(seat(&s, "Bavaria")), 2);
 }

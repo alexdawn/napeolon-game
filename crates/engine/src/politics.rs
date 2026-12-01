@@ -58,6 +58,11 @@ pub struct NationRules {
     /// The most a subsidiser may pay per turn, as a share of its turn's income (rounded down).
     #[serde(skip_serializing_if = "is_half")]
     pub subsidy_share: f64,
+    /// Treaties (`PoliticsDef::treaties`, balance round): pairs of major powers at peace for
+    /// the first rounds. Neither may attack, march into or land on the other's territory while
+    /// the treaty holds (fleets at sea still fight).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub treaties: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +99,7 @@ impl Default for NationRules {
             relations: Relations::Ahistorical,
             subsidies: false,
             subsidy_share: 0.5,
+            treaties: false,
         }
     }
 }
@@ -132,6 +138,20 @@ pub struct PoliticsDef {
     /// Reform after defeat (Austria, Prussia).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub defeat_reform: BTreeMap<String, DefeatReformDef>,
+    /// Treaties of peace between pairs of major powers (`nations.treaties`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub treaties: Vec<TreatyDef>,
+}
+
+/// A treaty (`PoliticsDef::treaties`): two major powers at peace through round `rounds`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TreatyDef {
+    /// For logs and the UI ("the Third Coalition").
+    pub name: String,
+    pub nations: [String; 2],
+    /// The last round the treaty holds.
+    pub rounds: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -218,6 +238,8 @@ pub struct Politics {
     /// Per rebel seat: its home (the territories whose rising it takes, and the unrest
     /// nations' homes it rebels in), sorted.
     pub rebel_home: Vec<Vec<TerritoryId>>,
+    /// Seats × seats, row-major: the last round a treaty holds between the two (0: none).
+    pub peace_until: Vec<u32>,
 }
 
 impl Politics {
@@ -225,6 +247,12 @@ impl Politics {
     pub fn relation(&self, i: PlayerId, j: PlayerId) -> f64 {
         let n = self.subsidiser.len();
         self.relations.get(i as usize * n + j as usize).copied().unwrap_or(0.0)
+    }
+
+    /// The last round a treaty keeps `i` and `j` at peace (0: no treaty).
+    pub fn peace_until(&self, i: PlayerId, j: PlayerId) -> u32 {
+        let n = self.subsidiser.len();
+        self.peace_until.get(i as usize * n + j as usize).copied().unwrap_or(0)
     }
 
     /// Compile the block against the scenario's nations (`owner` and `armies`: the starting
@@ -249,6 +277,7 @@ impl Politics {
             start_armies: vec![0; seats],
             rebels: vec![false; seats],
             rebel_home: vec![Vec::new(); seats],
+            peace_until: vec![0; seats * seats],
         };
         for t in 0..n {
             if (owner[t] as usize) < seats {
@@ -333,6 +362,14 @@ impl Politics {
             }
             p.defeat[q as usize] =
                 Some(DefeatReform { capital, army_drop: d.army_drop, income: d.income, militia: d.militia, cost: d.cost });
+        }
+        for tr in &def.treaties {
+            let (i, j) = (seat(&tr.nations[0])?, seat(&tr.nations[1])?);
+            if i == j || !major(i) || !major(j) || tr.rounds == 0 {
+                return Err(format!("politics: treaty '{}' needs two major powers and at least 1 round", tr.name));
+            }
+            p.peace_until[i as usize * seats + j as usize] = tr.rounds;
+            p.peace_until[j as usize * seats + i as usize] = tr.rounds;
         }
         Ok(p)
     }

@@ -1,0 +1,80 @@
+games: 420
+turn limit: 169/420 (40%); rounds mean 26.7, min 13, median 29, max 31
+end: turn_limit 169 (40%), victory 251 (60%); sudden death rounds mean 23.7, by Russia 70, France 66, Prussia 59, Austria 36, Ottomans 11, Spain 9
+nation place score (mean, n games, wins by conquest or sudden death):
+  France     0.563  n=420  wins=66
+  Britain    0.481  n=420  wins=0
+  Austria    0.490  n=420  wins=36
+  Prussia    0.546  n=420  wins=59
+  Russia     0.586  n=420  wins=70
+  Spain      0.500  n=420  wins=9
+  Ottomans   0.334  n=420  wins=11
+nation x agent place score:
+                              greedy  mcts:eval=learned,iter                    wolf
+  France               0.447 (n=180)           0.569 (n=120)           0.729 (n=120)
+  Britain              0.510 (n=180)           0.412 (n=120)           0.506 (n=120)
+  Austria              0.284 (n=180)           0.582 (n=120)           0.708 (n=120)
+  Prussia              0.397 (n=180)           0.615 (n=120)           0.701 (n=120)
+  Russia               0.575 (n=180)           0.479 (n=120)           0.710 (n=120)
+  Spain                0.377 (n=180)           0.571 (n=120)           0.613 (n=120)
+  Ottomans             0.409 (n=180)           0.118 (n=120)           0.436 (n=120)
+agent place score:
+  greedy                                   0.429 n=1260
+  mcts:eval=learned,iterations=100         0.478 n=840
+  wolf                                     0.629 n=840
+minors per game: battles on minor territories 36.4, taken by majors 9.3, retaken 1.27, goal territories taken 1.18, minors eliminated 5.0 (of 8)
+minor territories taken, by nation (per game): France 3.5, Prussia 2.8, Austria 1.7, Russia 1.1, Britain 0.2, Spain 0.0, Ottomans 0.0
+trade income (zone: gainer turns per game):
+  North Atlantic: Britain 12.2, Prussia 0.2, Spain 0.2, Russia 0.0, Austria 0.0, Ottomans 0.0, France 0.0
+  English Channel: Britain 16.0, France 1.1, Prussia 0.5, Spain 0.2, Russia 0.1, Austria 0.0, Ottomans 0.0
+  North Sea: Britain 15.7, Prussia 0.9, France 0.7, Russia 0.5, Spain 0.2, Austria 0.1, Ottomans 0.0
+  Iberian Atlantic: Spain 8.6, Britain 1.3, France 0.7, Austria 0.1, Russia 0.1, Ottomans 0.1, Prussia 0.0
+reforms (nation, agent: games reformed / games, round mean, max):
+  Austria   greedy                                   177/180  round 9.1  max 29
+  Austria   mcts:eval=learned,iterations=100         110/120  round 10.9  max 30
+  Austria   wolf                                     118/120  round 9.7  max 26
+  Ottomans  greedy                                   334/180  round 2.5  max 23
+  Ottomans  mcts:eval=learned,iterations=100         45/120  round 4.5  max 21
+  Ottomans  wolf                                     233/120  round 2.4  max 13
+  Prussia   greedy                                   170/180  round 11.3  max 29
+  Prussia   mcts:eval=learned,iterations=100         72/120  round 17.7  max 30
+  Prussia   wolf                                     95/120  round 16.5  max 30
+  Russia    greedy                                   180/180  round 1.1  max 3
+  Russia    mcts:eval=learned,iterations=100         41/120  round 11.0  max 30
+  Russia    wolf                                     120/120  round 1.1  max 3
+  Spain     greedy                                   10/180  round 17.3  max 24
+  Spain     mcts:eval=learned,iterations=100         4/120  round 12.5  max 17
+  Spain     wolf                                     39/120  round 14.6  max 23
+failed reforms (nation, agent: failures in all games):
+  Austria   greedy                                   11
+  Austria   mcts:eval=learned,iterations=100         8
+  Austria   wolf                                     13
+  Ottomans  greedy                                   34
+  Ottomans  mcts:eval=learned,iterations=100         6
+  Ottomans  wolf                                     21
+  Prussia   greedy                                   22
+  Prussia   mcts:eval=learned,iterations=100         9
+  Prussia   wolf                                     11
+  Russia    greedy                                   13
+  Russia    mcts:eval=learned,iterations=100         4
+  Russia    wolf                                     11
+  Spain     greedy                                   2
+  Spain     mcts:eval=learned,iterations=100         1
+  Spain     wolf                                     8
+Britain invaded (a home territory taken by a major power): 76/420 games, 0.55 territories per game
+domestic unrest: points paid to appease per game (nation, agent: mean, games):
+  Britain   greedy                                   27.6  n=180
+  Britain   mcts:eval=learned,iterations=100         18.8  n=120
+  Britain   wolf                                     20.5  n=120
+revolts: 79 in 62/420 games, round mean 16.6; rebels spread 0.20/game, Britain retakes 0.34/game, majors take from rebels 0.06/game, rebel territories at the end 0.87/game, Britain eliminated by rebels 8
+uprisings per game (holder vs rebels: taken / worn down): France vs Guerrillas 1.24/1.32, Ottomans vs Serbs 1.46/1.02, Austria vs Serbs 0.65/0.31, Britain vs United Irishmen 0.30/0.65, Britain vs Guerrillas 0.41/0.21, Austria vs Guerrillas 0.23/0.34, Prussia vs Tyroleans 0.17/0.34, France vs Tyroleans 0.12/0.29, Prussia vs Guerrillas 0.17/0.14, Prussia vs Serbs 0.11/0.07, Russia vs Guerrillas 0.10/0.06, Russia vs Tyroleans 0.03/0.04, Ottomans vs Guerrillas 0.04/0.03, Bavaria vs Tyroleans 0.01/0.06, France vs Serbs 0.04/0.01, Spain vs Serbs 0.02/0.00, Spain vs Tyroleans 0.01/0.01, Ottomans vs Tyroleans 0.00/0.01, Prussia vs United Irishmen 0.01/0.00, Spain vs United Irishmen 0.01/0.00, Britain vs Tyroleans 0.00/0.00, Russia vs United Irishmen 0.00/0.00; garrison units lost 16.44/game
+liberations per game: Spain 1.23, Russia 0.89, Austria 0.16, France 0.00; partisans joining 2.29/game
+subsidies paid per game (payer -> recipient: points): Britain->Austria 46.6, Britain->Russia 17.1, Britain->Prussia 2.6, Britain->Ottomans 1.0, Britain->Spain 0.2
+reform after defeat unlocked (games): Austria (capital) 387, Austria (defeat) 29, Prussia (capital) 336, Prussia (defeat) 27
+reforms made by kind (games): Austria defeat 405, Prussia defeat 337, Russia standard 341, Spain decay 53, Ottomans decay 268, Ottomans standard 344
+minors surviving at the end: 2.95 of 8 per game; by minor: Sweden 34%, Denmark 15%, Hanover 0%, Bavaria 0%, Switzerland 30%, Papal States 67%, Naples 98%, Sardinia 51%
+income per turn (mean over the game; round 1, '-' when not logged): France 9.9 (-), Britain 7.6 (8.0), Austria 8.9 (6.0), Prussia 9.4 (8.0), Russia 8.4 (6.0), Spain 3.9 (2.9), Ottomans 6.5 (5.0)
+reinforcements lost per game (no room or no city): France 0.2, Britain 0.0, Austria 0.2, Prussia 0.1, Russia 0.0, Spain 0.0, Ottomans 0.0; minors 3.8
+shape (majors, every round start): border share 0.59, pieces mean 1.24; by nation: France 0.70, Britain 0.09, Austria 0.83, Prussia 0.74, Russia 0.62, Spain 0.35, Ottomans 0.52
+marshals per game: killed 6.27, captured 12.06; army battles 117.4
+final VP (mean per game): France 2.83, Britain 0.95, Austria 2.14, Prussia 2.66, Russia 2.92, Spain 1.56, Ottomans 1.00

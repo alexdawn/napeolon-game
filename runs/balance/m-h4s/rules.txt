@@ -1,0 +1,1 @@
+,"scenario_rules":{"fortresses":true,"income_scale":5},"nations":{"treaties":true,"uprisings":true,"decay":true,"defeat_reform":true,"join_fraction":0.25,"subsidies":true,"relations":"historical"}

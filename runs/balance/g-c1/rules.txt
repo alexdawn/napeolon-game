@@ -1,0 +1,1 @@
+,"scenario_rules":{"fortresses":true},"nations":{"treaties":true,"uprisings":true,"decay":true}

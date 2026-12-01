@@ -15,6 +15,11 @@ fn europe_def() -> MapDef {
 fn game_on(map: Arc<Map>, f: impl Fn(&mut RulesConfig)) -> GameState {
     let n = map.scenario(Some("1805")).unwrap().seats() as u8;
     let mut r = RulesConfig::preset("napoleonic-europe").unwrap();
+    // Written for the round 5a economy with every nation mechanic off; the balance round's
+    // preset turns them on (and adds fortresses and scaled income), so start from that state.
+    r.nations = Default::default();
+    r.scenario_rules.fortresses = false;
+    r.scenario_rules.income_scale = 0;
     f(&mut r);
     GameState::new(map, Arc::new(r), n, 1)
 }
@@ -348,7 +353,8 @@ fn spain_decays_until_it_reforms() {
     let spain = seat(&s, "Spain");
     // The preset's round 5a economy: the decay is a separate term on top of province income.
     assert!(s.rules.scenario_rules.province_income && !s.rules.region_bonuses);
-    assert_eq!(s.reinforcement(spain), off.reinforcement(spain) - 1);
+    // Spain's decay costs 3 a turn (balance round; 1 in phase 5b).
+    assert_eq!(s.reinforcement(spain), off.reinforcement(spain) - 3);
     // And on the classic income (territories / 3 and region bonuses) too.
     let classic = |r: &mut RulesConfig| {
         r.scenario_rules.province_income = false;
@@ -358,18 +364,18 @@ fn spain_decays_until_it_reforms() {
         classic(r);
         r.nations.decay = true;
     }));
-    assert_eq!(c_on.reinforcement(spain), c_off.reinforcement(spain) - 1);
+    assert_eq!(c_on.reinforcement(spain), c_off.reinforcement(spain) - 3);
     assert_eq!(s.reform_kind_open(spain).map(|x| x.0), Some(ReformKind::Decay));
     let mut dice = RngDice::for_game(2);
     let mut ev = Vec::new();
     pass_to(&mut s, &mut dice, spain, &mut ev);
-    s.pool = 10;
+    s.pool = 20;
     assert!(s.legal_actions().contains(&Action::Reform));
     let mut ev = Vec::new();
     // Risky reform (90%): retry on a failure.
     while s.reform_open(spain).is_some() {
         s.apply(Action::Reform, &mut dice, &mut ev).unwrap();
-        s.pool = 10;
+        s.pool = 20;
     }
     assert!(ev.iter().any(|e| matches!(e, Event::Reformed { player, reform: Some(ReformKind::Decay), failed: false, militia: 0, .. } if *player == spain)), "{ev:?}");
     assert!(s.nations.decay_reformed[spain as usize]);

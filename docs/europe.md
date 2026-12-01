@@ -1,6 +1,6 @@
 # Napoleonic Europe: nations, starts and the `napoleonic-europe` preset (design)
 
-Status: **phases 1 and 3 implemented (2026-11-28), with the user's decisions of four rounds applied** (third round: "Phase 3 decisions" below; fourth round: "Round 4 decisions"; round 5a economy options: "Economy (round 5a)"; measurements in `docs/notes.md`, "Europe 1805: phase 3" , "Europe 1805: round 4 (game lengths, unrest)" and "Europe 1805: round 5a (economy)"). The decisions are recorded in `plan.md`, "Europe ruleset: decisions and playtest questions" (including the second-round update). Most are provisional until playtesting. Done: greedy's phase 0, and phase 1 (the scenario in the map, minor powers, trade zones, reforms, transports of 3, nation names in logs, viewer and play page; section 5). The first measurements are in `docs/notes.md`, "Europe 1805: phase 1". The questions still open are at the end.
+Status: **balance round done (2026-12-01; "Balance round" below). Phases 1 and 3 implemented (2026-11-28), with the user's decisions of four rounds applied** (third round: "Phase 3 decisions" below; fourth round: "Round 4 decisions"; round 5a economy options: "Economy (round 5a)"; measurements in `docs/notes.md`, "Europe 1805: phase 3" , "Europe 1805: round 4 (game lengths, unrest)" and "Europe 1805: round 5a (economy)"). The decisions are recorded in `plan.md`, "Europe ruleset: decisions and playtest questions" (including the second-round update). Most are provisional until playtesting. Done: greedy's phase 0, and phase 1 (the scenario in the map, minor powers, trade zones, reforms, transports of 3, nation names in logs, viewer and play page; section 5). The first measurements are in `docs/notes.md`, "Europe 1805: phase 1". The questions still open are at the end.
 
 The game is played on `europe-naval`: 61 territories, 10 regions and 13 seas, with Britain cut off by sea. It is asymmetric like Axis & Allies: the nations start unequal in land, armies and fleets, and every nation should still have a real chance. Earlier decisions by the user:
 - Region-based starts.
@@ -165,6 +165,7 @@ A named preset, so the arena, the play page and logs can say `--rules napoleonic
 | reform | risky: 90% success (round 4) |
 | marshals | killed marshals stay dead (round 4) |
 | max rounds | 30 |
+| balance round | **fortresses** (walls), **scaled province income** (5 points a unit), every nation mechanic (uprisings, decay, reform after defeat, historical relations, subsidies) and **treaties** (section "Balance round") |
 
 Implemented as `RulesConfig::preset("napoleonic-europe")`: `--rules napoleonic-europe` in the arena, or `{"preset": "napoleonic-europe", ...}` with overrides (arena and play page).
 
@@ -282,17 +283,40 @@ The user's "Economy and recruitment", "Home-province income", "Minor powers need
 
 ## Nations (phase 5b, 2026-11-28): options built for the middle powers and the edge nations
 
-`plan.md`, "Phase 5", items 1–7. Every item is a `nations.*` rule option, off by default and off in the preset (it stays at the round 5a economy). Scenario data lives in the 1805 scenario's `politics` block, which adds five rebel seats (Radicals, Guerrillas, United Irishmen, Tyroleans, Serbs: minor seats with no territories, asleep until a rising; 20 seats in all). Measurements are in `docs/notes.md`, "Nations (phase 5b)".
+`plan.md`, "Phase 5", items 1–7. Every item is a `nations.*` rule option, off by default; *since the balance round all of them are on in the preset* ("Balance round" above). Scenario data lives in the 1805 scenario's `politics` block, which adds five rebel seats (Radicals, Guerrillas, United Irishmen, Tyroleans, Serbs: minor seats with no territories, asleep until a rising; 20 seats in all). Measurements are in `docs/notes.md`, "Nations (phase 5b)".
 
 | option | rule |
 |---|---|
 | `uprisings` | Territories with a resistance score (Spain's five provinces 0.10–0.15, Ireland, Bavaria (Tyrol), Serbia 0.05) may rise at the end of a turn of any holder other than their sympathy nation; the chance is multiplied by `near_factor` (2) when the sympathy nation holds a neighbour or has a ship on the coast, and is 0 where the holder has a marshal. The partisans (2) wear the garrison down by their number, or take the territory if the garrison is no larger. When the sympathy nation walks in (attack, blitz, march or landing), there is no battle: it takes the territory and `join_fraction` (1/2) of the partisans join it. Domestic unrest becomes the politics block's generic track (Britain: +1 a turn, +1 as income leader, +1 without all home territories, the larger of these two unless `unrest_add`, +1 with French troops on home soil; revolts pick a territory weighted by resistance, Ireland going to the United Irishmen). |
-| `decay` | Spain's Bourbon decay: −1 income until a reform (cost 4), like Russia's and the Ottomans'. |
+| `decay` | Spain's Bourbon decay: −1 income until a reform (cost 4), like Russia's and the Ottomans'. *Balance round:* Spain 3 for 15, and the Ottomans' Janissary decay 2 for 10. |
 | `defeat_reform` | Austria and Prussia: losing the capital (Vienna, Berlin), or the army falling to half its start, unlocks a reform (cost 3) for +1 income a turn and 4 militia at once. |
 | `relations: historical` | Starting β of AIs that play by attitudes seeded from the matrix (Britain −0.3 to France, +0.2 to Austria and Russia; Spain +0.2 to France; Austria and Prussia +0.1; ...), clamped to the human difficulty range where it applies. |
 | `subsidies` | Britain may pay up to `subsidy_share` (1/2) of its turn's income to other major powers (`subsidy` action); the recipient gets it at its next turn. |
 
 The 5b income terms sit on top of whichever income model is in play (province income or the classic one). Agents: greedy, wolf, hahn and MCTS appease, reform (counting militia), garrison likely risings, liberate sympathetic rebels first, and subsidise the friendliest major on the leader's border; rebels use the `minor` agent and spare their sympathy nation.
+
+## Balance round (2026-12-01, branch `balance`): options and the preset
+
+The user's balance decisions (`plan.md`, "Balance round"): fix the middle powers by pairs of nerfs and buffs, scale province values, a defence bonus for Switzerland, and choose which phase 5b options go into the preset. Measurements and the table of pairs are in `docs/notes.md`, "Europe 1805: balance round".
+
+New rule options (all off by default; classic maps and golden logs unchanged):
+
+| option | rule |
+|---|---|
+| `scenario_rules.fortresses` | Territories in `ScenarioDef.fortresses` have **walls**: extra defending infantry in every battle for the territory (blitz, attack, army battle, landing). Walls take the defender's hits first (after joined armies), are whole again at the next battle, never attack, move or eat, and are never reported as losses (`battle` events carry only real losses). `home_only` walls count only while the territory's home nation holds it. Needs unit types. Agents see them through `GameState::defence_kinds` / `defence_armies` and the battle and landing previews. |
+| `scenario_rules.income_scale: N` | With province income: provinces pay **points** (`ScenarioDef.province_points`, unlisted `province_points_default` = 1, plus `home_points` = 2 per home province held); N points make one unit of income and the remainder carries over to the seat's next turn (`GameState::income_carry`). Trade, reforms, subsidies and unit costs stay in units (so N points each). |
+| `nations.treaties` | Pairs in the politics block's `treaties` are at peace through round `rounds`: no attack, blitz, march or landing on each other's territory (fleets at sea still fight). Agents only see the legal moves, so nothing else changes for them. |
+
+Agent change: `ai::util::leader` (who British subsidies are aimed against) ranks by VP first, then income (5b open question 1).
+
+**Scenario data (1805), balance round:**
+- **Province points** (scale 5): capitals 10; the other victory cities and rich provinces 5 (the round 5a values × 5); recruiting towns 2; every other province 1; home 2 per province. An undamaged nation earns about what it did: France 53 points (10, 3 carried), Britain 26 (+3 trade), Austria 33, Prussia 40, Russia 40 (−2 until reformed), Spain 28 (+1 trade), Ottomans 43 (−1). A conquered ordinary province now pays its conqueror 1 point (0 before); its owner loses 3.
+- **Fortresses** (walls; `home_only` unless noted): the Alps (Switzerland, 3, for any holder: France can still take it, at a price), Theresienstadt and Olmütz (Bohemia, 2), Komárom (Hungary, 2), Magdeburg (Saxony, 2), Metz and Strasbourg (Champagne and Lorraine, 2), Lille (Brabant and Flanders, 2). The Silesian fortresses and Küstrin/Kolberg (Pomerania) were tried and dropped: with them Prussia was too strong, at Russia's cost.
+- **Treaties:** the Third Coalition (Austria–Russia, 6 rounds), the German truce (Austria–Prussia, 6), the Treaty of Potsdam (Prussia–Russia, 6), the Peace of Basel (France–Prussia, 6), the Peace of Sistova (Austria–Ottomans, 4), the Treaty of San Ildefonso (France–Spain, 4).
+- **Decay** (`nations.decay`): Spain 3 a turn until a reform costing 15 (was 1 for 4: Spain reformed at once and it did nothing); the Ottomans' Janissary decay 2 for 10, after their own reform (1 for 4).
+- **Resistance** (`nations.uprisings`): Wallachia, Moldavia and Greece (0.05, sympathy Russia, as the Serbs), besides Serbia.
+
+**The preset now** (`napoleonic-europe`, all lengths): everything of round 5a and phase 4, plus `fortresses`, `income_scale: 5`, and the nation mechanics: `uprisings` (with `join_fraction` 1/4), `decay`, `defeat_reform`, `relations: historical`, `subsidies`, `treaties`. Not used: `unrest_add`, city-only recruiting.
 
 ## Round 4 decisions (user, 2026-11-28: answers to the phase 3 measurements)
 
