@@ -416,6 +416,7 @@ func _initialize() -> void:
 	err = scene.start({"map": "maps/twin-seas-naval.json", "seed": 22,
 		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "passive"}]}, runs_dir)
 	var grouped := false
+	var merged := false
 	var tries := 0
 	rng.seed = 9
 	attacks = {}
@@ -437,31 +438,42 @@ func _initialize() -> void:
 				var ships: Array = scene._group_ships(int(z))
 				if ships.size() >= 2:
 					scene.click_sea(int(z))
-					var targets := {}
-					for sh in ships:
-						for m in sh.get("moves", []):
-							targets[int(m.to)] = targets.get(int(m.to), 0) + 1
-					for tz in targets:
-						if targets[tz] >= 2:
-							var before: int = scene.session.step_count()
-							scene.click_sea(int(tz))
+					# Separate builds are separate groups: merge them first (free actions).
+					if scene._zone_groups(int(z)).size() >= 2:
+						var mb := find_button(scene.prompt_box, "Merge in")
+						if mb != null:
+							mb.pressed.emit()
 							for i in 400:
 								tick(scene)
 								if scene.pending.is_empty() and scene.can_act():
 									break
 								OS.delay_msec(1)
-							var moved := 0
-							for k in range(before + 1, scene.session.step_count() + 1):
-								if str(scene.session.line(k).action.kind) == "move_ship" and int(scene.session.line(k).action.to) == int(tz):
-									moved += 1
-							grouped = moved >= 2 and scene.sel_zone == int(tz)
-							break
+							merged = merged or scene._zone_groups(int(z)).size() == 1
+					var g: Dictionary = scene._sel_group_info()
+					if (g.get("ships", []) as Array).size() >= 2 and not (g.get("moves", []) as Array).is_empty():
+						var tz := int(g.moves[0].to)
+						var before: int = scene.session.step_count()
+						scene.click_sea(tz)
+						for i in 400:
+							tick(scene)
+							if scene.can_act():
+								break
+							OS.delay_msec(1)
+						var moved := 0
+						for k in range(before + 1, scene.session.step_count() + 1):
+							var ln: Dictionary = scene.session.line(k)
+							if str(ln.action.kind) == "move_group":
+								for e in ln.events:
+									if str(e.kind) == "ship_moved" and int(e.to) == tz:
+										moved += 1
+						grouped = moved >= 2 and scene.sel_zone == tz
 					break
 			if not grouped and scene.can_act():
 				scene.end_phase(true)
 			continue
 		human_move(scene, rng, attacks)
-	check(grouped, "a two-ship group sails with one click and stays selected")
+	check(merged, "two ship groups in one sea merge with one button")
+	check(grouped, "a two-ship group sails with one click (move_group) and stays selected")
 
 	# 3c. Napoleonic (M6): armies, battles, joining, unit types, forage, through the scene.
 	scene.set_speed(scene.SPEEDS.size() - 1)
@@ -509,6 +521,120 @@ func _initialize() -> void:
 			OS.delay_msec(1)
 	check(eacts >= 20 and scene.game_error == "", "Europe: the human made %d moves (%s)" % [eacts, scene.game_error])
 	check(scene._has_vp and scene.legend.columns == 5 and not scene.has_cards() and str(scene.names[0]).begins_with("France"), "Europe: VP column and nation names (%s)" % scene.names[0])
+	scene.abandon()
+
+	# 3g. Phase 4 (naval play under the Napoleonic rules) on the full Europe preset: the human
+	# plays Britain; banking, embarking an army, sailing its group and landing (a battle in
+	# the modal) go through the scene. Then an all-AI game: AI Britain lands armies.
+	var bseats := []
+	for i in int(europe.scenarios[0].majors):
+		bseats.append({"type": "human", "name": "Ann"} if i == 1 else {"type": "ai", "spec": "greedy"})
+	err = scene.start({"map": europe.file, "seed": 5, "rules": {"preset": "napoleonic-europe"}, "seats": bseats}, runs_dir)
+	check(err == "", "Europe (naval) game as Britain starts: %s" % err)
+	var p4 := {"bank": 0, "embark": 0, "sail": 0, "land": 0, "landing_modal": 0, "treasury": 0, "sea_army": 0}
+	var brng := RandomNumberGenerator.new()
+	brng.seed = 12
+	var batt := {}
+	var bframes := 0
+	var embarked_turn := -1
+	while bframes < 300000 and (p4.land == 0 or p4.embark == 0) and not (scene.finished and scene.shown == scene.steps):
+		bframes += 1
+		tick(scene)
+		if not scene.can_act():
+			OS.delay_msec(1)
+			continue
+		var p: Dictionary = scene.prompt
+		var ph := str(p.phase)
+		if p.get("treasury") != null:
+			p4.treasury += 1
+		if scene.battle_layer.visible and scene.battle_layer.has_meta("result"):
+			scene.confirm()
+			continue
+		if ph in ["join", "battle"]:
+			if p.get("battle") != null and p.battle.get("landing") != null and scene.battle_layer.visible:
+				p4.landing_modal += 1
+			scene.confirm()
+			continue
+		if ph == "reinforce" and scene.offers_kind("bank") and int(p.pool) <= 2 and p4.bank < 2:
+			var bk := find_button(scene.prompt_box, "Bank the rest")
+			if bk != null:
+				bk.pressed.emit()
+				p4.bank += 1
+				continue
+		if ph == "attack":
+			# Land first: a group with an unload target.
+			var acted := false
+			for g in p.get("groups", []):
+				if not (g.get("marshals", []) as Array).is_empty():
+					p4.sea_army += 1
+				if not (g.get("unload", []) as Array).is_empty() and not (g.get("marshals", []) as Array).is_empty():
+					scene.click_sea(int(g.zone))
+					scene._select_group(int(g.group))
+					scene._rebuild_prompt()
+					var u: Dictionary = g.unload[0]
+					scene.click_territory(int(u.to))
+					var before: int = scene.steps
+					scene.confirm()
+					if scene.prompt == null or scene.steps != before:
+						p4.land += 1
+						acted = true
+					break
+			if acted:
+				continue
+			# Sail a group with an army aboard.
+			for g in p.get("groups", []):
+				if not (g.get("marshals", []) as Array).is_empty() and not (g.get("moves", []) as Array).is_empty() and brng.randf() < 0.7:
+					scene.click_sea(int(g.zone))
+					scene._select_group(int(g.group))
+					var before: int = scene.steps
+					scene.click_sea(int(g.moves[brng.randi() % (g.moves as Array).size()].to))
+					if scene.prompt == null or scene.steps != before:
+						p4.sail += 1
+						acted = true
+					break
+			if acted:
+				continue
+			# Embark an army (once a turn).
+			if embarked_turn != int(p.turn):
+				for m in p.get("marches", []):
+					if not (m.get("embark", []) as Array).is_empty():
+						scene.click_territory(int(m.from))
+						if scene.sel_army != int(m.marshal):
+							scene.sel_army = int(m.marshal)
+							scene._rebuild_prompt()
+						var eb := find_button(scene.prompt_box, "⛵ Embark")
+						if eb != null:
+							eb.pressed.emit()
+							if scene.prompt == null:
+								p4.embark += 1
+								embarked_turn = int(p.turn)
+								acted = true
+						break
+			if acted:
+				continue
+		human_move(scene, brng, batt)
+	check(p4.embark > 0 and p4.land > 0 and p4.treasury > 0, "phase 4 through the scene: %s" % p4)
+	check(p4.bank > 0 or not scene.finished, "banking: %s" % p4)
+	scene.abandon()
+	var aseats := []
+	for i in int(europe.scenarios[0].majors):
+		aseats.append({"type": "ai", "spec": "greedy"})
+	err = scene.start({"map": europe.file, "seed": 3, "rules": {"preset": "napoleonic-europe"}, "seats": aseats}, runs_dir)
+	scene.set_speed(scene.SPEEDS.size() - 1)
+	var ai_landings := {}
+	var aframes := 0
+	var seen_lines := 0
+	while aframes < 400000 and ai_landings.get(1, 0) == 0 and not scene.finished:
+		aframes += 1
+		tick(scene)
+		while seen_lines < scene.steps:
+			seen_lines += 1
+			var ln: Dictionary = scene.session.line(seen_lines)
+			for e in ln.get("events", []):
+				if str(e.kind) == "landing_started":
+					ai_landings[int(ln.player)] = ai_landings.get(int(ln.player), 0) + 1
+		OS.delay_msec(1)
+	check(ai_landings.get(1, 0) > 0, "AI Britain lands armies in play (landings by seat: %s, %d lines)" % [ai_landings, seen_lines])
 	scene.abandon()
 
 	# 3f. Playtest quick wins: rules as BBCode, the points label, end-button labels, saves,

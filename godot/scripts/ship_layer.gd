@@ -8,6 +8,7 @@ const FONT_PX := 11
 const H_PX := 17.0
 const FLEET_COLOUR := Color("#b9cde0")
 const TRANSPORT_COLOUR := Color("#d9b77a")
+const ARMY_RING := Color("#e8c14a")
 
 var data: MapData
 var zoom := 1.0
@@ -15,6 +16,26 @@ var zoom := 1.0
 var groups := {}
 ## Play: rings around sea markers, zone -> Color (selected group, move targets, build seas).
 var rings := {}
+## Armies at sea (phase 4): zone -> [{name, units, owner, colour}], drawn as army tags next
+## to their owner's pill, like the army tags on land.
+var armies := {}
+
+
+## Pills and army tags drawn last frame: [Rect2 (map units), zone].
+var hits: Array = []
+
+
+## The sea whose pill (or army tag at sea) is under a map position, or -1.
+func zone_at(mp: Vector2) -> int:
+	for h in hits:
+		if (h[0] as Rect2).has_point(mp):
+			return int(h[1])
+	return -1
+
+
+func set_armies(a: Dictionary) -> void:
+	armies = a
+	queue_redraw()
 
 
 func set_rings(r: Dictionary) -> void:
@@ -82,6 +103,9 @@ func zone_lines(z: int, names: PackedStringArray) -> PackedStringArray:
 	for g in groups.get(z, []):
 		var o: int = g.owner
 		out.append("%s: %s" % [names[o] if o < names.size() else "?", group_text(g)])
+		for a in armies.get(z, []):
+			if int(a.owner) == o:
+				out.append("    %s's army aboard: %d" % [a.name, int(a.units)])
 	return out
 
 
@@ -90,6 +114,7 @@ func _draw() -> void:
 		return
 	var font := ThemeDB.fallback_font
 	var inv := Vector2.ONE / zoom
+	hits.clear()
 	for z in rings:
 		draw_set_transform(data.sea_position(z), 0.0, inv)
 		draw_arc(Vector2.ZERO, 17.0, 0, TAU, 32, rings[z], 3.0, true)
@@ -108,9 +133,24 @@ func _draw() -> void:
 			var rect := Rect2(x0, y, w, H_PX)
 			var col: Color = g.colour
 			draw_rect(rect, col.darkened(0.15))
+			hits.append([Rect2(base + rect.position / zoom, rect.size / zoom), z])
 			_composition_bar(rect, g)
 			draw_rect(rect, Color.WHITE, false, 1.0)
 			var fg := Color.WHITE if col.get_luminance() < 0.62 else Color("#1d1d1b")
 			draw_string(font, Vector2(x0 + 5.0, y + H_PX * 0.5 - 1.0 + (font.get_ascent(FONT_PX) - font.get_descent(FONT_PX)) * 0.5),
 				text, HORIZONTAL_ALIGNMENT_LEFT, -1, FONT_PX, fg)
+			# The owner's armies aboard: their normal army tags, right of the pill.
+			var ax := x0 + w + 4.0
+			for a in armies.get(z, []):
+				if int(a.owner) != int(g.owner):
+					continue
+				var at := "%s ⚔%d" % [a.name, int(a.units)]
+				var aw := font.get_string_size(at, HORIZONTAL_ALIGNMENT_CENTER, -1, 11).x + 10.0
+				var ar := Rect2(ax, y, aw, H_PX)
+				draw_rect(ar, (a.colour as Color).darkened(0.35))
+				hits.append([Rect2(base + ar.position / zoom, ar.size / zoom), z])
+				draw_rect(ar, ARMY_RING, false, 1.5)
+				draw_string(font, Vector2(ax + 5.0, y + H_PX * 0.5 - 1.0 + (font.get_ascent(11) - font.get_descent(11)) * 0.5),
+					at, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color.WHITE)
+				ax += aw + 3.0
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

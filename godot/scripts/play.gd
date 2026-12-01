@@ -23,6 +23,7 @@
 ## Scenario turns add reform, appeasing unrest and subsidies to the reinforce panel.
 extends Node2D
 
+const BadgeLayerScript := preload("res://scripts/badge_layer.gd")
 const RecentLogsScript := preload("res://scripts/recent_logs.gd")
 const ReplayScript := preload("res://scripts/replay.gd")
 const SPEEDS := [["Slow", 1.0], ["Normal", 0.5], ["Fast", 0.15], ["Instant", 0.0]]
@@ -68,6 +69,7 @@ var sel_to := -1
 ## map, split by unticking ships) and the actions queued for it: a group move or unload is one
 ## action per ship underneath, submitted one prompt at a time.
 var sel_zone := -1
+var sel_group := -1  # the engine's group id (phase 4) of the selected ships
 var sel_ships: Array = []  # ship ids
 var sel_land := -1  # unload / landing target awaiting confirmation
 var sel_load := -1  # territory to load from, awaiting a count
@@ -126,10 +128,14 @@ var place_count: SpinBox
 var count_slider: HSlider
 var count_label: Label
 var pool_label: Label
+var treasury_label: Label
+var _drawn := {}  ## seat -> points drawn from the treasury at its last turn start
 var end_panel: PanelContainer
 var battle_layer: Control  ## the battle modal (dims and blocks the map)
-var battle_title: RichTextLabel
-var battle_body: RichTextLabel
+var battle_view: BattleView
+var show_ai_battles := true  ## other seats' battles play back in the modal
+var _watch_hold := 0.0  ## seconds the playback waits for a watched battle
+var _watch_close := false  ## close the watched battle when the wait is over
 var battle_box: HBoxContainer  ## the battle's buttons (join, fight, press on, retreat, close)
 var menu_layer: Control
 var menu_box: VBoxContainer
@@ -359,6 +365,13 @@ func step_delay(k: int) -> float:
 func advance(delta: float) -> void:
 	if cover.visible:
 		return
+	if battle_layer.has_meta("watch"):
+		_watch_hold -= delta
+		if _watch_hold > 0.0 and not skipping and speed != SPEEDS.size() - 1:
+			return
+		_watch_hold = 0.0
+		if _watch_close or skipping or speed == SPEEDS.size() - 1 or shown >= steps:
+			_close_watch()
 	if holding:
 		if prompt != null and int(prompt.seat) != last_human and is_human(int(prompt.seat)) and alive_humans() >= 2:
 			show_cover(int(prompt.seat))
@@ -408,8 +421,13 @@ func show_line(k: int) -> void:
 	# Follow the newest line (deferred: the list lays out the new item first).
 	log_list.ensure_current_is_visible.call_deferred()
 	line_label.text = str(l.text)
-	_track_battle(l)
+	for e in l.get("events", []):
+		if str(e.get("kind", "")) == "turn_started":
+			_drawn[int(e.get("player", -1))] = int(e.get("treasury", 0)) if e.get("treasury") != null else 0
+	var in_battle := _track_battle(l)
 	_draw_position(k)
+	if in_battle and not is_human(int(battle_track.get("attacker", -1))):
+		_watch_battle(k)
 
 
 static func _is_battle_line(l: Dictionary) -> bool:
@@ -417,48 +435,6 @@ static func _is_battle_line(l: Dictionary) -> bool:
 		if str(e.get("kind", "")) in ["battle", "army_battle", "army_joined", "conquered"]:
 			return true
 	return false
-
-
-## Follow the human's army battle through the lines: rounds fought, armies that joined.
-func _track_battle(l: Dictionary) -> void:
-	if not is_human(int(l.player)):
-		return
-	var a: Dictionary = l.get("action", {})
-	var ak := str(a.get("kind", ""))
-	if not ak in ["march_army", "join_battle", "continue_battle", "retreat_battle"]:
-		return
-	var evs: Array = l.get("events", [])
-	if ak == "march_army":
-		var fought := false
-		for e in evs:
-			fought = fought or str(e.kind) in ["battle", "army_battle"]
-		var to := int(a.get("to", -1))
-		var from := -1
-		for m in state.marshals:
-			if int(m.id) == int(a.get("marshal", -1)) and m.get("territory") != null:
-				from = int(m.territory)
-		# A march into an enemy territory declares a battle (it may wait for joins).
-		if fought or (to >= 0 and to < (state.owner as PackedInt32Array).size() and int(state.owner[to]) != int(l.player)):
-			battle_track = {"to": to, "from": from, "lead": int(a.get("marshal", -1)), "rounds": [], "joined": [], "open": true,
-				"defender": int(state.owner[to]) if to >= 0 else -1, "outcome": ""}
-		else:
-			return
-	if battle_track.is_empty():
-		return
-	for e in evs:
-		match str(e.kind):
-			"battle":
-				if int(e.get("to", -1)) == int(battle_track.to):
-					(battle_track.rounds as Array).append([int(e.attacker_losses), int(e.defender_losses)])
-			"army_joined":
-				if int(e.get("player", -1)) == int(l.player):
-					(battle_track.joined as Array).append({"marshal": int(e.marshal), "from": int(e.from), "count": int(e.count)})
-			"conquered":
-				if int(e.get("to", -1)) == int(battle_track.to):
-					battle_track.outcome = "won"
-			"retreat":
-				if bool(e.get("attacker", false)) and int(e.get("player", -1)) == int(l.player):
-					battle_track.outcome = "retreated"
 
 
 func _draw_position(p: int) -> void:
@@ -475,6 +451,7 @@ func _draw_position(p: int) -> void:
 	view.set_badges(state.armies, badge_cols, session.changed(p))
 	view.badges.set_units(state.cavalry, state.artillery)
 	view.badges.set_marshals(_marshal_markers())
+	view.ships.set_armies(BadgeLayerScript.armies_at_sea(state, marshal_name, seat_colour))
 	view.trail.set_marks(session.marks(p), seat_colours)
 	view.ships.set_ships(state.ships, seat_colours)
 	_update_piece_marks()
@@ -499,14 +476,14 @@ func _update_piece_marks() -> void:
 		var seat := int(prompt.seat)
 		var live := {}
 		for m in prompt.get("marches", []):
-			if not (m.get("to", []) as Array).is_empty():
+			if _live(m):
 				live[int(m.marshal)] = true
 		for m in state.marshals:
 			if int(m.get("owner", -1)) == seat and m.get("territory") != null and not live.has(int(m.id)):
-				spent[int(m.territory)] = true
-		for t in spent.keys():
-			if _has_march_from(t):
-				spent.erase(t)
+				var t := int(m.territory)
+				if not spent.has(t):
+					spent[t] = []
+				spent[t].append(marshal_name(int(m.id)))
 		for t in owner.size():
 			if owner[t] == seat and armies[t] > 1 and _attack_from(t).is_empty() and not _has_march_from(t):
 				dim[t] = true
@@ -515,26 +492,19 @@ func _update_piece_marks() -> void:
 
 func _has_march_from(t: int) -> bool:
 	for m in prompt.get("marches", []):
-		if int(m.from) == t and not (m.get("to", []) as Array).is_empty():
+		if int(m.from) == t and _live(m):
 			return true
 	return false
 
 
+## A march entry that can still do something (march, attack or embark).
+static func _live(m: Dictionary) -> bool:
+	return not (m.get("to", []) as Array).is_empty() or not (m.get("embark", []) as Array).is_empty()
+
+
 ## territory -> {names, colour, units} for the marshal markers and army pills.
 func _marshal_markers() -> Dictionary:
-	var out := {}
-	for m in state.marshals:
-		if m.get("territory") == null:
-			continue
-		var t := int(m.territory)
-		if not out.has(t):
-			out[t] = {"names": PackedStringArray(), "colour": seat_colour(int(m.get("owner", -1)))}
-		out[t].names.append(marshal_name(int(m.id)))
-		if m.get("units") != null and int(m.units) > 0:
-			if not out[t].has("units"):
-				out[t]["units"] = PackedInt32Array()
-			out[t].units.append(int(m.units))
-	return out
+	return BadgeLayerScript.markers_from(state.marshals, marshal_name, seat_colour)
 
 
 func marshal_name(id: int) -> String:
@@ -594,7 +564,7 @@ func set_speed(i: int) -> void:
 
 ## True when the human to move can act now.
 func can_act() -> bool:
-	return prompt != null and shown == steps and not cover.visible and not holding and not finished
+	return prompt != null and shown == steps and not cover.visible and not holding and not finished and not battle_layer.has_meta("watch")
 
 
 # ------------------------------------------------------------------------- the prompt
@@ -620,14 +590,28 @@ func _update_prompt_ui() -> void:
 	sel_load = -1
 	if _group_ships(sel_zone).is_empty() and _build_zone(sel_zone).is_empty():
 		sel_zone = -1
+		sel_group = -1
 		sel_ships = []
-	else:
-		var ids := []
+	elif not _group_ships(sel_zone).is_empty():
+		# Follow the selected group (a merge may have renamed it: take a kept ship's group).
+		var keep := sel_ships.duplicate()
+		var gid := sel_group
+		var found := false
 		for sh in _group_ships(sel_zone):
-			ids.append(int(sh.ship))
-		sel_ships = sel_ships.filter(func(x): return ids.has(x))
-		if sel_ships.is_empty():
+			if int(sh.get("group", sh.ship)) == gid:
+				found = true
+		if not found:
+			for sh in _group_ships(sel_zone):
+				if keep.has(int(sh.ship)):
+					gid = int(sh.get("group", sh.ship))
+					found = true
+					break
+		if found:
+			_select_group(gid)
+		else:
 			sel_zone = -1
+			sel_group = -1
+			sel_ships = []
 	_rebuild_prompt()
 
 
@@ -657,15 +641,17 @@ func _rebuild_prompt() -> void:
 	end_panel.visible = false
 	_end_armed = false
 	pool_label.visible = false
+	treasury_label.visible = false
 	error_label.text = ""
 	_clear(battle_box)
 	var keep_result := battle_layer.visible and battle_layer.has_meta("result")
-	if not keep_result:
+	if not keep_result and not battle_layer.has_meta("watch"):
 		battle_layer.visible = false
 	_update_piece_marks()
 	if not can_act():
 		view.badges.set_rings({})
 		view.ships.set_rings({})
+		view.set_sea_rings({})
 		if keep_result:
 			_battle_result_buttons()
 		if watching and not finished:
@@ -692,6 +678,10 @@ func _rebuild_prompt() -> void:
 	if p.get("pool") != null and int(p.pool) > 0 and phase in ["setup_place", "reinforce", "place_after_trade"]:
 		pool_label.text = "%d %s left" % [int(p.pool), "points" if p.get("raise") != null else ("army" if int(p.pool) == 1 else "armies")]
 		pool_label.visible = true
+	if p.get("treasury") != null and phase in ["reinforce", "place_after_trade"]:
+		var drawn := int(_drawn.get(int(p.seat), 0))
+		treasury_label.text = ("Includes %d from the treasury. " % drawn if drawn > 0 else "") + "Points you bank are kept for later turns."
+		treasury_label.visible = true
 	_fill_hand(p)
 	if p.has("forage"):
 		_forage = PackedInt32Array(p.forage)
@@ -706,6 +696,7 @@ func _rebuild_prompt() -> void:
 			else:
 				_prompt_place(p)
 			_prompt_nation(p)
+			_prompt_bank(p)
 		"attack":
 			if sel_zone >= 0:
 				_prompt_group(p)
@@ -722,7 +713,7 @@ func _rebuild_prompt() -> void:
 		_:
 			prompt_hint.text = "This phase (%s) is not playable here yet." % phase
 	_prompt_level_ups(p)
-	if not phase in ["battle", "join"] and battle_track.get("open", false):
+	if not phase in ["battle", "join"] and battle_track.get("open", false) and int(battle_track.get("attacker", -1)) == int(p.seat):
 		_show_battle_result()
 	var ce = p.get("can_end")
 	if ce != null and not phase in ["battle", "join"]:
@@ -754,7 +745,7 @@ func idle_armies() -> int:
 	if prompt == null or str(prompt.phase) != "attack":
 		return 0
 	for m in prompt.get("marches", []):
-		if not (m.get("to", []) as Array).is_empty():
+		if _live(m):
 			n += 1
 	return n
 
@@ -996,17 +987,26 @@ func _update_sea_rings(r: Dictionary) -> void:
 			for z in prompt.build.zones:
 				sr[int(z.zone)] = RING_FRIEND
 		if phase == "attack":
-			if sel_zone < 0:
+			if sel_army >= 0:
+				# Seas where the selected army may embark.
+				for ship in _march(sel_army).get("embark", []):
+					for sh in prompt.get("ships", []):
+						if int(sh.ship) == int(ship):
+							sr[int(sh.zone)] = RING_FRIEND
+			elif sel_zone < 0:
 				for z in _own_ship_zones():
 					sr[z] = RING_SOURCE
 			else:
+				var targets := _sail_targets()
+				for z in targets:
+					var m: Dictionary = targets[z]
+					sr[int(z)] = RING_TARGET if m.get("battle") != null or int(m.get("sinks", 0)) > 0 else RING_SOURCE
 				for sh in _selected():
-					for m in sh.get("moves", []):
-						sr[int(m.to)] = RING_TARGET if m.get("battle") != null or int(m.get("sinks", 0)) > 0 else RING_SOURCE
 					for l in sh.get("load", []):
 						r[int(l.from)] = RING_FRIEND
-					for u in sh.get("unload", []):
-						r[int(u.to)] = RING_TARGET if u.get("landing") != null else RING_FRIEND
+				var unl := _unload_targets()
+				for t in unl:
+					r[int(t)] = RING_TARGET if unl[t].get("landing") != null else RING_FRIEND
 				if sel_land >= 0:
 					r[sel_land] = RING_SELECTED
 				if sel_load >= 0:
@@ -1015,9 +1015,10 @@ func _update_sea_rings(r: Dictionary) -> void:
 		if sel_zone >= 0:
 			sr[sel_zone] = RING_SELECTED
 	view.ships.set_rings(sr)
+	view.set_sea_rings(sr)
 
 
-# ------------------------------------------------------------------------- naval (M5)
+# ------------------------------------------------------------------------- naval (M5, phase 4)
 
 
 ## The prompted seat's ships in zone z (prompt.ships entries).
@@ -1031,8 +1032,37 @@ func _group_ships(z: int) -> Array:
 	return out
 
 
+## The engine's ship groups in zone z (prompt.groups entries, attack phase).
+func _zone_groups(z: int) -> Array:
+	var out := []
+	if prompt == null or z < 0:
+		return out
+	for g in prompt.get("groups", []):
+		if int(g.zone) == z:
+			out.append(g)
+	return out
+
+
+## The selected group's prompt entry ({} if none).
+func _sel_group_info() -> Dictionary:
+	for g in _zone_groups(sel_zone):
+		if int(g.group) == sel_group:
+			return g
+	return {}
+
+
+## Ships of the selected group (prompt.ships entries).
 func _selected() -> Array:
 	return _group_ships(sel_zone).filter(func(sh): return sel_ships.has(int(sh.ship)))
+
+
+## Pick group `g` in the selected sea (sel_ships follows it).
+func _select_group(g: int) -> void:
+	sel_group = g
+	sel_ships = []
+	for sh in _group_ships(sel_zone):
+		if int(sh.get("group", sh.ship)) == g:
+			sel_ships.append(int(sh.ship))
 
 
 ## Seas holding own ships that can do something now.
@@ -1044,6 +1074,10 @@ func _own_ship_zones() -> Array:
 		var z := int(sh.zone)
 		if not out.has(z) and (not (sh.get("moves", []) as Array).is_empty() or not (sh.get("load", []) as Array).is_empty()
 				or not (sh.get("unload", []) as Array).is_empty()):
+			out.append(z)
+	for g in prompt.get("groups", []):
+		var z := int(g.zone)
+		if not out.has(z) and (not (g.get("moves", []) as Array).is_empty() or not (g.get("unload", []) as Array).is_empty()):
 			out.append(z)
 	return out
 
@@ -1074,6 +1108,34 @@ func _offered(a: Dictionary) -> bool:
 	return false
 
 
+## The group's sail targets: its `move_group` targets, else (no group move) every target a
+## selected ship can reach on its own.
+func _sail_targets() -> Dictionary:
+	var out := {}
+	var g := _sel_group_info()
+	for m in g.get("moves", []):
+		out[int(m.to)] = m
+	if out.is_empty():
+		for sh in _selected():
+			for m in sh.get("moves", []):
+				if not out.has(int(m.to)):
+					out[int(m.to)] = m
+	return out
+
+
+## Unload / landing targets of the group: its `unload_group` targets, else per ship.
+func _unload_targets() -> Dictionary:
+	var out := {}
+	var g := _sel_group_info()
+	for u in g.get("unload", []):
+		out[int(u.to)] = u
+	for sh in _selected():
+		for u in sh.get("unload", []):
+			if not out.has(int(u.to)):
+				out[int(u.to)] = u
+	return out
+
+
 func _prompt_build(p: Dictionary) -> void:
 	var bz := _build_zone(sel_zone)
 	var f := maxi(1, int(bz.get("cost_factor", 1)))
@@ -1091,42 +1153,82 @@ func _prompt_build(p: Dictionary) -> void:
 	row.add_child(_cancel_button())
 
 
-## The selected group: a checkbox per ship (untick to split), then what the group can do.
+static func group_label(g: Dictionary) -> String:
+	var parts := PackedStringArray()
+	if int(g.get("fleets", 0)) > 0:
+		parts.append("⚓%d" % int(g.fleets))
+	if int(g.get("transports", 0)) > 0:
+		parts.append("⛵%d" % int(g.transports))
+	var t := " ".join(parts)
+	if int(g.get("cargo", 0)) > 0:
+		t += " (+%d)" % int(g.cargo)
+	return t
+
+
+## The selected group (the engine's ship groups): its ships, split / merge, the odds of the
+## moves on offer, and the load or unload being confirmed.
 func _prompt_group(p: Dictionary) -> void:
-	var ships := _group_ships(sel_zone)
-	prompt_hint.text = "Ships in %s: click a ringed sea to sail, a green coast to load, a coast to unload or land." % data.sea_name(sel_zone)
-	for sh in ships:
-		var cb := CheckBox.new()
-		var id := int(sh.ship)
-		var t := "#%d %s · %d move%s" % [id, sh.kind, int(sh.moves_left), "" if int(sh.moves_left) == 1 else "s"]
-		if str(sh.kind) == "transport":
-			t += " · %d/%d aboard" % [int(sh.cargo), int(sh.capacity)]
-			if sh.get("loaded_this_turn", false):
-				t += " (loaded this turn)"
-		cb.text = t
-		cb.button_pressed = sel_ships.has(id)
-		cb.focus_mode = Control.FOCUS_NONE
-		cb.toggled.connect(func(on: bool):
-			if on and not sel_ships.has(id):
-				sel_ships.append(id)
-			elif not on:
-				sel_ships.erase(id)
-			sel_land = -1
-			sel_load = -1
-			_rebuild_prompt())
-		prompt_box.add_child(cb)
+	var groups := _zone_groups(sel_zone)
+	var g := _sel_group_info()
+	prompt_hint.text = "Ships in %s: click a ringed sea to sail the group, a green coast to load, a coast to unload or land." % data.sea_name(sel_zone)
+	# Other groups here: switch to one, or merge it into this one.
+	if groups.size() > 1:
+		var gl := Label.new()
+		gl.text = "Groups here (each sails as one):"
+		gl.add_theme_font_size_override("font_size", 13)
+		prompt_box.add_child(gl)
+		for og in groups:
+			var row := HBoxContainer.new()
+			prompt_box.add_child(row)
+			var gid := int(og.group)
+			var cur := gid == sel_group
+			var b := _button(("▶ " if cur else "") + _group_text(og), func():
+				_select_group(gid)
+				sel_land = -1
+				sel_load = -1
+				_rebuild_prompt(), "Select this group")
+			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			row.add_child(b)
+			if not cur and not g.is_empty():
+				var into := int(og.ships[0])
+				row.add_child(_button("Merge in", func():
+					act({"kind": "join_group", "ship": into, "into": int(g.ships[0])}), "Join that group into the selected one (free)"))
+		if groups.size() > 2 and not g.is_empty():
+			prompt_box.add_child(_button("Merge all groups here", func(): _merge_all(sel_zone), "Join every group in this sea into one (free)"))
+	if not g.is_empty():
+		var head := Label.new()
+		head.text = "Selected: %s · %d move%s left" % [_group_text(g), int(g.moves_left), "" if int(g.moves_left) == 1 else "s"]
+		head.autowrap_mode = TextServer.AUTOWRAP_WORD
+		prompt_box.add_child(head)
 	var sel := _selected()
+	for sh in sel:
+		var row := HBoxContainer.new()
+		prompt_box.add_child(row)
+		var l := Label.new()
+		var id := int(sh.ship)
+		var t := "  #%d %s · %d move%s" % [id, sh.kind, int(sh.moves_left), "" if int(sh.moves_left) == 1 else "s"]
+		if str(sh.kind) == "transport":
+			t += " · %d/%d%s" % [int(sh.cargo), int(sh.capacity), " " + kinds_text(sh.units) if sh.get("units") != null and int(sh.cargo) > 0 else ""]
+			if sh.get("marshal") != null:
+				t += " · " + marshal_name(int(sh.marshal))
+			elif sh.get("loaded_this_turn", false):
+				t += " (loaded)"
+		l.text = t
+		l.add_theme_font_size_override("font_size", 13)
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(l)
+		if sel.size() > 1 and sh.get("marshal") == null:
+			row.add_child(_button("Split", func(): act({"kind": "split_ship", "ship": id}), "Take this ship out of the group (free)"))
 	# Battle odds for the moves on offer.
 	var odds := PackedStringArray()
-	var seen := {}
-	for sh in sel:
-		for m in sh.get("moves", []):
-			if m.get("battle") != null and not seen.has(int(m.to)):
-				seen[int(m.to)] = true
-				odds.append("%s: sea battle %d vs %d, %d%% to win" % [data.sea_name(int(m.to)), int(m.battle.attackers), int(m.battle.defenders), roundi(float(m.battle.p_win) * 100)])
-			elif int(m.get("sinks", 0)) > 0 and not seen.has(int(m.to)):
-				seen[int(m.to)] = true
-				odds.append("%s: sinks %d transport(s)" % [data.sea_name(int(m.to)), int(m.sinks)])
+	var targets := _sail_targets()
+	for z in targets:
+		var m: Dictionary = targets[z]
+		if m.get("battle") != null:
+			odds.append("%s: sea battle %d vs %d, %d%% to win" % [data.sea_name(int(z)), int(m.battle.attackers), int(m.battle.defenders), roundi(float(m.battle.p_win) * 100)])
+		elif int(m.get("sinks", 0)) > 0:
+			odds.append("%s: sinks %d transport(s)" % [data.sea_name(int(z)), int(m.sinks)])
 	if not odds.is_empty():
 		var l := Label.new()
 		l.text = "\n".join(odds)
@@ -1139,19 +1241,22 @@ func _prompt_group(p: Dictionary) -> void:
 				if int(lf.from) == sel_load:
 					total += int(lf.max)
 		var h := Label.new()
-		h.text = "Load from %s:" % data.territory_name(sel_load)
+		h.text = "Load garrison units from %s (infantry first):" % data.territory_name(sel_load)
+		h.autowrap_mode = TextServer.AUTOWRAP_WORD
 		prompt_box.add_child(h)
 		_count_row(1, maxi(1, total), maxi(1, total), "Load", func(n): queue_load(sel_load, n))
 	elif sel_land >= 0:
 		var h := Label.new()
-		var landing = null
-		for sh in sel:
-			for u in sh.get("unload", []):
-				if int(u.to) == sel_land and u.get("landing") != null:
-					landing = u.landing
+		var u: Dictionary = _unload_targets().get(sel_land, {})
+		var landing = u.get("landing")
 		if landing != null:
-			h.text = "Land on %s: %d vs %d, %d%% to conquer, expect %.1f to survive." % [data.territory_name(sel_land),
-				int(landing.attackers), int(landing.defenders), roundi(float(landing.p_win) * 100), float(landing.expected_left)]
+			h.text = "Land on %s: %d vs %d, %d%% to conquer." % [data.territory_name(sel_land),
+				int(landing.attackers), int(landing.defenders), roundi(float(landing.p_win) * 100)]
+			if landing.get("attacker_kinds") != null:
+				h.text += "\nYours %s (with armies that join) vs theirs %s. The landing party can't retreat." % [
+					kinds_text(landing.attacker_kinds), kinds_text(landing.defender_kinds)]
+			else:
+				h.text += " Expect %.1f to survive." % float(landing.expected_left)
 		else:
 			h.text = "Unload onto %s." % data.territory_name(sel_land)
 		h.autowrap_mode = TextServer.AUTOWRAP_WORD
@@ -1165,13 +1270,38 @@ func _prompt_group(p: Dictionary) -> void:
 	prompt_box.add_child(row)
 	row.add_child(_button("Deselect ships (Esc)", func():
 		sel_zone = -1
+		sel_group = -1
 		sel_ships = []
 		sel_land = -1
 		sel_load = -1
 		_rebuild_prompt()))
 
 
-## Select own ships in a sea (or the build sea in reinforce). Also called by tests.
+## "⚓2 ⛵3 (+6) · Ney aboard" for a group entry.
+func _group_text(g: Dictionary) -> String:
+	var t := group_label(g)
+	var ms := PackedStringArray()
+	for m in g.get("marshals", []):
+		ms.append(marshal_name(int(m)))
+	if not ms.is_empty():
+		t += " · " + ", ".join(ms) + " aboard"
+	return t
+
+
+## Join every group in sea z into the selected one (one free action each, queued).
+func _merge_all(z: int) -> void:
+	var g := _sel_group_info()
+	if g.is_empty():
+		return
+	var acts := []
+	for og in _zone_groups(z):
+		if int(og.group) != sel_group:
+			acts.append({"kind": "join_group", "ship": int(og.ships[0]), "into": int(g.ships[0])})
+	queue_actions(acts)
+
+
+## Select own ships in a sea (or the build sea in reinforce); with a group selected, a ringed
+## sea sails it; with an army selected, a ringed sea embarks it. Also called by tests.
 func click_sea(z: int) -> void:
 	if not can_act() or z < 0:
 		return
@@ -1183,8 +1313,21 @@ func click_sea(z: int) -> void:
 		return
 	if phase != "attack":
 		return
+	if sel_army >= 0:
+		var ship := _embark_ship(sel_army, z)
+		if ship >= 0:
+			act({"kind": "embark", "marshal": sel_army, "ship": ship})
+			return
 	if sel_zone >= 0 and z != sel_zone:
-		# A move target for the group: every selected ship that can sail there.
+		var g := _sel_group_info()
+		if (g.get("moves", []) as Array).any(func(m): return int(m.to) == z):
+			var gid := sel_group
+			if act({"kind": "move_group", "ship": int(g.ships[0]), "to": z}) == "":
+				sel_zone = z
+				sel_group = gid
+				sel_ships = Array(g.ships)
+			return
+		# No group move: every selected ship that can sail there, one move_ship each.
 		var acts := []
 		for sh in _selected():
 			if (sh.get("moves", []) as Array).any(func(m): return int(m.to) == z):
@@ -1197,9 +1340,15 @@ func click_sea(z: int) -> void:
 	if ships.is_empty():
 		return
 	sel_zone = z
-	sel_ships = []
-	for sh in ships:
-		sel_ships.append(int(sh.ship))
+	sel_army = -1
+	var groups := _zone_groups(z)
+	var pick := int(ships[0].get("group", ships[0].ship))
+	# Prefer a group that can still do something.
+	for g in groups:
+		if not (g.get("moves", []) as Array).is_empty() or not (g.get("unload", []) as Array).is_empty():
+			pick = int(g.group)
+			break
+	_select_group(pick)
 	sel_from = -1
 	sel_to = -1
 	sel_land = -1
@@ -1207,25 +1356,34 @@ func click_sea(z: int) -> void:
 	_rebuild_prompt()
 
 
+## A ship of a group in sea z that army `marshal` may embark on, or -1.
+func _embark_ship(marshal: int, z: int) -> int:
+	for ship in _march(marshal).get("embark", []):
+		for sh in prompt.get("ships", []):
+			if int(sh.ship) == int(ship) and int(sh.zone) == z:
+				return int(ship)
+	return -1
+
+
 ## With a group selected, a territory click loads or unloads; returns true if it was naval.
 func _group_click(t: int) -> bool:
 	if sel_zone < 0:
 		return false
+	if _unload_targets().has(t):
+		sel_land = t
+		sel_load = -1
+		_rebuild_prompt()
+		return true
 	for sh in _selected():
 		if (sh.get("load", []) as Array).any(func(l): return int(l.from) == t):
 			sel_load = t
 			sel_land = -1
 			_rebuild_prompt()
 			return true
-		if (sh.get("unload", []) as Array).any(func(u): return int(u.to) == t):
-			sel_land = t
-			sel_load = -1
-			_rebuild_prompt()
-			return true
 	return false
 
 
-## Load n armies from t onto the selected transports, filling them in order.
+## Load n units from t onto the selected transports, filling them in order.
 func queue_load(t: int, n: int) -> void:
 	var acts := []
 	var left := n
@@ -1238,8 +1396,12 @@ func queue_load(t: int, n: int) -> void:
 	queue_actions(acts)
 
 
-## Unload (or land) every selected transport that can reach t.
+## Unload (or land) the group on t: one `unload_group` when offered, else per ship.
 func queue_unload(t: int) -> void:
+	var g := _sel_group_info()
+	if (g.get("unload", []) as Array).any(func(u): return int(u.to) == t):
+		act({"kind": "unload_group", "ship": int(g.ships[0]), "to": t})
+		return
 	var acts := []
 	for sh in _selected():
 		if (sh.get("unload", []) as Array).any(func(u): return int(u.to) == t):
@@ -1350,6 +1512,7 @@ func _prompt_army(p: Dictionary) -> void:
 		l.text = "\n".join(lines)
 		l.add_theme_font_size_override("font_size", 13)
 		prompt_box.add_child(l)
+		_embark_buttons(m)
 	else:
 		var target := {}
 		for t in m.to:
@@ -1373,49 +1536,231 @@ func _prompt_army(p: Dictionary) -> void:
 		_rebuild_prompt()))
 
 
+## Phase 4: board the ships of a group in a sea this army's territory touches (or click the
+## green-ringed sea). Uses the army's march; it lands later with the group's unload.
+func _embark_buttons(m: Dictionary) -> void:
+	var id := int(m.marshal)
+	for ship in m.get("embark", []):
+		var z := -1
+		var g := {}
+		for sh in prompt.get("ships", []):
+			if int(sh.ship) == int(ship):
+				z = int(sh.zone)
+		for gg in prompt.get("groups", []):
+			if (gg.ships as Array).has(int(ship)):
+				g = gg
+		var empty := 0
+		for sh in prompt.get("ships", []):
+			if (g.get("ships", []) as Array).has(int(sh.ship)) and str(sh.kind) == "transport" and int(sh.cargo) == 0:
+				empty += 1
+		var cap := 3
+		for sh in prompt.get("ships", []):
+			if str(sh.kind) == "transport":
+				cap = int(sh.capacity)
+				break
+		var sid := int(ship)
+		var b := _button("⛵ Embark in %s (%s · room for %d)" % [data.sea_name(z), group_label(g), empty * cap],
+			func(): act({"kind": "embark", "marshal": id, "ship": sid}),
+			"The army boards the group's empty transports (its best units, up to their room); this uses its march. Land later by selecting the ships and clicking a coast.")
+		prompt_box.add_child(b)
+
+
 static func _sum(k) -> int:
 	return int(k[0]) + int(k[1]) + int(k[2]) if k != null else 0
 
 
-## Battle and join phases: both sides, the odds, the last round's result, and the choices.
+## Follow army battles and landings through the lines (every seat's: the human's own battles
+## fill the modal from the prompt, others play back in it): sides, rounds fought, armies that
+## joined, the outcome. Returns true when the line belongs to a battle.
+func _track_battle(l: Dictionary) -> bool:
+	var a: Dictionary = l.get("action", {})
+	var ak := str(a.get("kind", ""))
+	var player := int(l.player)
+	var evs: Array = l.get("events", [])
+	var owner: PackedInt32Array = state.get("owner", PackedInt32Array())
+	var started := false
+	if ak == "march_army":
+		var fought := false
+		for e in evs:
+			fought = fought or str(e.kind) in ["battle", "army_battle"]
+		var to := int(a.get("to", -1))
+		var from := -1
+		var units := 0
+		for m in state.get("marshals", []):
+			if int(m.id) == int(a.get("marshal", -1)):
+				if m.get("territory") != null:
+					from = int(m.territory)
+				units = int(m.get("units", 0))
+		# A march into an enemy territory declares a battle (it may wait for joins).
+		if fought or (to >= 0 and to < owner.size() and owner[to] != player):
+			var lead := int(a.get("marshal", -1))
+			battle_track = _new_track(to, from, player, owner[to] if to >= 0 and to < owner.size() else -1)
+			battle_track.lead = lead
+			battle_track.att_rows = [[marshal_name(lead), units, "(%s)" % data.territory_name(from) if from >= 0 else ""]]
+			battle_track.att_left = units
+			started = true
+		else:
+			return false
+	for e in evs:
+		if str(e.kind) == "landing_started":
+			var to := int(e.to)
+			battle_track = _new_track(to, to, player, int(e.get("previous_owner", owner[to] if to < owner.size() else -1)))
+			battle_track.landing = true
+			battle_track.zone = int(e.get("zone", -1))
+			var ms := PackedStringArray()
+			for m in e.get("marshals", []):
+				ms.append(marshal_name(int(m)))
+			battle_track.att_rows = [["Landing party" + (" (%s)" % ", ".join(ms) if not ms.is_empty() else ""), int(e.count), ""]]
+			battle_track.att_left = int(e.count)
+			started = true
+	if battle_track.is_empty() or battle_track.get("ended", false):
+		return false
+	if not started and not ak in ["join_battle", "continue_battle", "retreat_battle"]:
+		return false
+	var bt := battle_track
+	for e in evs:
+		match str(e.kind):
+			"battle":
+				if int(e.get("to", -1)) == int(bt.to):
+					(bt.rounds as Array).append([int(e.attacker_losses), int(e.defender_losses)])
+					bt.att_left = maxi(0, int(bt.att_left) - int(e.attacker_losses))
+					bt.def_left = maxi(0, int(bt.def_left) - int(e.defender_losses))
+			"army_joined":
+				var j := {"marshal": int(e.marshal), "from": int(e.get("from", -1)), "count": int(e.count)}
+				if int(e.get("player", -1)) == int(bt.attacker):
+					(bt.joined as Array).append(j)
+					bt.att_left = int(bt.att_left) + int(e.count)
+				else:
+					(bt.def_joined as Array).append(j)
+					bt.def_left = int(bt.def_left) + int(e.count)
+			"conquered":
+				if int(e.get("to", -1)) == int(bt.to):
+					bt.outcome = "won"
+			"retreat":
+				if bool(e.get("attacker", false)):
+					bt.outcome = "retreated"
+			"landing_ended":
+				if bool(e.get("conquered", false)):
+					bt.outcome = "won"
+				bt.ended = true
+			"army_battle":
+				if e.get("attacker_won") != null and bool(e.attacker_won):
+					bt.outcome = "won"
+				bt.ended = true
+	if bt.ended and str(bt.outcome) == "":
+		bt.outcome = "lost"
+	return true
+
+
+## A battle being followed: the target, both seats, the defenders as the board shows them.
+func _new_track(to: int, from: int, attacker: int, defender: int) -> Dictionary:
+	var rows := []
+	var garrison := int(state.armies[to]) if to >= 0 and to < (state.armies as PackedInt32Array).size() else 0
+	var total := garrison
+	for m in state.get("marshals", []):
+		if m.get("territory") != null and int(m.territory) == to and int(m.get("owner", -1)) == defender:
+			rows.append([marshal_name(int(m.id)), int(m.get("units", 0)), ""])
+			garrison -= int(m.get("units", 0))
+	if garrison > 0 or rows.is_empty():
+		rows.append(["Garrison", maxi(0, garrison), ""])
+	return {"to": to, "from": from, "lead": -1, "attacker": attacker, "defender": defender, "rounds": [], "joined": [],
+		"def_joined": [], "open": true, "outcome": "", "ended": false, "landing": false, "zone": -1, "att_rows": [],
+		"def_rows": rows, "att_left": 0, "def_left": total, "key": "%d:%d:%d" % [shown, to, attacker]}
+
+
+## The battle modal's content from the prompt's battle (`b`, the human's) or the track.
+func _battle_info(b) -> Dictionary:
+	var bt := battle_track
+	var to := int(b.to) if b != null else int(bt.get("to", -1))
+	var att := int(bt.get("attacker", prompt.seat if prompt != null else -1)) if b == null else int(prompt.seat)
+	var def := int(b.defender) if b != null else int(bt.get("defender", -1))
+	var landing := (b != null and b.get("landing") != null) or bool(bt.get("landing", false))
+	var zone := int(b.landing.zone) if b != null and b.get("landing") != null else int(bt.get("zone", -1))
+	var an := names[att] if att >= 0 and att < names.size() else "?"
+	var dn := names[def] if def >= 0 and def < names.size() else "?"
+	var info := {"key": str(bt.get("key", "")) if not bt.is_empty() else "%d" % to}
+	info.title = ("Landing at %s" if landing else "Battle for %s") % data.territory_name(to)
+	var rounds: Array = bt.get("rounds", [])
+	info.sub = "%s attacks %s%s%s" % [an, dn, " from the %s" % data.sea_name(zone) if landing and zone >= 0 else "",
+		"  ·  after round %d" % rounds.size() if not rounds.is_empty() else ""]
+	info.odds = roundi(float(b.p_win) * 100) if b != null else -1
+	var att_rows := []
+	var def_rows := []
+	var at := 0
+	var dt := 0
+	var ak := ""
+	var dk := ""
+	if b != null:
+		if b.get("landing") != null:
+			var ms := PackedStringArray()
+			for m in b.landing.marshals:
+				ms.append(marshal_name(int(m)))
+			att_rows.append(["Landing party" + (" (%s)" % ", ".join(ms) if not ms.is_empty() else ""), int(b.landing.units), ""])
+		for x in b.attackers:
+			var joined := _joined_from(int(x.marshal))
+			att_rows.append([marshal_name(int(x.marshal)), int(x.units),
+				"(joined from %s)" % data.territory_name(joined) if joined >= 0 else "(%s)" % data.territory_name(int(x.territory))])
+		var dsum := 0
+		for x in b.defenders:
+			def_rows.append([marshal_name(int(x.marshal)), int(x.units), ""])
+			dsum += int(x.units)
+		at = _sum(b.attacker_kinds)
+		dt = _sum(b.defender_kinds)
+		if dt - dsum > 0 or def_rows.is_empty():
+			def_rows.append(["Garrison", maxi(0, dt - dsum), ""])
+		ak = kinds_long(b.attacker_kinds)
+		dk = kinds_long(b.defender_kinds)
+	else:
+		att_rows = (bt.get("att_rows", []) as Array).duplicate()
+		for j in bt.get("joined", []):
+			att_rows.append([marshal_name(int(j.marshal)), int(j.count), "(joined from %s)" % data.territory_name(int(j.from)) if int(j.from) >= 0 else ""])
+		def_rows = (bt.get("def_rows", []) as Array).duplicate()
+		for j in bt.get("def_joined", []):
+			def_rows.append([marshal_name(int(j.marshal)), int(j.count), "(joined from %s)" % data.territory_name(int(j.from)) if int(j.from) >= 0 else ""])
+		at = int(bt.get("att_left", 0))
+		dt = int(bt.get("def_left", 0))
+	var you_att := is_human(att) and not watching
+	var you_def := is_human(def) and not watching
+	info.sides = [{"head": ("Your armies" if you_att else an), "rows": att_rows, "total": at, "kinds": ak},
+		{"head": ("Your defenders" if you_def else dn + " (defending)"), "rows": def_rows, "total": dt, "kinds": dk}]
+	info.rounds = rounds
+	if you_att:
+		info.heads = ["You lost", "You killed"]
+		info.loss_colours = [BattleView.RED, BattleView.GREEN]
+	elif you_def:
+		info.heads = ["You killed", "You lost"]
+		info.loss_colours = [BattleView.GREEN, BattleView.RED]
+	else:
+		info.heads = ["%s lost" % an, "%s lost" % dn]
+		info.loss_colours = [BattleView.NEUTRAL, BattleView.NEUTRAL]
+	return info
+
+
+## Battle and join phases (the human attacking): both sides, the odds, the rounds, the choices.
 func _prompt_battle(p: Dictionary) -> void:
 	var b = p.get("battle")
 	if b == null:
 		prompt_hint.text = "Waiting for the battle."
 		return
-	var who: String = names[int(b.defender)] if int(b.defender) < names.size() else "?"
 	var join := str(p.phase) == "join"
 	prompt_hint.text = "Battle for %s: choose in the battle window." % data.territory_name(int(b.to))
-	if battle_track.is_empty() or int(battle_track.get("to", -1)) != int(b.to):
-		battle_track = {"to": int(b.to), "from": int(b.from), "lead": -1, "rounds": [], "joined": [], "open": true,
-			"defender": int(b.defender), "outcome": ""}
+	if battle_track.is_empty() or int(battle_track.get("to", -1)) != int(b.to) or battle_track.get("ended", false):
+		battle_track = _new_track(int(b.to), int(b.from), int(p.seat), int(b.defender))
 	battle_track.open = true
 	battle_layer.remove_meta("result")
-	battle_title.text = "[center][b]Battle for %s[/b]  [color=#c9bfa5]against %s[/color]%s[/center]" % [
-		data.territory_name(int(b.to)), who, "  ·  [color=#c9bfa5]after round %d[/color]" % int(b.rounds) if int(b.rounds) > 0 else ""]
-	var t := ""
-	var pw := roundi(float(b.p_win) * 100)
-	t += "[center][font_size=20]Chance to win if fought to the end: [b][color=%s]%d%%[/color][/b][/font_size][/center]\n" % [odds_colour(pw), pw]
-	t += "[table=2]"
-	t += "[cell][b][color=#9fd39b]Your armies[/color][/b][/cell][cell][b][color=#ef8f7f]Defenders[/color][/b][/cell]"
-	var left := PackedStringArray()
-	for a in b.attackers:
-		var joined := _joined_from(int(a.marshal))
-		left.append("%s  [b]%d[/b]%s" % [marshal_name(int(a.marshal)), int(a.units),
-			"  [color=#f2c46b](joined from %s)[/color]" % data.territory_name(joined) if joined >= 0 else
-			"  [color=#c9bfa5](%s)[/color]" % data.territory_name(int(a.territory))])
-	left.append("[b]Total %d[/b]  %s" % [_sum(b.attacker_kinds), kinds_long(b.attacker_kinds)])
-	var right := PackedStringArray()
-	for d in b.defenders:
-		right.append("%s  [b]%d[/b]" % [marshal_name(int(d.marshal)), int(d.units)])
-	if b.defenders.is_empty():
-		right.append("Garrison")
-	right.append("[b]Total %d[/b]  %s" % [_sum(b.defender_kinds), kinds_long(b.defender_kinds)])
-	t += "[cell]%s[/cell][cell]%s[/cell][/table]\n" % ["\n".join(left), "\n".join(right)]
-	t += _rounds_text()
+	battle_layer.remove_meta("watch")
+	_battle_extra(false)
+	var info := _battle_info(b)
 	if join:
-		t += "\n[color=#f2c46b]Armies in reach may march to the guns: their units fight from where they stand, and they can't move again this turn.[/color]"
-	battle_body.text = t
+		info.note = "Armies in reach may march to the guns: their units fight from where they stand, and they can't move again this turn."
+		if b.get("landing") != null:
+			info.note = "The landing party can't retreat: once the fight starts it goes on to the end. Armies in reach may join from the land."
+	elif b.get("landing") != null:
+		info.note = "A landing is fought to the end."
+	else:
+		info.note = "Press on for another round, or retreat (the defender gets a free round of hits and pursuit)."
+	battle_view.pace = _battle_pace()
+	battle_view.show_battle(info)
 	if join:
 		for j in b.get("join", []):
 			var id := int(j.marshal)
@@ -1433,6 +1778,11 @@ func _prompt_battle(p: Dictionary) -> void:
 			battle_box.add_child(_button("Retreat", func(): act({"kind": "retreat_battle"}),
 				"Pull back home; the defender gets a free round of hits and pursuit"))
 	battle_layer.visible = true
+
+
+## Seconds per animated round, from the playback speed (0 at Instant).
+func _battle_pace() -> float:
+	return float(SPEEDS[speed][1]) * 0.9
 
 
 ## The joining territory of an army that marched to the guns in this battle, or -1.
@@ -1454,57 +1804,63 @@ static func kinds_long(k) -> String:
 
 
 static func odds_colour(pct: int) -> String:
-	return "#7fdc7a" if pct >= 65 else ("#f2c46b" if pct >= 40 else "#ff7b6b")
+	return BattleView.odds_colour(pct)
 
 
-## The rounds fought so far: losses (red) and kills (green) per round, and the totals.
-func _rounds_text() -> String:
-	var rounds: Array = battle_track.get("rounds", [])
-	if rounds.is_empty():
-		return ""
-	var t := "\n[b]Rounds[/b]\n"
-	var la := 0
-	var ld := 0
-	for i in rounds.size():
-		var r: Array = rounds[i]
-		la += int(r[0])
-		ld += int(r[1])
-		t += "Round %d:  lost [b][color=#ff7b6b]%d[/color][/b]   killed [b][color=#7fdc7a]%d[/color][/b]\n" % [i + 1, int(r[0]), int(r[1])]
-	if rounds.size() > 1:
-		t += "[font_size=18]Total:  lost [b][color=#ff7b6b]%d[/color][/b]   killed [b][color=#7fdc7a]%d[/color][/b][/font_size]\n" % [la, ld]
-	return t
-
-
-## The battle ended: say how, with the totals, until closed.
-func _show_battle_result() -> void:
+## The result headline for the battle followed: from the human's side when they fought in it.
+func _result_head() -> Array:
 	var bt := battle_track
-	bt.open = false
 	var to := int(bt.get("to", -1))
 	var name := data.territory_name(to) if to >= 0 else "?"
 	var outcome := str(bt.get("outcome", ""))
-	if outcome == "" and to >= 0 and to < (state.owner as PackedInt32Array).size() and prompt != null and int(state.owner[to]) == int(prompt.seat):
+	var att := int(bt.get("attacker", -1))
+	var def := int(bt.get("defender", -1))
+	if outcome == "" and to >= 0 and to < (state.owner as PackedInt32Array).size() and int(state.owner[to]) == att:
 		outcome = "won"
-	var head := ""
+	var an := names[att] if att >= 0 and att < names.size() else "?"
+	var dn := names[def] if def >= 0 and def < names.size() else "?"
+	if is_human(def) and not is_human(att) and not watching:
+		match outcome:
+			"won":
+				return ["%s lost to %s" % [name, an], BattleView.RED]
+			"retreated":
+				return ["%s held: %s retreats" % [name, an], BattleView.GREEN]
+			_:
+				return ["%s held" % name, BattleView.GREEN]
+	if is_human(att) and not watching:
+		match outcome:
+			"won":
+				return ["Victory: %s taken" % name, BattleView.GREEN]
+			"retreated":
+				return ["Retreat from %s" % name, BattleView.NEUTRAL]
+			_:
+				return ["Repulsed at %s" % name, BattleView.RED]
 	match outcome:
 		"won":
-			head = "[color=#7fdc7a]Victory: %s taken[/color]" % name
+			return ["%s takes %s" % [an, name], BattleView.NEUTRAL]
 		"retreated":
-			head = "[color=#f2c46b]Retreat from %s[/color]" % name
+			return ["%s retreats from %s" % [an, name], BattleView.NEUTRAL]
 		_:
-			head = "[color=#ff7b6b]Repulsed at %s[/color]" % name
-	battle_title.text = "[center][font_size=26][b]%s[/b][/font_size][/center]" % head
-	var t := ""
-	var joined: Array = bt.get("joined", [])
-	if not joined.is_empty():
-		var js := PackedStringArray()
-		for j in joined:
-			js.append("%s from %s (+%d)" % [marshal_name(int(j.marshal)), data.territory_name(int(j.from)), int(j.count)])
-		t += "[color=#f2c46b]Marched to the guns:[/color] " + ", ".join(js) + "\n"
-	t += _rounds_text()
-	if t == "":
-		t = "No rounds were fought."
-	battle_body.text = t
+			return ["%s holds %s" % [dn, name], BattleView.NEUTRAL]
+
+
+## The battle ended: say how, with the totals, until closed (the human's battles).
+func _show_battle_result() -> void:
+	battle_track.open = false
+	var info := _battle_info(null)
+	var head := _result_head()
+	info.title = head[0]
+	info.title_colour = head[1]
+	var joined: Array = battle_track.get("joined", [])
+	var js := PackedStringArray()
+	for j in joined:
+		js.append("%s from %s (+%d)" % [marshal_name(int(j.marshal)), data.territory_name(int(j.from)), int(j.count)])
+	info.note = ("Marched to the guns: " + ", ".join(js)) if not js.is_empty() else ("No rounds were fought." if (info.rounds as Array).is_empty() else "")
+	battle_view.pace = _battle_pace()
+	battle_view.show_battle(info)
 	battle_layer.set_meta("result", true)
+	battle_layer.remove_meta("watch")
+	_battle_extra(false)
 	_clear(battle_box)
 	_battle_result_buttons()
 	battle_layer.visible = true
@@ -1518,10 +1874,73 @@ func _battle_result_buttons() -> void:
 
 func close_battle_result() -> void:
 	battle_layer.remove_meta("result")
+	battle_layer.remove_meta("watch")
 	battle_layer.visible = false
+	battle_view.finish_animations()
 	_clear(battle_box)
 	if can_act():
 		_rebuild_prompt()
+
+
+## Watch mode: another seat's battle plays back in the modal (auto-advancing with the paced
+## playback); its result stays a moment, then the modal closes by itself.
+func _watch_battle(k: int) -> void:
+	if not show_ai_battles or skipping or speed == SPEEDS.size() - 1 or k <= session.fork_prefix() or cover.visible:
+		return
+	var bt := battle_track
+	var before := battle_view._rounds_shown if battle_view._key == str(bt.get("key", "")) else 0
+	var info := _battle_info(null)
+	var new_rounds := maxi(0, (info.rounds as Array).size() - before)
+	if bt.get("ended", false):
+		var head := _result_head()
+		info.title = head[0]
+		info.title_colour = head[1]
+		info.note = ""
+	else:
+		info.note = "Waiting for armies to join…" if (info.rounds as Array).is_empty() else ""
+	battle_view.pace = _battle_pace()
+	battle_view.show_battle(info)
+	battle_layer.remove_meta("result")
+	battle_layer.set_meta("watch", true)
+	_clear(battle_box)
+	var c := _button("Continue (Enter)", func(): _close_watch(), "Close this battle and play on")
+	c.name = "Confirm"
+	battle_box.add_child(c)
+	_battle_extra(true)
+	battle_layer.visible = true
+	var base := float(SPEEDS[speed][1])
+	_watch_hold = maxf(_watch_hold, base * (1.0 + 1.8 * new_rounds) + (base * 4.0 if bt.get("ended", false) else 0.0))
+	_watch_close = bool(bt.get("ended", false))
+
+
+func _close_watch() -> void:
+	_watch_hold = 0.0
+	_watch_close = false
+	if battle_layer.has_meta("watch"):
+		battle_layer.remove_meta("watch")
+		battle_layer.visible = false
+		battle_view.finish_animations()
+		_clear(battle_box)
+		_ui_prompt_id = -2
+
+
+## Watch-mode controls under the buttons: skip the AI's battles, or stop showing them.
+func _battle_extra(on: bool) -> void:
+	battle_view.extra.visible = on
+	if not on or battle_view.extra.get_child_count() > 0:
+		return
+	battle_view.extra.add_child(_button("Skip to my turn (S)", func():
+		skipping = true
+		_close_watch(), "Play the rest of the AI moves at once"))
+	var cb := CheckBox.new()
+	cb.text = "Show AI battles"
+	cb.button_pressed = show_ai_battles
+	cb.focus_mode = Control.FOCUS_NONE
+	cb.toggled.connect(func(v: bool):
+		show_ai_battles = v
+		if not v:
+			_close_watch())
+	battle_view.extra.add_child(cb)
 
 
 ## Reinforce with unit types: infantry, cavalry or artillery on the selected territory.
@@ -1570,6 +1989,26 @@ func _prompt_recruit(p: Dictionary) -> void:
 			b.pressed.connect(func(): act({"kind": "raise", "territory": sel_from, "unit": kind, "count": clampi(int(place_count.value), 1, mx)}))
 			brow.add_child(b)
 	brow.add_child(_cancel_button())
+
+
+## Treasury: keep the rest of the pool for later turns (ends placement).
+func _prompt_bank(p: Dictionary) -> void:
+	if not offers_kind("bank"):
+		return
+	var b := _button("Bank the rest (%d) →" % int(p.pool), func(): act({"kind": "bank"}),
+		"Stop placing and keep the %d points left in the treasury for later turns (e.g. to save for a reform)" % int(p.pool))
+	b.name = "Bank"
+	prompt_box.add_child(b)
+
+
+## Does the prompt's phase-4 action list (`more`) hold an action of this kind?
+func offers_kind(kind: String) -> bool:
+	if prompt == null:
+		return false
+	for a in prompt.get("more", []):
+		if str(a.get("kind", "")) == kind:
+			return true
+	return false
 
 
 ## Scenario turns: reform, appease unrest, subsidies.
@@ -1819,6 +2258,7 @@ func cancel() -> void:
 		sel_load = -1
 	elif sel_zone >= 0:
 		sel_zone = -1
+		sel_group = -1
 		sel_ships = []
 	elif sel_to >= 0:
 		sel_to = -1
@@ -1877,7 +2317,7 @@ func _click(screen_pos: Vector2) -> void:
 		return
 	var mp := camera.screen_to_map(screen_pos)
 	if data.sea_count() > 0:
-		var z := data.sea_at(mp, 20.0 / camera.zoom.x)
+		var z := view.sea_at(mp, 20.0 / camera.zoom.x)
 		if z >= 0:
 			click_sea(z)
 			return
@@ -1898,7 +2338,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		var mb := event as InputEventMouseButton
 		if mb.pressed and data != null and mb.position.x < get_viewport_rect().size.x - PANEL_W and not mb.shift_pressed:
 			var mp := camera.screen_to_map(mb.position)
-			var on_sea := data.sea_count() > 0 and data.sea_at(mp, 20.0 / camera.zoom.x) >= 0
+			var on_sea := data.sea_count() > 0 and view.sea_at(mp, 20.0 / camera.zoom.x) >= 0
 			if not on_sea and drag_begin(data.territory_at(mp), mb.position):
 				get_viewport().set_input_as_handled()
 				return
@@ -1953,7 +2393,7 @@ func _hover(screen_pos: Vector2) -> void:
 	var mp := camera.screen_to_map(screen_pos)
 	var t := data.territory_at(mp)
 	view.set_hovered(t)
-	var z := data.sea_at(mp, 20.0 / camera.zoom.x) if data.sea_count() > 0 else -1
+	var z := view.sea_at(mp, 20.0 / camera.zoom.x) if data.sea_count() > 0 else -1
 	if z >= 0 and screen_pos.x < get_viewport_rect().size.x - PANEL_W and not cover.visible:
 		var sl := PackedStringArray([data.sea_name(z)])
 		sl.append_array(view.ships.zone_lines(z, names))
@@ -1965,26 +2405,9 @@ func _hover(screen_pos: Vector2) -> void:
 	if t < 0 or screen_pos.x > get_viewport_rect().size.x - PANEL_W or cover.visible:
 		tooltip.visible = false
 		return
-	var o: int = state.owner[t]
-	var lines := PackedStringArray()
-	lines.append(data.territory_name(t))
-	lines.append("%s (+%d)" % [data.region_name(data.territory_region(t)), data.region_bonus(data.territory_region(t))])
-	var army := "%d armies" % state.armies[t]
-	var cav: PackedInt32Array = state.cavalry
-	if not cav.is_empty():
-		army += " (%di %dc %da)" % [state.armies[t] - cav[t] - state.artillery[t], cav[t], state.artillery[t]]
-	lines.append("%s · %s" % [army, names[o] if o < names.size() else "?"])
-	var mn := view.badges.marshal_names(t)
-	if not mn.is_empty():
-		lines.append(("Army: " if mn.size() == 1 else "Armies: ") + ", ".join(mn))
-	if _cities.has(t):
-		lines.append("Victory city: %s (1 VP)" % _cities[t])
-	if t < _income.size() and _income[t] > 0:
-		lines.append("Province income: +%d" % _income[t])
-	if t < _forage.size():
-		var over: bool = state.armies[t] > _forage[t] and is_human(o)
-		if forage_on or over:
-			lines.append("Forage: feeds %d%s" % [_forage[t], " (over the limit: attrition)" if over else ""])
+	var lines := counter_lines(mp) if view.badges != null else PackedStringArray()
+	if lines.is_empty():
+		lines = province_lines(t)
 	tooltip_text.text = "\n".join(lines)
 	tooltip.reset_size()
 	var p := screen_pos + Vector2(14, 14)
@@ -1993,6 +2416,70 @@ func _hover(screen_pos: Vector2) -> void:
 	p.y = minf(p.y, vs.y - tooltip.size.y - 4)
 	tooltip.position = p
 	tooltip.visible = true
+
+
+## Tooltip for the counter under the mouse (playtest 2: apart from the province's): the
+## badge's units by type, or one army's marshal, size, types and skills. Empty: no counter.
+func counter_lines(mp: Vector2) -> PackedStringArray:
+	var lines := PackedStringArray()
+	var c := view.badges.counter_at(mp)
+	if c.is_empty():
+		return lines
+	var t := int(c.territory)
+	var o: int = state.owner[t]
+	var who := names[o] if o < names.size() else "?"
+	var mk: Dictionary = view.badges.marshals.get(t, {})
+	if int(c.army) < 0:
+		var army := "%d units" % state.armies[t]
+		var cav: PackedInt32Array = state.cavalry
+		if not cav.is_empty():
+			army += " (%d inf, %d cav, %d art)" % [state.armies[t] - cav[t] - state.artillery[t], cav[t], state.artillery[t]]
+		lines.append("%s · %s" % [who, data.territory_name(t)])
+		lines.append(army)
+		if not mk.is_empty():
+			var in_armies := 0
+			for u in mk.units:
+				in_armies += int(u)
+			lines.append("In armies: %d · garrison: %d" % [in_armies, state.armies[t] - in_armies])
+		return lines
+	var i := int(c.army)
+	var id: int = mk.ids[i]
+	for m in state.marshals:
+		if int(m.id) != id:
+			continue
+		lines.append("%s · %s's army" % [marshal_name(id), who])
+		var u := "%d units" % int(m.get("units", 0))
+		if m.get("cavalry") != null:
+			u += " (%d inf, %d cav, %d art)" % [int(m.units) - int(m.cavalry) - int(m.get("artillery", 0)), int(m.cavalry), int(m.get("artillery", 0))]
+		lines.append(u)
+		lines.append("Movement %d · supply %d · wins %d" % [int(m.get("movement", 1)), int(m.get("supply", 0)), int(m.get("wins", 0))])
+		if is_human(o) and int(m.get("moves_left", 0)) == 0:
+			lines.append("No marches left this turn")
+	return lines
+
+
+## Tooltip for a province: name, region, owner, victory city, income, forage.
+func province_lines(t: int) -> PackedStringArray:
+	var o: int = state.owner[t]
+	var lines := PackedStringArray()
+	lines.append(data.territory_name(t))
+	lines.append("%s · %s (+%d)" % [names[o] if o < names.size() else "?", data.region_name(data.territory_region(t)), data.region_bonus(data.territory_region(t))])
+	var mn := view.badges.marshal_names(t)
+	lines.append("%d units%s" % [state.armies[t], ("; armies: " + ", ".join(mn)) if not mn.is_empty() else ""])
+	if _cities.has(t):
+		lines.append("Victory city: %s (1 VP)" % _cities[t])
+	if t < _income.size() and _income[t] > 0:
+		lines.append("Province income: +%d" % _income[t])
+	if t < _forage.size():
+		var over: bool = state.armies[t] > _forage[t] and is_human(o)
+		lines.append("Forage: feeds %d%s" % [_forage[t], " (over the limit: attrition)" if over else ""])
+	var seas := data.territory_seas(t)
+	if not seas.is_empty():
+		var sn := PackedStringArray()
+		for z in seas:
+			sn.append(data.sea_name(z))
+		lines.append("Coast: " + ", ".join(sn))
+	return lines
 
 
 # ------------------------------------------------------------------------- UI
@@ -2168,6 +2655,10 @@ func _build_ui() -> void:
 	pool_label.add_theme_constant_override("outline_size", 4)
 	pool_label.visible = false
 	col.add_child(pool_label)
+	treasury_label = Label.new()
+	treasury_label.add_theme_color_override("font_color", Color("#d9c08a"))
+	treasury_label.visible = false
+	col.add_child(treasury_label)
 	prompt_hint = Label.new()
 	prompt_hint.autowrap_mode = TextServer.AUTOWRAP_WORD
 	prompt_hint.add_theme_color_override("font_color", Color(0.82, 0.82, 0.8))
@@ -2300,7 +2791,8 @@ static func _flat(bg: Color, border: Color, bw: int, radius: int) -> StyleBoxFla
 
 
 ## The battle modal: the map is dimmed and takes no input until the battle is decided and its
-## result closed; the only choices are in it (join, fight, press on, retreat, continue).
+## result closed; the only choices are in it (join, fight, press on, retreat, continue). Other
+## seats' battles play back in it too (watch mode).
 func _build_battle_modal(ui: CanvasLayer) -> void:
 	var dim := ColorRect.new()
 	dim.color = Color(0.03, 0.05, 0.09, 0.55)
@@ -2313,32 +2805,11 @@ func _build_battle_modal(ui: CanvasLayer) -> void:
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dim.add_child(center)
-	var box := PanelContainer.new()
-	box.custom_minimum_size = Vector2(620, 0)
-	box.add_theme_stylebox_override("panel", _flat(Color("#16202f"), Color("#d9b45a"), 2, 8))
-	center.add_child(box)
-	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 10)
-	box.add_child(col)
-	battle_title = RichTextLabel.new()
-	battle_title.bbcode_enabled = true
-	battle_title.fit_content = true
-	battle_title.scroll_active = false
-	battle_title.add_theme_font_size_override("normal_font_size", 22)
-	battle_title.add_theme_font_size_override("bold_font_size", 22)
-	col.add_child(battle_title)
-	battle_body = RichTextLabel.new()
-	battle_body.bbcode_enabled = true
-	battle_body.fit_content = true
-	battle_body.scroll_active = false
-	battle_body.add_theme_font_size_override("normal_font_size", 16)
-	battle_body.add_theme_font_size_override("bold_font_size", 16)
-	battle_body.add_theme_constant_override("table_h_separation", 24)
-	col.add_child(battle_body)
-	battle_box = HBoxContainer.new()
-	battle_box.alignment = BoxContainer.ALIGNMENT_CENTER
-	battle_box.add_theme_constant_override("separation", 10)
-	col.add_child(battle_box)
+	battle_view = BattleView.new()
+	battle_view.add_theme_stylebox_override("panel", _flat(Color("#16202f"), Color("#d9b45a"), 2, 8))
+	center.add_child(battle_view)
+	battle_box = battle_view.buttons
+	battle_view.extra.visible = false
 
 
 # ------------------------------------------------------------------------- menu, save, load

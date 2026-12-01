@@ -13,6 +13,7 @@ extends Node2D
 ## a replay position", for what the engine needs to support it.
 signal retry_requested(log_path: String, action_index: int, seat: int)
 
+const BadgeLayerScript := preload("res://scripts/badge_layer.gd")
 const RecentLogsScript := preload("res://scripts/recent_logs.gd")
 ## Base seconds per action at each speed; PACE scales it by the kind of action.
 const SPEEDS := [["Slow", 1.0], ["Normal", 0.4], ["Fast", 0.12], ["Very fast", 0.03]]
@@ -210,6 +211,7 @@ func seek(p: int) -> void:
 	view.set_badges(state.armies, badge_cols, replay.changed(p))
 	view.badges.set_units(state.cavalry, state.artillery)
 	view.badges.set_marshals(_marshal_markers())
+	view.ships.set_armies(BadgeLayerScript.armies_at_sea(state, marshal_name, seat_colour))
 	view.trail.set_marks(replay.marks(p), seat_colours)
 	view.ships.set_ships(state.ships, seat_colours)
 	chart_view.set_position_marker(p)
@@ -232,19 +234,7 @@ func seek(p: int) -> void:
 
 ## territory -> {"names", "colour"} for every marshal on the board at this position.
 func _marshal_markers() -> Dictionary:
-	var out := {}
-	for m in state.marshals:
-		if m.get("territory") == null:
-			continue
-		var t := int(m.territory)
-		if not out.has(t):
-			out[t] = {"names": PackedStringArray(), "colour": seat_colour(int(m.get("owner", -1)))}
-		out[t].names.append(marshal_name(int(m.id)))
-		if m.get("units") != null and int(m.units) > 0:
-			if not out[t].has("units"):
-				out[t]["units"] = PackedInt32Array()
-			out[t].units.append(int(m.units))
-	return out
+	return BadgeLayerScript.markers_from(state.marshals, marshal_name, seat_colour)
 
 
 ## Fill the visible side tab for the current position (the others update when shown).
@@ -440,7 +430,7 @@ func _hover(screen_pos: Vector2) -> void:
 	if screen_pos.x > get_viewport_rect().size.x - PANEL_W:
 		tooltip.visible = false
 		return
-	var z := data.sea_at(mp, 18.0 / camera.zoom.x) if data.sea_count() > 0 else -1
+	var z := view.sea_at(mp, 18.0 / camera.zoom.x) if data.sea_count() > 0 else -1
 	if z >= 0:
 		var sl := PackedStringArray([data.sea_name(z)])
 		sl.append_array(view.ships.zone_lines(z, _names))

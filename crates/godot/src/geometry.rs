@@ -62,6 +62,95 @@ pub struct MapGeometry {
     pub sea_lanes: Vec<[TerritoryId; 2]>,
     pub missing: Vec<TerritoryId>,
     pub warnings: Vec<String>,
+    /// Sea zone shapes (maps with seas): the Voronoi cell of each sea point within the map,
+    /// limited to a disc around it. Land is drawn over them, so they read as the water
+    /// "outside land". Convex, by sea id.
+    pub sea_cells: Vec<Vec<P>>,
+    /// Sea-to-sea links whose cells don't touch, and coast links whose territory doesn't
+    /// reach its sea's cell: the only links still drawn (as hints).
+    pub sea_hints: Vec<[u16; 2]>,
+    pub coast_hints: Vec<[u16; 2]>,
+}
+
+/// Keep the part of convex polygon `poly` on the side of the line through `a` with normal
+/// `n` where `(p - a) · n <= 0` (Sutherland-Hodgman against one half-plane).
+fn clip_half_plane(poly: &[P], a: P, n: P) -> Vec<P> {
+    let side = |p: P| (p[0] - a[0]) * n[0] + (p[1] - a[1]) * n[1];
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for i in 0..poly.len() {
+        let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+        let (sp, sq) = (side(p), side(q));
+        if sp <= 0.0 {
+            out.push(p);
+        }
+        if (sp <= 0.0) != (sq <= 0.0) {
+            let t = sp / (sp - sq);
+            out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+        }
+    }
+    out
+}
+
+/// Voronoi cells of `points` inside `rect` (min x, min y, max x, max y), each cut to a
+/// 48-gon of radius `radii[i]` around its point. Convex polygons (possibly empty).
+pub fn voronoi_cells(points: &[P], rect: [f32; 4], radii: &[f32]) -> Vec<Vec<P>> {
+    (0..points.len())
+        .map(|i| {
+            let c = points[i];
+            let mut poly = vec![[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]];
+            for (j, &o) in points.iter().enumerate() {
+                if j == i || (o[0] == c[0] && o[1] == c[1]) {
+                    continue;
+                }
+                let mid = [(c[0] + o[0]) * 0.5, (c[1] + o[1]) * 0.5];
+                poly = clip_half_plane(&poly, mid, [o[0] - c[0], o[1] - c[1]]);
+                if poly.is_empty() {
+                    break;
+                }
+            }
+            let r = radii.get(i).copied().unwrap_or(f32::INFINITY);
+            if r.is_finite() {
+                let k = 48;
+                for s in 0..k {
+                    let ang = (s as f32 + 0.5) * std::f32::consts::TAU / k as f32;
+                    let n = [ang.cos(), ang.sin()];
+                    let a = [c[0] + n[0] * r, c[1] + n[1] * r];
+                    poly = clip_half_plane(&poly, a, n);
+                    if poly.is_empty() {
+                        break;
+                    }
+                }
+            }
+            poly
+        })
+        .collect()
+}
+
+/// Distance from `p` to segment `a`-`b`.
+fn seg_dist(p: P, a: P, b: P) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    let (x, y) = (a[0] + dx * t, a[1] + dy * t);
+    (p[0] - x).hypot(p[1] - y)
+}
+
+/// Distance from `p` to the boundary of polygon `poly`.
+fn ring_dist(p: P, poly: &[P]) -> f32 {
+    (0..poly.len()).map(|i| seg_dist(p, poly[i], poly[(i + 1) % poly.len()])).fold(f32::INFINITY, f32::min)
+}
+
+/// Do two convex cells share an edge (two vertices of one lie on the other's boundary)?
+pub fn cells_touch(a: &[P], b: &[P], eps: f32) -> bool {
+    if a.len() < 3 || b.len() < 3 {
+        return false;
+    }
+    a.iter().filter(|&&p| ring_dist(p, b) <= eps).count() >= 2 || b.iter().filter(|&&p| ring_dist(p, a) <= eps).count() >= 2
+}
+
+/// Is `p` inside convex polygon `poly`, or within `eps` of it?
+pub fn in_cell(p: P, poly: &[P], eps: f32) -> bool {
+    poly.len() >= 3 && (point_in_ring(p, poly) || ring_dist(p, poly) <= eps)
 }
 
 /// Vertex key at the format's 0.1 precision (as `shapes.js` does).
@@ -254,7 +343,47 @@ impl MapGeometry {
                 flush(cur, &mut line, &mut g.region_borders, &mut g.coasts);
             }
         }
+        g.build_seas(map);
         g
+    }
+
+    /// Sea cells and the links that still need a drawn hint (see `sea_cells`).
+    fn build_seas(&mut self, map: &Map) {
+        let def = &map.def;
+        if def.seas.is_empty() {
+            return;
+        }
+        let pts: Vec<P> = def.seas.iter().map(|z| [z.x, z.y]).collect();
+        let diag = def.width.hypot(def.height);
+        // Plain Voronoi cells over the whole map: the water is divided between the seas.
+        let radii = vec![f32::INFINITY; pts.len()];
+        let pad = def.width.max(def.height) * 1.5;
+        self.sea_cells = voronoi_cells(&pts, [-pad, -pad, def.width + pad, def.height + pad], &radii);
+        let eps = diag * 0.002;
+        for &[a, b] in &def.sea_adjacency {
+            if !cells_touch(&self.sea_cells[a as usize], &self.sea_cells[b as usize], eps) {
+                self.sea_hints.push([a, b]);
+            }
+        }
+        // Coast vertices per territory (on a coast polyline).
+        let coast_keys: HashSet<(i32, i32)> = self.coasts.iter().flatten().map(|&p| key(p)).collect();
+        for &[t, z] in &def.coasts {
+            let cell = &self.sea_cells[z as usize];
+            let touches = self.territories[t as usize].as_ref().is_some_and(|tg| {
+                tg.rings.iter().flatten().any(|&p| coast_keys.contains(&key(p)) && in_cell(p, cell, eps))
+            });
+            if !touches {
+                self.coast_hints.push([t, z]);
+            }
+        }
+    }
+
+    /// The sea whose cell holds `p` (water: no territory there), if any.
+    pub fn sea_cell_at(&self, p: P) -> Option<u16> {
+        if self.sea_cells.is_empty() || self.territory_at(p).is_some() {
+            return None;
+        }
+        self.sea_cells.iter().position(|c| in_cell(p, c, 0.0)).map(|z| z as u16)
     }
 
     /// The territory whose shape contains `p` (even-odd over its rings), if any.
@@ -418,5 +547,41 @@ mod tests {
             seen += 1;
         }
         assert!(seen >= 5);
+    }
+
+    /// Two points: the cells split the rectangle at the bisector and touch along it; a disc
+    /// radius cuts a cell short.
+    #[test]
+    fn voronoi_two_points() {
+        let cells = voronoi_cells(&[[2.0, 5.0], [8.0, 5.0]], [0.0, 0.0, 10.0, 10.0], &[f32::INFINITY, f32::INFINITY]);
+        assert!(cells[0].iter().all(|p| p[0] <= 5.0 + 1e-4) && cells[1].iter().all(|p| p[0] >= 5.0 - 1e-4));
+        assert!(cells_touch(&cells[0], &cells[1], 0.01));
+        assert!(in_cell([1.0, 1.0], &cells[0], 0.0) && !in_cell([9.0, 1.0], &cells[0], 0.0));
+        let short = voronoi_cells(&[[2.0, 5.0], [8.0, 5.0]], [0.0, 0.0, 10.0, 10.0], &[1.0, 1.0]);
+        assert!(!cells_touch(&short[0], &short[1], 0.01));
+        assert!(short[0].iter().all(|p| (p[0] - 2.0).hypot(p[1] - 5.0) <= 1.01));
+    }
+
+    /// Europe (naval): every sea point lies in its own cell and on water; the hints are few.
+    #[test]
+    fn europe_sea_cells() {
+        let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+        let map = Map::load(std::path::Path::new(&format!("{root}/maps/europe-naval.json"))).unwrap();
+        let text = std::fs::read_to_string(format!("{root}/maps/europe-naval.shapes.json")).unwrap();
+        let shapes: ShapesDef = serde_json::from_str(&text).unwrap();
+        let g = MapGeometry::build(&map, &shapes);
+        assert_eq!(g.sea_cells.len(), map.num_seas());
+        for (z, sea) in map.def.seas.iter().enumerate() {
+            // A sea point drawn over a coast (the Baltic's) is still inside its own cell.
+            match g.territory_at([sea.x, sea.y]) {
+                None => assert_eq!(g.sea_cell_at([sea.x, sea.y]), Some(z as u16), "sea {} ({})", z, sea.name),
+                Some(t) => {
+                    eprintln!("sea {} lies on {}", sea.name, map.def.territories[t as usize].name);
+                    assert!(in_cell([sea.x, sea.y], &g.sea_cells[z], 0.0));
+                }
+            }
+        }
+        assert!(g.coast_hints.len() < map.def.coasts.len() / 3, "coast hints {:?}", g.coast_hints);
+        eprintln!("sea hints {:?}, coast hints {:?}", g.sea_hints, g.coast_hints);
     }
 }
