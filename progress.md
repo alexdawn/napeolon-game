@@ -23,9 +23,13 @@ All tests pass, as of the phase 4 merge (2026-11-29):
   - dead marshals stay dead;
   - province income without region bonuses, and no cards;
   - minors turtle in fortress capitals.
-  - **Phase 5b mechanics, as `nations.*` options, off by default:** generic uprisings and liberation, unrest, Spain's decay, reform after defeat, historical relationships, British subsidies.
+  - **Phase 5b mechanics (`nations.*`):** uprisings and liberation, Spain's and Ottoman decay, reform after defeat, historical relations, subsidies (leader by VP). All in the preset since the balance round.
   - **Optional, off by default:** city-only recruiting at double cost outside home, and Britain's unrest.
-- **Balance** (7 × greedy, preset): Fra .35, Bri .72, Aus .09, Pru .24, Rus .55, Spa .75, Ott .80. Austria is the main problem. The phase 5b numbers and open questions are in `plan.md` ("Phase 5b results").
+- **Balance round (merged 2026-12-01):**
+  - **New options, on in the preset:** fortresses (the Alps for any holder; Bohemia, Komárom, Magdeburg, Metz/Strasbourg and Lille for their home nation), scaled province income (every province pays something), and early treaties (no attacks between some pairs for 4–6 rounds).
+  - **Scores (7 × greedy):** Fra .40, Bri .51, Aus .54, Pru .58, Rus .52, Spa .52, Ott .43. With attitudes and in the mixed field, a few nations sit just outside .35–.65 (France .34, Ottomans .33 in mixed).
+  - **Costs:** the turn limit is reached in 32–46% of games; fewer minors survive; Britain is invaded in 28% of games.
+  - **Open questions are in `plan.md`:** 8 VP for the middle length, Spain's near-permanent decay, breakable treaties.
 - **Phase 4, naval play under the Napoleonic rules (merged 2026-11-29):**
   - typed cargo; marshals embark with their army;
   - ship groups that fight one combined fleet battle;
@@ -63,19 +67,16 @@ All tests pass, as of the phase 4 merge (2026-11-29):
 
 ## Next steps
 
-1. **Playtest the Godot quick wins,** then merge `godot` into master. The merge brings it up to date with phase 4: Napoleonic landings and ship groups in the play UI.
+1. **Playtest the `godot` branch** (playtest 2 items, phase 4 play), then merge it into master. It doesn't have the balance round yet (fortresses, treaties, income carry), so merge master into it first and show the fortresses and treaties in the UI.
 2. **The rules design pass from playtest 1, closer to Shogun than Risk (in `plan.md`):**
    - undo until the first attack;
    - moving units between garrison and army;
    - garrisons moving 1;
    - one move-and-attack phase;
-   - provinces allowed to drop to 0.
+   - provinces allowed to drop to 0;
+   - from playtest 2: level-ups after the turn and slower, garrison battles played like marshal battles.
 3. **Seasons** (`plan.md`): quarterly rounds, per-territory winter, harsh winters and late springs, and "Spring 1806" on screen.
-4. **Europe balance round,** one agent working by pairs:
-   - Edge nerfs paired with buffs for the middle powers, until scores approach 0.5. After phase 4 the targets are France and the Ottomans (high) and Austria and Prussia (low).
-   - Scale province values so that almost nothing is worth 0.
-   - A Switzerland mountain/fortress bonus.
-   - Answer phase 5b's open questions first: the subsidy "leader" measure, personalities in balance runs, fortify-based garrisoning against uprisings, and guerrillas hitting Britain.
+4. **Balance follow-ups** after the rules pass and seasons: a light retune, and the open questions above.
 5. **Godot follow-ups:**
    - Windows export.
    - Animations: tweens and dice.
