@@ -413,3 +413,48 @@ modal's side composition.
 against greedy AIs and checks the fortress marks and tooltip, the treaty panel, a treaty
 refusal, the income line, the points layer, a treaty's end in the log and subsidy text.
 
+
+### Diplomacy round merge and the diplomacy screen (branch `godot`, 2026-12-02)
+
+**Merge.** `master` at 97d9014 (the diplomacy round) merged into `godot` (8bc1219). Conflicts:
+`crates/play/src/prompt.rs` (both kept: the Napoleonic, group and treasury fields next to the
+`seat` / `current` / `diplomacy` fields; the treaty attack-target fix was identical) and
+`crates/godot/src/describe.rs` (the godot `body()` refactor with master's sentences for offer,
+respond, break_treaty and march_through; the passive-unrest extra moved before the generic
+unrest one, which shadowed it). Drivers: `arena::play_match` (run by `play`'s session for every
+seat, human or AI) already asks `actor()`; the prompt tests now prompt `actor()`; the play
+scene keys on `prompt.seat`, so a human responder gets the prompt. All checks passed; `godot`
+was then merged into master (e24c976, `--no-ff`) and the checks passed there too.
+
+**Diplomacy in the play scene** (`godot/scripts/diplomacy_view.gd`, `play.gd`):
+- Prompt: `diplomacy.powers` (each other living major: `toward_you` / `from_you` by
+  `ai::util::friendliness` without attitudes, `betrayals`, `unrest`). Everything else comes
+  from master's `diplomacy` block (offers with deals and limits, breakable with the cost,
+  subsidy room and targets, access, marches through, the offer to answer).
+- Diplomacy screen (D, or the top-bar button in scenario games): a table of the majors
+  (friendliness word and number with a tooltip on how AIs judge offers, treaties with rounds
+  left and names, unrest) and per power Propose / Subsidy / Break, each opening an editor under
+  the table (offer: deal, rounds, payment, a sentence of what it means; subsidy: amount; break:
+  the cost from `breakable` and "Break the treaty" / "Keep it"). Read-only outside the human's
+  turn (the last block seen).
+- Offer modal (`respond` phase): "Austria is asked" / "Austria: France offers you peace (no
+  attacks) for 5 rounds (through round 6) + 3 points", what the deal means, the payment,
+  friendliness both ways, current treaties; Accept / Reject. Hot seat: the cover says "Pass to
+  Austria" (button "I am Austria: show the offer"), and after the answer "Back to France".
+- Treaties on the replay board (`Board.treaties`, `state.treaties` with the kind): starting
+  ones, accepted offers added, broken ones removed; the treaty panel (play and replay) and the
+  refusal text use them. Tested against the engine's treaties at every position of a
+  diplomacy log.
+- March through: `_through(marshal)` from `diplomacy.marches_through`, ringed with the army's
+  plain targets (a plain march wins when both reach a province), a click marches (own land) or
+  asks to confirm (attack); access land gets a dashed ring (`badge_layer.access`).
+- Fix: `play::session::parse_rules` now knows rules fields serialised only when not default
+  (`region_bonuses`), so forks of Europe preset logs work (Retry, Load, Surrender).
+
+**Checks** (`play_check.gd`, section 3i; `PLAY_ONLY=diplomacy` runs it alone): a human France
+offers an AI peace with a payment (answer logged, treaty panel when accepted), pays a subsidy,
+breaks the Peace of Basel (cost text, Keep, confirm, log, panel); hot seat France → human
+Austria (covers both ways, the modal's names, the new treaty); an AI's access offer to a
+human and a march through, both forked from a fixture log (`fixtures::march_through_game`:
+Austria offers Prussia access and levels up movement until a march through reaches a province
+no plain march does; written by `replay_fixtures` as `march-through.jsonl`).

@@ -1,15 +1,16 @@
-# Progress (2026-11-29)
+# Progress (2026-12-02)
 
 A snapshot of where the project stands. The detailed record is in `plan.md`, `docs/notes.md`, `docs/europe.md`, `docs/attitudes.md` and `docs/godot-plan.md`.
 
 ## On master
 
-All tests pass, as of the phase 4 merge (2026-11-29):
+All tests pass, as of the Godot merge (2026-12-02, merge commit e24c976):
 - the Rust workspace, with overflow checks (`CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true cargo test --release --workspace`);
-- 78 viewer tests;
-- the `strategy-godot` crate tests;
-- the Godot headless checks (142 replay checks).
+- 78 viewer tests (3 skipped);
+- the `strategy-godot` crate tests (21) and the `play` tests;
+- the Godot headless checks (`tools/godot_check.sh`: 240 replay + 213 + 102 play checks).
 
+- **The Godot front end (branch `godot`: M3–M7, playtests 1 and 2, phase 4 and the balance round in the UI) is on master,** merged with the diplomacy round. In the merge: the prompt's treaty fix was the same on both sides; the drivers already act for `GameState::actor()` (the arena loop, which `play`'s session runs); the play scene answers an offer to a human (Accept / Reject).
 - **Standard rules:** fixed cards. The standard analysis field is greedy, wolf and MCTS (P).
 - **Greedy's new defaults:** `compact_weight=1, attack_threshold=0.7, trade_weight=1`. The old greedy is `greedy:compact_weight=0,attack_threshold=0.6`.
 - **Difficulty:** Easy, Normal, Hard (unbiased) and Expert, with MCTS mercy at Easy (0.55) and Normal (0.9).
@@ -44,11 +45,16 @@ All tests pass, as of the phase 4 merge (2026-11-29):
   - **Result:** Britain is invaded in 12–16 games per 100, attempted in about 25. Britain's score is unchanged (.72), France is up (.35 → .58), Russia down (.57 → .43). Balance now: France and the Ottomans high, Austria and Prussia low.
 - **Treasury:** on in the preset. Unspent gold carries over, and there is a `bank` action. It barely changes balance so far.
 - Phase 4's open questions are in `plan.md`: escorted embarking from a contested sea, MCTS and ship groups, wolf and hahn without ships.
-- **The Godot replay viewer (M2) is on master.**
 
-## On branch `godot`, not merged
+## On branch `godot`, not merged: the diplomacy screen (2026-12-02)
 
-Merged with master up to 30b778b (phase 4 and the balance round included, 2026-12-02). Worktree: `../strategy-game-godot`. Details in "Branch `godot`" below.
+Worktree: `../strategy-game-godot`. Branched from master at e24c976. Details in "Branch `godot`" below, "Diplomacy screen".
+- **Diplomacy (D):** the other majors with friendliness, treaties and rounds left (starting ones by name), access and unrest; per power Propose (peace or access, 1–12 rounds, optional payment; trade hidden when not offered), Subsidy (up to the pool) and Break (its cost: unrest, revolt risk, every major less friendly; then a confirmation).
+- **Offers to a human:** a window naming who is asked ("Prussia: France offers you peace (no attacks) for 5 rounds (through round 6) + 3 points"); in hot seat a "Pass to Prussia" cover first and a "Back to France" cover after. AI offers arrive the same way.
+- **Map:** with an army selected, access land gets a dashed blue ring and march-through targets (from the prompt) are moves.
+- **A shared-code fix to review:** `play::session::parse_rules` refused Europe preset log headers (`region_bonuses: false`), so Retry, Load and Surrender failed on Europe games. Also new in the prompt: `diplomacy.powers`.
+
+Already on master (from the branch):
 - **Balance round in play and replay (2026-12-02):** fortress towers with wall counts, walls in the battle modal and odds, treaties under the score table with refusal reasons and a log line when one ends, province points with the carry ("Provinces: 26 pts → 5 (5 pts each), 1 carried to next turn") and a points income layer; log sentences for subsidies, decay and defeat reforms, uprisings and liberation. Playtest-2 notes: winner window centred on the map, ship icons in the nation's colour, unit-type icons.
 - **A shared-code fix to review:** `play::prompt` offered attack targets under a treaty and single-ship moves for an army's transports (both illegal; found by the prompt tests after the merge). It also gained `walls` in march odds and battles.
 - **M3:** the full viewer: trails, ships, army counters, and the decision, chart and attitudes tabs.
@@ -75,13 +81,7 @@ Merged with master up to 30b778b (phase 4 and the balance round included, 2026-1
 
 ## Next steps
 
-1. **Playtest the `godot` branch,** then merge it into master.
-   - The branch now has phase 4, the balance round, playtest 2 and the last notes.
-   - It doesn't have the diplomacy round yet. The next Godot step is to merge master in and build:
-     - the diplomacy screen;
-     - the hot-seat response screen;
-     - drivers that use `actor()`.
-   - Both branches fixed the same prompt bug (garrison attacks on treaty partners), so expect a small conflict in `crates/play/src/prompt.rs`.
+1. **Playtest the diplomacy screen on `godot`,** then merge it into master. The `diplomacy2` branch (armies stopping in access land) may change the march-through prompt; the UI follows the prompt's targets.
 2. **The rules design pass from playtest 1, closer to Shogun than Risk (in `plan.md`):**
    - undo until the first attack;
    - moving units between garrison and army;
