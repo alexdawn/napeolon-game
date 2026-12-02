@@ -301,6 +301,8 @@ pub struct GreedyAgent {
     /// `AttitudeView::attack_mult` of the acting player toward the owner. Set by `act`, or by
     /// a search that uses greedy as its policy.
     pub att: Option<std::sync::Arc<crate::attitudes::AttitudeView>>,
+    /// Human seats (`ActContext::humans`), for the offers made to them.
+    pub humans: u32,
 }
 
 struct Scored {
@@ -335,7 +337,7 @@ fn argmax(cands: &[Scored]) -> usize {
 
 impl GreedyAgent {
     pub fn new(cfg: GreedyConfig) -> Self {
-        GreedyAgent { cfg, me: 0, commits: Vec::new(), invasion: None, inv_tabu: Vec::new(), att: None }
+        GreedyAgent { cfg, me: 0, commits: Vec::new(), invasion: None, inv_tabu: Vec::new(), att: None, humans: 0 }
     }
 
     /// Value of conquering `to`, ignoring the cost of the battle. Reasons are collected into
@@ -793,7 +795,7 @@ impl GreedyAgent {
         }
         // Scenario reforms: before an invasion plan spends the pool (after any trade).
         if matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) && best_trade(s, legal).is_none() {
-            if let Some(r) = crate::util::scenario_action(s, legal, self.att.as_deref()) {
+            if let Some(r) = crate::util::scenario_action(s, legal, self.att.as_deref(), self.humans) {
                 return Choice::Fixed(r);
             }
         }
@@ -835,7 +837,7 @@ impl GreedyAgent {
                 if let Some(t) = best_trade(s, legal) {
                     return Choice::Fixed(t);
                 }
-                if let Some(r) = crate::util::scenario_action(s, legal, self.att.as_deref()) {
+                if let Some(r) = crate::util::scenario_action(s, legal, self.att.as_deref(), self.humans) {
                     return Choice::Fixed(r);
                 }
                 if let Some(r) = self.raise_action(s, legal) {
@@ -844,7 +846,7 @@ impl GreedyAgent {
                 Choice::Scored(self.placement_candidates(s, legal, s.pool, explain))
             }
             Phase::PlaceAfterTrade => {
-                if let Some(r) = crate::util::scenario_action(s, legal, self.att.as_deref()) {
+                if let Some(r) = crate::util::scenario_action(s, legal, self.att.as_deref(), self.humans) {
                     return Choice::Fixed(r);
                 }
                 if let Some(r) = self.raise_action(s, legal) {
@@ -906,7 +908,7 @@ impl GreedyAgent {
         let reform = if trade.is_none() { crate::util::reform_action(s, legal) } else { None };
         let appease = if trade.is_none() { crate::util::appease_action(s, legal) } else { None };
         let subsidy = if trade.is_none() { crate::util::subsidy_action(s, legal, self.att.as_deref()) } else { None };
-        let offer = if trade.is_none() { crate::diplomacy::propose_action(s, legal, self.att.as_deref()) } else { None };
+        let offer = if trade.is_none() { crate::diplomacy::propose_action(s, legal, self.att.as_deref(), self.humans) } else { None };
         let respond = crate::diplomacy::respond_action(s, legal, self.att.as_deref());
         let breaking = self.break_action(s, legal);
         for &a in legal {
@@ -1195,6 +1197,7 @@ impl Agent for GreedyAgent {
     fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
         let s = obs.state;
         self.att = ctx.attitudes.clone();
+        self.humans = ctx.humans;
         let decision = self.decide(s, legal, ctx.trace);
         // Decide first, then remember (as for commitments below).
         let chosen = match &decision {

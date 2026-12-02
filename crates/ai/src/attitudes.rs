@@ -314,6 +314,9 @@ impl Agent for AttitudeAgent {
     fn attitude_role(&self) -> Option<&Role> {
         Some(&self.role)
     }
+    fn is_human(&self) -> bool {
+        matches!(self.role, Role::Human(..)) || self.inner.is_human()
+    }
 }
 
 /// The public attitudes at one moment, as agents see them.

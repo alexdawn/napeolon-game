@@ -105,7 +105,10 @@ pub fn play_match(
         write_line(w, &setup)?;
     }
 
-    let ctx = ActContext { trace: trace && log.is_some(), ..Default::default() };
+    // Human seats (the play server's, or stand-ins with an attitude role `human=...`): AIs
+    // make them only reasonable offers.
+    let humans = agents.iter().enumerate().filter(|(_, a)| a.is_human()).fold(0u32, |m, (i, _)| m | (1u32 << i));
+    let ctx = ActContext { trace: trace && log.is_some(), humans, ..Default::default() };
     // Attitudes (docs/attitudes.md): a tracker only if some seat has a role, so default play
     // is unchanged.
     let roles: Vec<Option<ai::attitudes::Role>> = agents.iter().map(|a| a.attitude_role().cloned()).collect();

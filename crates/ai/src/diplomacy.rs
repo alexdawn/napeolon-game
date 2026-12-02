@@ -14,6 +14,13 @@ pub const ACCEPT_FRIENDLINESS: f64 = -0.1;
 pub const TRADE_FRIENDLINESS: f64 = 0.1;
 /// The least value to the proposer for an agent to make an offer.
 pub const PROPOSE_MARGIN: f64 = 1.0;
+/// A hopeful offer to another AI (one it may refuse): the deal may be worth this much less
+/// than nothing to the responder by the proposer's reckoning.
+pub const HOPE_MARGIN: f64 = 1.5;
+/// ... and the proposer must value it this much more than its best sure offer.
+pub const HOPE_GAIN: f64 = 1.0;
+/// Hopeful offers are tried on about one turn in this many where one is on the table.
+pub const HOPE_EVERY: u64 = 2;
 
 /// Units of `p` standing next to territory of `q` (garrisons and armies on `p`'s side of
 /// their common border).
@@ -134,6 +141,29 @@ pub fn accepts(s: &GameState, me: PlayerId, o: &Offer, att: Option<&AttitudeView
     (v > 0.0 && friendly) || (desperate(s, me) && v > -1.0)
 }
 
+/// Is `o` reasonable for a human responder: worth something to it on its own merits by the
+/// public rule (no "you are desperate, take this" clause), from a power it isn't hostile to?
+/// AIs make human seats no other offers (`propose_action`).
+pub fn reasonable_for_human(s: &GameState, o: &Offer, att: Option<&AttitudeView>) -> bool {
+    let v = deal_value(s, o.to, o.from, o.deal, o.rounds) + o.payment as f64;
+    let least = if o.deal == TreatyKind::Trade { TRADE_FRIENDLINESS } else { ACCEPT_FRIENDLINESS };
+    v > 0.0 && friendliness(s, o.to, o.from, att) >= least
+}
+
+/// Might another AI take `o`, by the proposer's hopeful reckoning: the deal is worth no less
+/// than `-HOPE_MARGIN` to it (a modest ask that the responder may refuse), and it isn't hostile.
+fn hopeful(s: &GameState, o: &Offer, att: Option<&AttitudeView>) -> bool {
+    let v = deal_value(s, o.to, o.from, o.deal, o.rounds) + o.payment as f64;
+    let least = if o.deal == TreatyKind::Trade { TRADE_FRIENDLINESS } else { ACCEPT_FRIENDLINESS };
+    v > -HOPE_MARGIN && friendliness(s, o.to, o.from, att) >= least
+}
+
+/// A deterministic coin for hopeful offers: varies with the turn and the pair.
+fn hope_coin(s: &GameState, me: PlayerId, to: PlayerId) -> bool {
+    let h = engine::rng::mix(s.turn as u64 * 131 + me as u64 * 17 + to as u64, 0x0FFE);
+    h % HOPE_EVERY == 0
+}
+
 /// `Phase::Respond`: the acting seat's answer to the pending offer.
 pub fn respond_action(s: &GameState, legal: &[Action], att: Option<&AttitudeView>) -> Option<Action> {
     if s.phase != Phase::Respond {
@@ -147,13 +177,18 @@ pub fn respond_action(s: &GameState, legal: &[Action], att: Option<&AttitudeView
 /// The offer an agent makes this turn, if any (at most one a turn, in the reinforce phase):
 /// the deal of most value to it that the other side would accept (by the same rule, which is
 /// public), without a payment if possible, else with a quarter of the pool as a sweetener.
-pub fn propose_action(s: &GameState, legal: &[Action], att: Option<&AttitudeView>) -> Option<Action> {
+/// To another AI it sometimes tries its luck instead (offer risk): on about every other turn,
+/// a deal worth `HOPE_GAIN` more to it than its best sure one that the responder might still
+/// take (`hopeful`), which may be refused. To a human seat (`humans`, bit per seat) only offers
+/// reasonable on their own merits (`reasonable_for_human`): never a risky or lopsided ask.
+pub fn propose_action(s: &GameState, legal: &[Action], att: Option<&AttitudeView>, humans: u32) -> Option<Action> {
     if !s.diplomacy_on() || s.nations.offered != 0 || !matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade) {
         return None;
     }
     let me = s.current;
     let rounds = s.rules.nations.offer_rounds;
     let mut best: Option<(f64, Action)> = None;
+    let mut hope: Option<(f64, Action)> = None;
     for a in legal {
         let Action::Offer { to, deal, rounds: r, payment } = *a else { continue };
         let least = if deal == TreatyKind::Trade { TRADE_FRIENDLINESS } else { ACCEPT_FRIENDLINESS };
@@ -165,11 +200,25 @@ pub fn propose_action(s: &GameState, legal: &[Action], att: Option<&AttitudeView
             continue;
         }
         let o = Offer { from: me, to, deal, rounds: r, payment, round: s.round };
-        if !accepts(s, to, &o, att) {
+        if humans & (1u32 << to) != 0 {
+            // A human seat: only what is good for it too, whatever the rule would let pass.
+            if !reasonable_for_human(s, &o, att) {
+                continue;
+            }
+        } else if !accepts(s, to, &o, att) {
+            if hopeful(s, &o, att) && hope.is_none_or(|b| v > b.0) {
+                hope = Some((v, *a));
+            }
             continue;
         }
         if best.is_none_or(|b| v > b.0) {
             best = Some((v, *a));
+        }
+    }
+    // Try one's luck with another AI now and then, when the ask is worth clearly more.
+    if let Some((hv, Action::Offer { to, .. })) = hope {
+        if hv >= best.map_or(PROPOSE_MARGIN, |b| b.0 + HOPE_GAIN) && hope_coin(s, me, to) {
+            return hope.map(|h| h.1);
         }
     }
     best.map(|b| b.1)

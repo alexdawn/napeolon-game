@@ -53,7 +53,8 @@ impl GreedyAgent {
         }
         let (mut best, mut nearest) = (0.0f64, u32::MAX);
         for e in 0..n {
-            if s.owner[e] == me {
+            // Not a target: own land, or a power at peace with us through the next round.
+            if s.owner[e] == me || s.safe_from(me, s.owner[e]) {
                 continue;
             }
             let steps = s.map.neighbours(e as TerritoryId).iter().map(|&m| dist[m as usize]).min().unwrap_or(u32::MAX);

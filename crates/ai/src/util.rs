@@ -4,19 +4,22 @@ use engine::cards::{self, CardBonus};
 use engine::{Action, GameState, PlayerId, TerritoryId};
 
 /// Total armies of other players adjacent to `t`.
+/// Units next to `t` that could attack it: on neighbours held by others, except powers the
+/// holder is safe from (a treaty through the next round, `GameState::safe_from`).
 pub fn threat(s: &GameState, t: TerritoryId) -> u32 {
     let me = s.owner[t as usize];
     s.map
         .neighbours(t)
         .iter()
-        .filter(|&&n| s.owner[n as usize] != me)
+        .filter(|&&n| s.owner[n as usize] != me && !s.safe_from(me, s.owner[n as usize]))
         .map(|&n| s.armies[n as usize])
         .sum()
 }
 
+/// Does `t` border a territory of a power its holder isn't safe from (a front)?
 pub fn is_border(s: &GameState, t: TerritoryId) -> bool {
     let me = s.owner[t as usize];
-    s.map.neighbours(t).iter().any(|&n| s.owner[n as usize] != me)
+    s.map.neighbours(t).iter().any(|&n| s.owner[n as usize] != me && !s.safe_from(me, s.owner[n as usize]))
 }
 
 /// Fraction of region `r` owned by `p`.
@@ -158,13 +161,13 @@ pub fn reform_action(s: &GameState, legal: &[Action]) -> Option<Action> {
 /// The heuristic agents' scenario moves in the reinforce phase, in order: appease unrest,
 /// reform, pay a subsidy (`subsidy_action`), make an offer (`diplomacy::propose_action`), and
 /// garrison territories about to rise (`uprising_garrison_action`). `att`: the seat's public
-/// attitudes, if it plays by them.
-pub fn scenario_action(s: &GameState, legal: &[Action], att: Option<&crate::attitudes::AttitudeView>) -> Option<Action> {
+/// attitudes, if it plays by them; `humans`: the human seats (`ActContext::humans`).
+pub fn scenario_action(s: &GameState, legal: &[Action], att: Option<&crate::attitudes::AttitudeView>, humans: u32) -> Option<Action> {
     crate::diplomacy::respond_action(s, legal, att)
         .or_else(|| appease_action(s, legal))
         .or_else(|| reform_action(s, legal))
         .or_else(|| subsidy_action(s, legal, att))
-        .or_else(|| crate::diplomacy::propose_action(s, legal, att))
+        .or_else(|| crate::diplomacy::propose_action(s, legal, att, humans))
         .or_else(|| uprising_garrison_action(s, legal))
         .or_else(|| bank_action(s, legal))
 }
