@@ -552,6 +552,17 @@ EUROPE_1805_POLITICS = {
         {"name": "the Peace of Basel", "nations": ["France", "Prussia"], "rounds": 6},
         {"name": "the Treaty of San Ildefonso", "nations": ["France", "Spain"], "rounds": 4},
     ],
+    # Breakable treaties (`nations.breakable`; diplomacy round): the rebel seat a quiet unrest
+    # track hands a revolted home territory to, for each major power without a track of its own
+    # (Britain has the Radicals). Seats whose sympathy is not the nation, so a revolt is not
+    # undone for free by liberation: afrancesados and Decembrist-style radicals (Spain,
+    # Russia), Serbs in the Habsburg and Ottoman Balkans, Tyroleans (pro-Austrian) in Prussia,
+    # and the Guerrillas standing in for the Chouans in France.
+    "unrest_rebels": {"France": "Guerrillas", "Austria": "Serbs", "Prussia": "Tyroleans", "Russia": "Radicals",
+                      "Spain": "Radicals", "Ottomans": "Serbs"},
+    # Unrest for passivity (`nations.passive_unrest`): Britain's unrest rises after a turn in
+    # which France led and Britain did nothing against it.
+    "passive": {"Britain": {"against": "France", "rise": 1}},
 }
 # Scaled province points: the whole-unit values times 5, recruiting towns 2, the rest 1.
 EUROPE_1805["province_points"] = dict(

@@ -4,7 +4,7 @@ use crate::cards::Card;
 use crate::map::{SeaId, TerritoryId};
 use crate::marshal::{Fate, MarshalId, Skill};
 use crate::naval::{ShipId, ShipKind};
-use crate::politics::{ReformKind, UnlockReason};
+use crate::politics::{ReformKind, TreatyKind, UnlockReason};
 use crate::units::{Kinds, UnitKind};
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +81,23 @@ pub enum Action {
     UnloadGroup { ship: ShipId, to: TerritoryId },
     /// Treasury (`treasury.enabled`): end placement and keep the rest of the pool for later.
     Bank,
+    // Diplomacy round.
+    /// Offers (`nations.diplomacy`): propose a treaty of kind `deal` for `rounds` rounds to
+    /// major power `to`, with `payment` points from the pool as a sweetener (held until the
+    /// answer: paid to `to` if it accepts, back to the proposer otherwise; either way received
+    /// at the receiver's next turn). The game enters `Phase::Respond`: `to` answers at once
+    /// (it is the acting seat, `GameState::actor`), then the proposer's turn goes on.
+    Offer { to: PlayerId, deal: TreatyKind, rounds: u32, payment: u32 },
+    /// `Phase::Respond`: the responder (not the current player) answers the pending offer
+    /// made by `from` (`nations.diplomacy`).
+    Respond { from: PlayerId, accept: bool },
+    /// Breakable treaties (`nations.breakable`): end every treaty with `with` now, at a cost
+    /// in unrest and in the other powers' friendliness. Attacks on `with` are legal after it.
+    BreakTreaty { with: PlayerId },
+    /// Military access (`nations.diplomacy`): march army `marshal` through `via`, a territory
+    /// of a power that granted access, to `to` (a neighbour of `via`): a move if `to` is
+    /// one's own, an attack otherwise. Uses two marches; the army doesn't stop in `via`.
+    MarchThrough { marshal: MarshalId, via: TerritoryId, to: TerritoryId },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,6 +314,10 @@ pub enum Event {
         /// Generic uprisings: the rise for the rebels' sympathy nation holding home territory.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         invaded: bool,
+        /// Unrest for passivity (`nations.passive_unrest`): the rise for doing nothing against
+        /// the rival in the last turn while it led.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        passive: bool,
     },
     /// Domestic unrest: `player` paid `amount` (`Action::Appease`); unrest is now `level`.
     Appeased { player: PlayerId, amount: u32, level: u32 },
@@ -395,6 +416,25 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         units: Option<Kinds>,
     },
+    /// Offers: `player` offered `to` a treaty (`deal`, `rounds`) with `payment` points; the
+    /// game is now in `respond`, with `to` acting.
+    OfferMade { player: PlayerId, to: PlayerId, deal: TreatyKind, rounds: u32, payment: u32 },
+    /// Offers: `player` answered the offer of `from` (back to `from`'s turn). `accepted`: the
+    /// treaty holds through round `until`, and `payment` left `from`'s pool for `player`,
+    /// received at its next turn (`subsidy_received`).
+    OfferAnswered {
+        player: PlayerId,
+        from: PlayerId,
+        deal: TreatyKind,
+        accepted: bool,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        until: u32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        payment: u32,
+    },
+    /// Breakable treaties: `player` broke its treaties with `with` (`kinds`). Its unrest rose
+    /// by `unrest` to `level`; every other major power's friendliness toward it falls.
+    TreatyBroken { player: PlayerId, with: PlayerId, kinds: Vec<TreatyKind>, unrest: u32, level: u32 },
     /// Treasury: `player` ended placement keeping `amount` (its treasury is now `treasury`;
     /// `lost` points above the cap are gone).
     Banked {

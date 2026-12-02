@@ -63,6 +63,60 @@ pub struct NationRules {
     /// the treaty holds (fleets at sea still fight).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub treaties: bool,
+    /// General subsidies (diplomacy round): any major power may pay any other major power any
+    /// amount up to its pool (`Action::Subsidy`; no `subsidisers` list, no `subsidy_share`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub subsidies_general: bool,
+    /// Unrest for passivity (`PoliticsDef::passive`, Britain against France): a nation's unrest
+    /// rises at the start of its turn when, in its last turn, the VP leader was its rival and
+    /// it did nothing against it (no subsidy to a power fighting the rival, no attack on the
+    /// rival, no army of its own outside its home).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub passive_unrest: bool,
+    /// Breakable treaties (diplomacy round): a major power may break its treaties with another
+    /// (`Action::BreakTreaty`), at a cost of `break_unrest` unrest and `break_beta` of every
+    /// other major power's friendliness. Gives every major power an unrest track (majors
+    /// without one get a quiet track from `PoliticsDef::unrest_rebels`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub breakable: bool,
+    #[serde(skip_serializing_if = "is_three")]
+    pub break_unrest: u32,
+    #[serde(skip_serializing_if = "is_break_beta")]
+    pub break_beta: f64,
+    /// Offers between major powers (diplomacy round): `Action::Offer` (non-aggression, military
+    /// access or trade, for some rounds, with an optional payment) and `Action::Respond`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub diplomacy: bool,
+    /// Income each partner of a trade treaty gains per turn (in income units).
+    #[serde(skip_serializing_if = "is_two_u")]
+    pub trade_income: u32,
+    /// The most trade treaties a power may hold at once (0: no limit); an offer of trade to or
+    /// from a power at the limit is not allowed.
+    #[serde(skip_serializing_if = "is_two_u")]
+    pub trade_max: u32,
+    /// The treaty length the canonical offers of `legal_actions` propose (any 1..=
+    /// `MAX_OFFER_ROUNDS` is accepted).
+    #[serde(skip_serializing_if = "is_five")]
+    pub offer_rounds: u32,
+}
+
+/// The longest treaty an offer may propose, in rounds.
+pub const MAX_OFFER_ROUNDS: u32 = 12;
+
+fn is_three(x: &u32) -> bool {
+    *x == 3
+}
+
+fn is_five(x: &u32) -> bool {
+    *x == 5
+}
+
+fn is_two_u(x: &u32) -> bool {
+    *x == 2
+}
+
+fn is_break_beta(x: &f64) -> bool {
+    *x == 0.15
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +154,15 @@ impl Default for NationRules {
             subsidies: false,
             subsidy_share: 0.5,
             treaties: false,
+            subsidies_general: false,
+            passive_unrest: false,
+            breakable: false,
+            break_unrest: 3,
+            break_beta: 0.15,
+            diplomacy: false,
+            trade_income: 2,
+            trade_max: 2,
+            offer_rounds: 5,
         }
     }
 }
@@ -141,6 +204,96 @@ pub struct PoliticsDef {
     /// Treaties of peace between pairs of major powers (`nations.treaties`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub treaties: Vec<TreatyDef>,
+    /// Breakable treaties (`nations.breakable`): the rebel seat of each major power that has no
+    /// unrest track of its own. Such a power gets a quiet track (no rise of its own; unrest
+    /// comes from breaking treaties; threshold 6, 3 rebels), and a revolt hands a home
+    /// territory to this seat.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unrest_rebels: BTreeMap<String, String>,
+    /// Unrest for passivity (`nations.passive_unrest`): nation to its rival and the rise.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub passive: BTreeMap<String, PassiveDef>,
+}
+
+/// Unrest for passivity (`PoliticsDef::passive`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PassiveDef {
+    /// The rival: the rise applies only while it is the VP leader.
+    pub against: String,
+    #[serde(default = "one")]
+    pub rise: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// The kinds of treaty (diplomacy round). Every treaty keeps the pair at peace (no attack,
+/// march or landing on each other's territory); access and trade add to that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TreatyKind {
+    /// Non-aggression only (the starting treaties are of this kind).
+    Peace,
+    /// Military access, both ways: each partner's armies may march through the other's
+    /// territory without taking it (`Action::MarchThrough`).
+    Access,
+    /// Trade: each partner gains `nations.trade_income` a turn.
+    Trade,
+}
+
+impl TreatyKind {
+    pub const ALL: [TreatyKind; 3] = [TreatyKind::Peace, TreatyKind::Access, TreatyKind::Trade];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            TreatyKind::Peace => "non-aggression",
+            TreatyKind::Access => "military access",
+            TreatyKind::Trade => "trade",
+        }
+    }
+}
+
+/// A treaty in force (`NationState::treaties`): `a` and `b` through round `until`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Treaty {
+    pub a: PlayerId,
+    pub b: PlayerId,
+    pub kind: TreatyKind,
+    pub until: u32,
+    /// A starting treaty: its index in the scenario's `treaties` (for its name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<u8>,
+}
+
+impl Treaty {
+    pub fn involves(&self, p: PlayerId) -> bool {
+        self.a == p || self.b == p
+    }
+
+    pub fn between(&self, p: PlayerId, q: PlayerId) -> bool {
+        (self.a == p && self.b == q) || (self.a == q && self.b == p)
+    }
+
+    /// The other partner (for `p` in it).
+    pub fn partner(&self, p: PlayerId) -> PlayerId {
+        if self.a == p { self.b } else { self.a }
+    }
+}
+
+/// An offer waiting for its answer (`NationState::offers`): made by `from` to `to` on its
+/// turn; `to` answers on its own next turn (`Action::Respond`), or it lapses at the end of
+/// that turn. The `payment` left `from`'s pool when offered (held until the answer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    pub from: PlayerId,
+    pub to: PlayerId,
+    pub deal: TreatyKind,
+    pub rounds: u32,
+    pub payment: u32,
+    /// The round it was made in.
+    pub round: u32,
 }
 
 /// A treaty (`PoliticsDef::treaties`): two major powers at peace through round `rounds`.
@@ -238,8 +391,15 @@ pub struct Politics {
     /// Per rebel seat: its home (the territories whose rising it takes, and the unrest
     /// nations' homes it rebels in), sorted.
     pub rebel_home: Vec<Vec<TerritoryId>>,
-    /// Seats × seats, row-major: the last round a treaty holds between the two (0: none).
+    /// Seats × seats, row-major: the last round a starting treaty holds between the two (0:
+    /// none).
     pub peace_until: Vec<u32>,
+    /// The starting treaties: (seat, seat, last round), in the block's order.
+    pub treaties: Vec<(PlayerId, PlayerId, u32)>,
+    /// Per seat: the quiet unrest track of a major power without its own (`unrest_rebels`).
+    pub generic_unrest: Vec<Option<(UnrestDef, PlayerId)>>,
+    /// Per seat: its rival and the rise for passivity (`passive`).
+    pub passive: Vec<Option<(PlayerId, u32)>>,
 }
 
 impl Politics {
@@ -278,6 +438,9 @@ impl Politics {
             rebels: vec![false; seats],
             rebel_home: vec![Vec::new(); seats],
             peace_until: vec![0; seats * seats],
+            treaties: Vec::new(),
+            generic_unrest: vec![None; seats],
+            passive: vec![None; seats],
         };
         for t in 0..n {
             if (owner[t] as usize) < seats {
@@ -370,6 +533,24 @@ impl Politics {
             }
             p.peace_until[i as usize * seats + j as usize] = tr.rounds;
             p.peace_until[j as usize * seats + i as usize] = tr.rounds;
+            p.treaties.push((i, j, tr.rounds));
+        }
+        for (name, r) in &def.unrest_rebels {
+            let (q, rebels) = (seat(name)?, seat(r)?);
+            if !major(q) || !p.rebels[rebels as usize] {
+                return Err(format!("politics: unrest_rebels of '{name}' needs a major power and a rebel seat"));
+            }
+            if p.unrest[q as usize].is_none() {
+                let u = UnrestDef { rebels: r.clone(), rise: 0, leader_rise: 0, threshold: 6, armies: 3, home_rise: 0, invader_rise: 0 };
+                p.generic_unrest[q as usize] = Some((u, rebels));
+            }
+        }
+        for (name, d) in &def.passive {
+            let (q, r) = (seat(name)?, seat(&d.against)?);
+            if !major(q) || !major(r) || q == r {
+                return Err(format!("politics: passive unrest of '{name}' needs two major powers"));
+            }
+            p.passive[q as usize] = Some((r, d.rise));
         }
         Ok(p)
     }

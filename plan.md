@@ -554,6 +554,8 @@ Difficulty calibration and the learned evaluation assume cards, so redo both for
 - **Moves through friendly territory:** besides annexing moves (conquest), a non-annexing march through a nation with military access (or an ally).
 - **To settle in the design:** how a human answers an AI's offer made during the AI's turn (the same engine gap as the defender prompt); keeping it WEGO and network friendly (offers as actions in the log).
 
+**Diplomacy round built (2026-12-02, branch `diplomacy`, not merged):** options `nations.subsidies_general`, `passive_unrest` (Britain's unrest +1 for a turn that leaves a leading France alone), `breakable` (`break_treaty`: unrest +3, friendliness −0.15 with everyone; quiet unrest tracks for every major), `diplomacy` (offers of peace, access and trade with a payment sweetener; `march_through` for access). An offer puts the game in phase `respond` with the responder as the acting seat (`GameState::actor()`), answered at once even in hot seat; the `play` prompt names the responder (`diplomacy.respond`) for the Godot hand-over screen, and the same mechanism can serve the defender prompt. All four are in the preset, trade off (`trade_income` 0: trade stalled games and sank the Ottomans). The diplomacy screen itself waits for the `godot` merge. Details: `docs/europe.md`, "Diplomacy"; measurements: `docs/notes.md`, "Europe 1805: diplomacy round".
+
 **Godot playtest 1 (user, 2026-11-29):** the notes are in `godot-play-test.md`. Quick wins (UI only) are on branch `godot`. Rules changes held back for one design pass, closer to Shogun than Risk:
 - undo for purchases and movement until the first attack;
 - moving units between garrison and army;

@@ -231,7 +231,11 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
                 s.artillery[t] = 0;
             }
         }
-        Event::Unrest { player, level, .. } | Event::Appeased { player, level, .. } => s.unrest[*player as usize] = *level,
+        Event::Unrest { player, level, .. } | Event::Appeased { player, level, .. } | Event::TreatyBroken { player, level, .. } => {
+            s.unrest[*player as usize] = *level
+        }
+        // Offers change no board state (payments arrive as `subsidy_received`).
+        Event::OfferMade { .. } | Event::OfferAnswered { .. } => {}
         Event::Revolt { player, rebels, territory, armies, .. } => {
             let t = *territory as usize;
             s.owner[t] = *rebels;

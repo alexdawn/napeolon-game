@@ -6,6 +6,7 @@
 
 pub mod attitudes;
 pub mod baseline;
+pub mod diplomacy;
 pub mod features;
 pub mod greedy;
 pub mod greedy_invasion;

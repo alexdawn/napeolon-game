@@ -218,12 +218,17 @@ export function nationsOf(log) {
 /** Nation mechanics per seat (phase 5b), tracked from events: subsidies paid and received,
  * reform after defeat unlocked, the reforms made ('standard', 'decay', 'defeat'). */
 function politicsOf(state) {
-  state.politics ||= { paid: [], received: [], unlocked: [], reformed: [] };
+  state.politics ||= { paid: [], received: [], unlocked: [], reformed: [], treaties: [], broken: [] };
+  state.politics.treaties ||= [];
+  state.politics.broken ||= [];
   return state.politics;
 }
 
 function clonePolitics(p) {
-  return { paid: p.paid.slice(), received: p.received.slice(), unlocked: p.unlocked.slice(), reformed: p.reformed.map((r) => (r ? r.slice() : r)) };
+  return {
+    paid: p.paid.slice(), received: p.received.slice(), unlocked: p.unlocked.slice(), reformed: p.reformed.map((r) => (r ? r.slice() : r)),
+    treaties: (p.treaties || []).map((t) => ({ ...t })), broken: (p.broken || []).slice(),
+  };
 }
 
 /** Legend text for a seat's nation mechanics, e.g. "£ paid 6 · ⚒ reformed (defeat)" ('' if none). */
@@ -236,6 +241,11 @@ export function politicsText(state, s) {
   const rf = p.reformed[s] || [];
   if (p.unlocked[s] && !rf.includes('defeat')) out.push('⚒ reform after defeat open');
   if (rf.length) out.push(`⚒ reformed (${rf.join(', ')})`);
+  // Diplomacy round: treaties made by offers (in force at the latest round seen) and broken.
+  const round = state.round ?? 0;
+  const ts = (p.treaties || []).filter((t) => (t.a === s || t.b === s) && t.until >= round);
+  if (ts.length) out.push(`⚖ ${ts.map((t) => t.deal).join(', ')}`);
+  if ((p.broken || [])[s]) out.push(`✗ broke ${p.broken[s]} treat${p.broken[s] === 1 ? 'y' : 'ies'}`);
   return out.join(' · ');
 }
 
@@ -382,6 +392,22 @@ export function applyEvent(state, ev, warn = defaultWarn) {
     case 'reform_unlocked':
       if (ensureSeat(state, ev.player)) politicsOf(state).unlocked[ev.player] = true;
       break;
+    // Diplomacy round: offers (no board change), treaties signed and broken.
+    case 'offer_made':
+      break;
+    case 'offer_answered':
+      if (ev.accepted) politicsOf(state).treaties.push({ a: ev.from, b: ev.player, deal: ev.deal, until: num(ev.until) });
+      break;
+    case 'treaty_broken': {
+      const p = politicsOf(state);
+      p.treaties = p.treaties.filter((t) => !((t.a === ev.player && t.b === ev.with) || (t.a === ev.with && t.b === ev.player)));
+      if (ensureSeat(state, ev.player)) {
+        p.broken[ev.player] = (p.broken[ev.player] || 0) + 1;
+        state.unrest ||= [];
+        state.unrest[ev.player] = num(ev.level);
+      }
+      break;
+    }
     default:
       if (applyNavalEvent(state, ev, warn)) break;
       warn('event:' + ev.kind, `unknown event kind "${ev.kind}" ignored`);
@@ -491,7 +517,15 @@ const VERBS = {
   occupy: 'occupies', fortify: 'fortifies', end_turn: 'ends turn',
   raise: 'raises', occupy_units: 'occupies', fortify_units: 'fortifies', reform: 'reforms',
   appease: 'appeases unrest', subsidy: 'pays a subsidy',
+  offer: 'makes an offer', respond: 'answers an offer', break_treaty: 'breaks a treaty', march_through: 'marches through',
 };
+
+const DEALS = { peace: 'non-aggression', access: 'military access', trade: 'trade' };
+
+/** Diplomacy round: "trade treaty for 5 rounds (+3 points)". */
+function dealText(a) {
+  return `${DEALS[a.deal] ?? a.deal ?? '?'} treaty for ${a.rounds ?? '?'} rounds${a.payment ? ` (+${a.payment} points)` : ''}`;
+}
 
 /** Unit types: a composition [infantry, cavalry, artillery] as "8i 2c 2a". */
 export function kindsText(k) {
@@ -519,6 +553,10 @@ export function describeActionObject(a, namer) {
     case 'reform': return 'reform';
     case 'appease': return `appease unrest (${a.amount ?? '?'})`;
     case 'subsidy': return `subsidy of ${a.amount ?? '?'} to ${namer.player(a.to)}`;
+    case 'offer': return `offer ${namer.player(a.to)} a ${dealText(a)}`;
+    case 'respond': return `${a.accept ? 'accept' : 'reject'} ${namer.player(a.from)}'s offer`;
+    case 'break_treaty': return `break the treaties with ${namer.player(a.with)}`;
+    case 'march_through': return `march army ${a.marshal ?? '?'} through ${terr(a.via)} to ${terr(a.to)}`;
     default: return navalActionObjectText(a, namer) ?? String(a.kind ?? '?');
   }
 }
@@ -567,6 +605,18 @@ export function describeAction(line, namer) {
       break;
     }
     case 'subsidy': body = `${who} pays a subsidy of ${a.amount ?? '?'} to ${player(a.to)}`; break;
+    case 'offer': body = `${who} offers ${player(a.to)} a ${dealText(a)}`; break;
+    case 'respond': {
+      const e = evs.find((x) => x.kind === 'offer_answered');
+      body = `${who} ${a.accept ? 'accepts' : 'rejects'} ${player(a.from)}'s offer${e && e.accepted ? ` (${DEALS[e.deal] ?? e.deal} until round ${e.until})` : ''}`;
+      break;
+    }
+    case 'break_treaty': {
+      const e = evs.find((x) => x.kind === 'treaty_broken');
+      body = `${who} breaks its treaties with ${player(a.with)}${e ? ` (unrest +${e.unrest}, now ${e.level})` : ''}`;
+      break;
+    }
+    case 'march_through': body = `${who} marches army ${a.marshal ?? '?'} through ${terr(a.via)} to ${terr(a.to)}`; break;
     case 'appease': {
       const e = evs.find((x) => x.kind === 'appeased');
       body = `${who} pays ${a.amount ?? '?'} to calm domestic unrest${e ? ` (now ${e.level})` : ''}`;
@@ -585,7 +635,7 @@ export function describeAction(line, namer) {
       case 'placed': if (e.source === 'card_bonus') extras.push(`+${e.count} card bonus on ${terr(e.territory)}`); break;
       case 'moved': if (a.kind === 'attack' || a.kind === 'blitz') extras.push(`moved ${e.count ?? '?'} in`); break;
       case 'card_drawn': extras.push('drew a card'); break;
-      case 'unrest': extras.push(`unrest ${e.level ?? '?'} (+${e.rise ?? '?'}${e.leader ? ', income leader' : ''}${e.home ? ', home lost' : ''}${e.invaded ? ', invaders ashore' : ''})`); break;
+      case 'unrest': extras.push(`unrest ${e.level ?? '?'} (+${e.rise ?? '?'}${e.leader ? ', income leader' : ''}${e.home ? ', home lost' : ''}${e.invaded ? ', invaders ashore' : ''}${e.passive ? ', idle against its rival' : ''})`); break;
       case 'uprising': extras.push(e.taken
         ? `uprising in ${terr(e.territory)}: ${player(e.rebels)} take it (garrison of ${e.losses ?? '?'} lost)`
         : `uprising in ${terr(e.territory)}: ${player(e.rebels)} kill ${e.losses ?? '?'} of the garrison`); break;
@@ -619,7 +669,7 @@ export function involvedTerritories(line) {
   const out = { from: null, to: null, placed: [], conquered: [] };
   // Naval: move_ship's `to` and build's `zone` are seas, not territories.
   if (Number.isInteger(a.from) && a.kind !== 'move_ship') out.from = a.from;
-  if (Number.isInteger(a.to) && a.kind !== 'move_ship' && a.kind !== 'subsidy') out.to = a.to;
+  if (Number.isInteger(a.to) && a.kind !== 'move_ship' && a.kind !== 'subsidy' && a.kind !== 'offer') out.to = a.to;
   if ((a.kind === 'place' || a.kind === 'raise') && Number.isInteger(a.territory)) out.placed.push(a.territory);
   for (const e of line.events || []) {
     if (e.kind === 'placed' && Number.isInteger(e.territory) && !out.placed.includes(e.territory)) out.placed.push(e.territory);
