@@ -442,7 +442,7 @@ fn unrest_rises_each_british_turn_and_appeasing_lowers_it() {
     let mut ev = Vec::new();
     pass_to(&mut s, &mut dice, britain, &mut ev);
     // Britain (8) doesn't lead France (9) at the start: a rise of 1, at the start of its turn.
-    assert!(ev.contains(&Event::Unrest { player: britain, rise: 1, level: 1, leader: false, home: false, invaded: false }), "{ev:?}");
+    assert!(ev.contains(&Event::Unrest { player: britain, rise: 1, level: 1, leader: false, home: false, invaded: false, passive: false }), "{ev:?}");
     assert_eq!(s.unrest[britain as usize], 1);
     assert_eq!(s.unrest_rise(britain), 1);
     assert_eq!(s.appease_needed(britain), 0);
@@ -488,7 +488,7 @@ fn unrest_rises_faster_for_the_income_leader() {
     let mut dice = RngDice::for_game(1);
     let mut ev = Vec::new();
     pass_to(&mut s, &mut dice, britain, &mut ev);
-    assert!(ev.contains(&Event::Unrest { player: britain, rise: 2, level: 2, leader: true, home: false, invaded: false }), "{ev:?}");
+    assert!(ev.contains(&Event::Unrest { player: britain, rise: 2, level: 2, leader: true, home: false, invaded: false, passive: false }), "{ev:?}");
 }
 
 #[test]

@@ -48,6 +48,11 @@ pub enum Phase {
     /// Battle ruleset: an army battle is under way (`GameState::battle`); the attacker
     /// continues or retreats.
     Battle,
+    /// Offers (`nations.diplomacy`): the current player made an offer; the responder
+    /// (`GameState::actor`, not `current`) answers with `Respond`, then the turn goes on.
+    /// The acting seat differs from the current player only here (a general prompt-a-seat
+    /// state; the defender's choices could use it later).
+    Respond,
     GameOver,
 }
 
@@ -63,6 +68,7 @@ impl Phase {
             Phase::Fortify => "fortify",
             Phase::Join => "join",
             Phase::Battle => "battle",
+            Phase::Respond => "respond",
             Phase::GameOver => "game_over",
         }
     }
@@ -298,6 +304,7 @@ impl GameState {
             SetupMode::Scenario => {
                 s.round = 1;
                 s.init_scenario_forces();
+                s.init_treaties();
                 s.start_turn(0, &mut ());
             }
             SetupMode::DealAndPlace => {
@@ -315,6 +322,16 @@ impl GameState {
 
     pub fn observe(&self, seat: PlayerId) -> Observation<'_> {
         Observation { state: self, seat }
+    }
+
+    /// The seat that acts now: the current player, except in `Phase::Respond`, where the
+    /// responder to the pending offer answers. Drivers ask this seat's agent (or prompt this
+    /// seat's human) for the next action; logs record it as the action's player.
+    pub fn actor(&self) -> PlayerId {
+        match (self.phase, self.pending_offer()) {
+            (Phase::Respond, Some(o)) => o.to,
+            _ => self.current,
+        }
     }
 
     pub fn is_over(&self) -> bool {
@@ -800,6 +817,12 @@ impl GameState {
         let p = self.current;
         match self.phase {
             Phase::GameOver => {}
+            Phase::Respond => {
+                if let Some(o) = self.pending_offer() {
+                    out.push(Action::Respond { from: o.from, accept: true });
+                    out.push(Action::Respond { from: o.from, accept: false });
+                }
+            }
             Phase::Battle => {
                 out.push(Action::ContinueBattle);
                 out.push(Action::RetreatBattle);
@@ -836,6 +859,7 @@ impl GameState {
                         out.push(Action::Reform);
                     }
                     self.push_subsidies(out);
+                    self.push_offers(out);
                     if self.rules.treasury.enabled && self.pool > 0 {
                         out.push(Action::Bank);
                     }
@@ -867,8 +891,13 @@ impl GameState {
                     }
                 }
                 self.push_marches(out);
+                self.push_marches_through(out);
                 self.push_naval(out);
                 self.push_level_ups(out);
+                self.push_offers(out);
+                for with in self.breakable_partners(p) {
+                    out.push(Action::BreakTreaty { with });
+                }
                 out.push(Action::EndAttack);
             }
             Phase::Attack => {
@@ -885,6 +914,10 @@ impl GameState {
                     }
                 }
                 self.push_naval(out);
+                self.push_offers(out);
+                for with in self.breakable_partners(p) {
+                    out.push(Action::BreakTreaty { with });
+                }
                 out.push(Action::EndAttack);
             }
             Phase::Occupy { from, min, .. } => {
@@ -1130,6 +1163,29 @@ impl GameState {
         }
         match (self.phase, *action) {
             (Phase::GameOver, _) => err("game is over"),
+            (Phase::Respond, Action::Respond { from, .. }) => match self.pending_offer() {
+                Some(o) if o.from == from => Ok(()),
+                _ => err("no offer from that power is waiting"),
+            },
+            (Phase::Respond, _) => err("an offer waits for its answer (respond)"),
+            (Phase::Reinforce | Phase::PlaceAfterTrade | Phase::Attack, Action::Offer { to, deal, rounds, payment }) => {
+                if self.phase == Phase::Reinforce && self.hands[p as usize].len() >= self.rules.forced_trade_hand {
+                    err("must trade cards first")
+                } else {
+                    match self.offer_blocked(p, to, deal, rounds, payment) {
+                        Some(m) => err(m),
+                        None => Ok(()),
+                    }
+                }
+            }
+            (Phase::Attack, Action::BreakTreaty { with }) => {
+                if self.breakable_partners(p).contains(&with) {
+                    Ok(())
+                } else {
+                    err("no treaty to break with that power (or breaking is off)")
+                }
+            }
+            (Phase::Attack, Action::MarchThrough { marshal, via, to }) => self.check_march_through(marshal, via, to).or_else(|m| err(m)),
             (Phase::SetupPlace, Action::Place { territory, count }) => {
                 if !own(territory) {
                     err("not your territory")
@@ -1461,6 +1517,7 @@ impl GameState {
 
     fn apply_checked<D: Dice + ?Sized, S: EventSink>(&mut self, action: Action, dice: &mut D, sink: &mut S) {
         let p = self.current;
+        self.note_opposition(&action);
         // Uprisings (phase 5b): walking into rebels who side with you is no fight.
         if let Some(t) = self.liberation_target(&action) {
             if self.liberate(t, sink) {
@@ -1647,6 +1704,17 @@ impl GameState {
                 self.land(set, to, dice, sink);
             }
             (_, Action::Bank) => self.bank(sink),
+            (_, Action::Offer { to, deal, rounds, payment }) => self.make_offer(to, deal, rounds, payment, sink),
+            (_, Action::Respond { accept, .. }) => {
+                self.answer_offer(accept, sink);
+                self.settle_pool(sink);
+            }
+            (_, Action::BreakTreaty { with }) => self.break_treaty(with, sink),
+            (_, Action::MarchThrough { marshal, to, .. }) => {
+                // Two marches: the step through `via`, then the march into `to` as usual.
+                self.marshals[marshal as usize].moves_left -= 1;
+                self.march(marshal, to, dice, sink);
+            }
             (_, Action::Load { ship, from, count }) => {
                 let k0 = self.kinds_at(from);
                 self.armies[from as usize] -= count;
@@ -1943,13 +2011,15 @@ impl GameState {
     /// instead (and `scenario_rules.unrest` is ignored).
     pub fn unrest_rule(&self, p: PlayerId) -> Option<&(crate::scenario::UnrestDef, PlayerId)> {
         let sc = self.scenario.as_ref()?;
-        if self.rules.nations.uprisings {
-            return sc.politics.unrest[p as usize].as_ref();
-        }
-        if !self.rules.scenario_rules.unrest {
-            return None;
-        }
-        sc.unrest[p as usize].as_ref()
+        let own = if self.rules.nations.uprisings {
+            sc.politics.unrest[p as usize].as_ref()
+        } else if self.rules.scenario_rules.unrest {
+            sc.unrest[p as usize].as_ref()
+        } else {
+            None
+        };
+        // Breakable treaties: every major power has a track (a quiet one if none of its own).
+        own.or_else(|| if self.rules.nations.breakable { sc.politics.generic_unrest[p as usize].as_ref() } else { None })
     }
 
     /// The parts of `p`'s unrest rise now: (total, income leader, not all home held, the
@@ -2014,9 +2084,17 @@ impl GameState {
             return;
         }
         let (rise, leader, home, invaded) = self.unrest_parts(p);
+        let passive_rise = self.passive_rise(p);
+        let passive = passive_rise > 0;
+        let rise = rise + passive_rise;
+        self.nations.passive_due[p as usize] = false;
+        if rise == 0 {
+            // A quiet track (breakable treaties) with nothing to add: no event.
+            return;
+        }
         self.unrest[p as usize] += rise;
         let level = self.unrest[p as usize];
-        sink.emit(|| Event::Unrest { player: p, rise, level, leader, home, invaded });
+        sink.emit(|| Event::Unrest { player: p, rise, level, leader, home, invaded, passive });
     }
 
     /// End of `p`'s turn: at the threshold a home territory without a marshal of `p` revolts
@@ -2106,6 +2184,12 @@ impl GameState {
         self.current = p;
         self.turn += 1;
         self.conquered_this_turn = false;
+        if !self.nations.betrayals.is_empty() {
+            self.nations.opposed = false;
+            self.nations.offered = 0;
+            let r = self.round.max(1);
+            self.nations.treaties.retain(|t| t.until >= r);
+        }
         let drawn = std::mem::take(&mut self.treasury[p as usize]);
         self.pool = self.reinforcement(p) + drawn;
         if let Some(scale) = self.income_scale() {
@@ -2208,6 +2292,8 @@ impl GameState {
                 sink.emit(|| Event::CardDrawn { player: p, card });
             }
         }
+        // Unrest for passivity: judged now, the rise comes at the next turn start.
+        self.passive_check(p);
         // Domestic unrest: after the card, so an eliminated player's hand includes it.
         if self.unrest_step(p, dice, sink) {
             self.finish(EndReason::Conquest, sink);

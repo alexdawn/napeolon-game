@@ -30,6 +30,12 @@ All tests pass, as of the phase 4 merge (2026-11-29):
   - **Scores (7 × greedy):** Fra .40, Bri .51, Aus .54, Pru .58, Rus .52, Spa .52, Ott .43. With attitudes and in the mixed field, a few nations sit just outside .35–.65 (France .34, Ottomans .33 in mixed).
   - **Costs:** the turn limit is reached in 32–46% of games; fewer minors survive; Britain is invaded in 28% of games.
   - **Open questions are in `plan.md`:** 8 VP for the middle length, Spain's near-permanent decay, breakable treaties.
+- **Diplomacy round (merged 2026-12-02):**
+  - **On in the preset:** general subsidies (any major to any major); Britain's unrest +1 when it does nothing against France; breakable treaties (unrest +3, and every major less friendly to the breaker); offers of peace or military access with an optional payment; marches through access partners.
+  - **Trade treaties are built but off** (the Ottomans collapsed with them).
+  - **How offers are answered:** an offer puts the game in a `respond` phase where the responder acts (`GameState::actor()`), so a human answers at once, also in hot seat.
+  - **Scores:** France .50, Britain .42, Austria .54, Prussia .57, Russia .57, Spain .53, Ottomans .36 (7 greedy). The Ottomans are .31 in the mixed field.
+  - **Cost:** longer games. 52% (7 greedy) and 73% (mixed field) reach round 30. The open questions are in `plan.md`.
 - **Phase 4, naval play under the Napoleonic rules (merged 2026-11-29):**
   - typed cargo; marshals embark with their army;
   - ship groups that fight one combined fleet battle;
@@ -69,7 +75,13 @@ Merged with master up to 30b778b (phase 4 and the balance round included, 2026-1
 
 ## Next steps
 
-1. **Playtest the `godot` branch** (playtest 2 items, phase 4 play), then merge it into master. It doesn't have the balance round yet (fortresses, treaties, income carry), so merge master into it first and show the fortresses and treaties in the UI.
+1. **Playtest the `godot` branch,** then merge it into master.
+   - The branch now has phase 4, the balance round, playtest 2 and the last notes.
+   - It doesn't have the diplomacy round yet. The next Godot step is to merge master in and build:
+     - the diplomacy screen;
+     - the hot-seat response screen;
+     - drivers that use `actor()`.
+   - Both branches fixed the same prompt bug (garrison attacks on treaty partners), so expect a small conflict in `crates/play/src/prompt.rs`.
 2. **The rules design pass from playtest 1, closer to Shogun than Risk (in `plan.md`):**
    - undo until the first attack;
    - moving units between garrison and army;

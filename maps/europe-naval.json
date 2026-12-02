@@ -2185,7 +2185,21 @@
       ],
       "rounds": 4
      }
-    ]
+    ],
+    "unrest_rebels": {
+     "France": "Guerrillas",
+     "Austria": "Serbs",
+     "Prussia": "Tyroleans",
+     "Russia": "Radicals",
+     "Spain": "Radicals",
+     "Ottomans": "Serbs"
+    },
+    "passive": {
+     "Britain": {
+      "against": "France",
+      "rise": 1
+     }
+    }
    }
   }
  }

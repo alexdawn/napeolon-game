@@ -39,7 +39,7 @@ const RING_FRIEND := Color("#2a9d5c")
 const RING_SELECTED := Color("#111111")
 const PHASE_TITLES := {"setup_place": "Setup: place armies", "reinforce": "Reinforce", "forced_trade": "Trade cards",
 	"place_after_trade": "Place armies", "attack": "Attack", "occupy": "Move in", "fortify": "Fortify",
-	"battle": "Battle", "join": "Join the battle", "game_over": "Game over"}
+	"battle": "Battle", "join": "Join the battle", "respond": "Answer an offer", "game_over": "Game over"}
 
 ## The new-game request for the next _ready (set by the new-game screen).
 static var pending_request := {}
@@ -935,6 +935,8 @@ func _rebuild_prompt() -> void:
 			_prompt_fortify(p)
 		"battle", "join":
 			_prompt_battle(p)
+		"respond":
+			_prompt_respond(p)
 		_:
 			prompt_hint.text = "This phase (%s) is not playable here yet." % phase
 	_prompt_level_ups(p)
@@ -2306,6 +2308,40 @@ func _prompt_nation(p: Dictionary) -> void:
 		row.add_child(b)
 		row.add_child(pick)
 		row.add_child(sp)
+
+
+## Diplomacy: an offer to this seat (the acting seat, not the one whose turn it is).
+func _prompt_respond(p: Dictionary) -> void:
+	var d = p.get("diplomacy")
+	var o = d.get("respond") if d != null else null
+	if o == null:
+		prompt_hint.text = "An offer is waiting for an answer."
+		return
+	prompt_hint.text = offer_text(o)
+	var row := HBoxContainer.new()
+	prompt_box.add_child(row)
+	var yes := Button.new()
+	yes.name = "Confirm"
+	yes.text = "Accept (Enter)"
+	yes.pressed.connect(func(): act({"kind": "respond", "from": int(o.from), "accept": true}))
+	row.add_child(yes)
+	var no := Button.new()
+	no.name = "Reject"
+	no.text = "Reject"
+	no.pressed.connect(func(): act({"kind": "respond", "from": int(o.from), "accept": false}))
+	row.add_child(no)
+
+
+const DEAL_NAMES := {"peace": "peace (no attacks)", "access": "military access", "trade": "a trade treaty"}
+
+
+## "Prussia: France offers you peace (no attacks) for 5 rounds (through round 9) + 3 points".
+func offer_text(o: Dictionary) -> String:
+	var to := names[int(o.to)] if int(o.to) < names.size() else "?"
+	var from := names[int(o.from)] if int(o.from) < names.size() else "?"
+	var pay := " + %d points" % int(o.payment) if int(o.get("payment", 0)) > 0 else ""
+	return "%s: %s offers you %s for %d rounds (through round %d)%s" % [to, from, DEAL_NAMES.get(str(o.deal), str(o.deal)),
+		int(o.rounds), int(o.until), pay]
 
 
 func _prompt_level_ups(p: Dictionary) -> void:

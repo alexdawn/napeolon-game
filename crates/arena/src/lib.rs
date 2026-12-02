@@ -120,7 +120,8 @@ pub fn play_match(
     let mut agent_time_us = vec![0u64; n as usize];
     while !state.is_over() {
         state.legal_actions_into(&mut legal);
-        let seat = state.current;
+        // The acting seat: the current player, or the responder to an offer (`respond`).
+        let seat = state.actor();
         let (turn, round, phase) = (state.turn, state.round, state.phase.name());
         let t0 = Instant::now();
         let decision = match &diplomacy {
@@ -245,6 +246,22 @@ fn politics_setup(state: &GameState, sc: &engine::scenario::Scenario) -> Value {
                 (r > 0).then(|| json!({"players": [a, b], "rounds": r}))
             })
             .collect::<Vec<_>>());
+    }
+    // Diplomacy round.
+    if rn.subsidies_general {
+        v["subsidies_general"] = json!(true);
+    }
+    if rn.passive_unrest {
+        v["passive"] = json!((0..seats).filter_map(|p| pol.passive[p].map(|(r, rise)| json!({"player": p, "against": r, "rise": rise}))).collect::<Vec<_>>());
+    }
+    if rn.breakable {
+        v["break_unrest"] = json!(rn.break_unrest);
+        v["break_beta"] = json!(rn.break_beta);
+    }
+    if rn.diplomacy {
+        v["trade_income"] = json!(rn.trade_income);
+        v["trade_max"] = json!(rn.trade_max);
+        v["offer_rounds"] = json!(rn.offer_rounds);
     }
     v
 }

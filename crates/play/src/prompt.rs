@@ -3,6 +3,7 @@
 
 use engine::cards::{self, Card, CardBonus};
 use engine::rules::FortifyMode;
+use engine::politics::TreatyKind;
 use engine::units::Kinds;
 use engine::{Action, BattleOdds, GameState, MarshalId, Phase, PlayerId, SeaId, ShipId, ShipKind, TerritoryId};
 use serde::Serialize;
@@ -10,7 +11,11 @@ use std::sync::OnceLock;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Prompt {
+    /// The seat asked to act: the current player, or in `respond` the responder to an offer
+    /// (`GameState::actor`). A hot-seat UI shows a hand-over screen when it changes.
     pub seat: PlayerId,
+    /// The seat whose turn it is (differs from `seat` only in `respond`).
+    pub current: PlayerId,
     pub phase: &'static str,
     pub turn: u32,
     pub round: u32,
@@ -53,6 +58,169 @@ pub struct Prompt {
     /// Treasury rule on: the seat's banked points (already part of `pool` in its turn).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub treasury: Option<u32>,
+    /// Diplomacy (Europe: offers, treaties, subsidies, unrest), when any of those rules is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diplomacy: Option<DiplomacyInfo>,
+}
+
+/// What a diplomacy screen needs (diplomacy round; `docs/europe.md`, "Diplomacy").
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct DiplomacyInfo {
+    /// `respond`: the offer waiting for the prompted seat's answer (`respond {from, accept}`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub respond: Option<OfferInfo>,
+    /// The prompted seat's treaties in force.
+    pub treaties: Vec<TreatyInfo>,
+    /// Offers it may make now: per power, the deals allowed, with any payment from 0 to
+    /// `max_payment` and any length from 1 to `max_rounds` (`default_rounds` suggested).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<OfferOption>,
+    /// Treaties it may break now (`break_treaty {with}`), with the cost.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub breakable: Vec<BreakOption>,
+    /// Powers whose territory its armies may march through (military access).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub access: Vec<PlayerId>,
+    /// Its income from trade treaties per turn.
+    pub trade_income: u32,
+    /// Subsidies it may pay now (any amount from 1 to `max` to one of `targets`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subsidy: Option<SubsidyInfo>,
+    /// Its unrest track, if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unrest: Option<UnrestInfo>,
+    /// Legal marches through access territory now (`march_through` actions).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub marches_through: Vec<Action>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct OfferInfo {
+    pub from: PlayerId,
+    pub to: PlayerId,
+    pub deal: TreatyKind,
+    pub rounds: u32,
+    pub payment: u32,
+    /// The last round the treaty would hold if accepted now.
+    pub until: u32,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct TreatyInfo {
+    pub partner: PlayerId,
+    pub kind: TreatyKind,
+    pub until: u32,
+    /// Rounds after this one that it still holds.
+    pub rounds_left: u32,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct OfferOption {
+    pub to: PlayerId,
+    pub deals: Vec<TreatyKind>,
+    pub max_payment: u32,
+    pub default_rounds: u32,
+    pub max_rounds: u32,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct BreakOption {
+    pub with: PlayerId,
+    pub kinds: Vec<TreatyKind>,
+    /// Unrest added, and the level after it.
+    pub unrest: u32,
+    pub unrest_after: u32,
+    /// The level after reaches the revolt threshold (a revolt at the end of this turn).
+    pub revolt: bool,
+    /// Friendliness every other power loses toward the breaker.
+    pub friendliness_loss: f64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct SubsidyInfo {
+    pub max: u32,
+    pub targets: Vec<PlayerId>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct UnrestInfo {
+    pub level: u32,
+    pub threshold: u32,
+}
+
+fn diplomacy_info(s: &GameState, p: PlayerId) -> Option<DiplomacyInfo> {
+    let rn = &s.rules.nations;
+    if s.scenario.is_none() || !(rn.diplomacy || rn.breakable || rn.treaties || rn.subsidies || rn.subsidies_general || rn.passive_unrest) {
+        return None;
+    }
+    let mine = s.current == p && s.phase != Phase::Respond;
+    let respond = (s.phase == Phase::Respond).then(|| s.pending_offer()).flatten().filter(|o| o.to == p).map(|o| OfferInfo {
+        from: o.from,
+        to: o.to,
+        deal: o.deal,
+        rounds: o.rounds,
+        payment: o.payment,
+        until: s.round.max(1) + o.rounds,
+    });
+    let r = s.round.max(1);
+    let treaties = s
+        .nations
+        .treaties
+        .iter()
+        .filter(|t| t.until >= r && t.involves(p))
+        .map(|t| TreatyInfo { partner: t.partner(p), kind: t.kind, until: t.until, rounds_left: t.until - r, name: s.treaty_name(t) })
+        .collect();
+    let offer_phase = matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade | Phase::Attack);
+    let offers = if mine && offer_phase {
+        (0..s.num_players)
+            .filter_map(|to| {
+                let deals: Vec<TreatyKind> = TreatyKind::ALL.into_iter().filter(|&d| s.offer_blocked(p, to, d, 1, 0).is_none()).collect();
+                (!deals.is_empty()).then(|| OfferOption {
+                    to,
+                    deals,
+                    max_payment: s.pool,
+                    default_rounds: rn.offer_rounds,
+                    max_rounds: engine::politics::MAX_OFFER_ROUNDS,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let level = s.unrest.get(p as usize).copied().unwrap_or(0);
+    let threshold = s.unrest_rule(p).map(|(u, _)| u.threshold);
+    let breakable = if mine && s.phase == Phase::Attack {
+        s.breakable_partners(p)
+            .into_iter()
+            .map(|with| {
+                let kinds = s.treaties_between(p, with).map(|t| t.kind).collect();
+                let after = level + rn.break_unrest;
+                BreakOption { with, kinds, unrest: rn.break_unrest, unrest_after: after, revolt: threshold.is_some_and(|th| after >= th), friendliness_loss: rn.break_beta }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let access = (0..s.num_players).filter(|&q| s.has_access(p, q)).collect();
+    let max = if mine { s.subsidy_room(p) } else { 0 };
+    let subsidy = (max > 0 && matches!(s.phase, Phase::Reinforce | Phase::PlaceAfterTrade)).then(|| SubsidyInfo { max, targets: s.subsidy_targets(p) });
+    let marches_through = if mine && s.phase == Phase::Attack {
+        s.legal_actions().into_iter().filter(|a| matches!(a, Action::MarchThrough { .. })).collect()
+    } else {
+        Vec::new()
+    };
+    Some(DiplomacyInfo {
+        respond,
+        treaties,
+        offers,
+        breakable,
+        access,
+        trade_income: if rn.diplomacy { rn.trade_income * s.trade_partners(p) } else { 0 },
+        subsidy,
+        unrest: threshold.map(|threshold| UnrestInfo { level, threshold }),
+        marches_through,
+    })
 }
 
 /// One ship group of the prompted seat (phase 4): ships of one owner in one sea sharing a
@@ -577,6 +745,7 @@ impl Prompt {
         let hand = &s.hands[p as usize];
         let mut out = Prompt {
             seat,
+            current: s.current,
             phase: s.phase.name(),
             turn: s.turn,
             round: s.round,
@@ -601,8 +770,9 @@ impl Prompt {
             more: Vec::new(),
             groups: Vec::new(),
             treasury: s.rules.treasury.enabled.then(|| s.treasury.get(p as usize).copied().unwrap_or(0)),
+            diplomacy: diplomacy_info(s, seat),
         };
-        if s.current == p {
+        if s.current == p && s.phase != Phase::Respond {
             out.more = s
                 .legal_actions()
                 .into_iter()
@@ -628,8 +798,8 @@ impl Prompt {
         }
         let owned: Vec<TerritoryId> = s.owned_by(p).collect();
         match s.phase {
-            // Battles: `nap.battle` carries the choices.
-            Phase::GameOver | Phase::Battle | Phase::Join => {}
+            // Battles: `nap.battle` carries the choices; an offer: `diplomacy.respond`.
+            Phase::GameOver | Phase::Battle | Phase::Join | Phase::Respond => {}
             Phase::SetupPlace => {
                 out.place = Some(PlaceInfo { territories: owned, max: s.setup_pool[p as usize], away: Vec::new(), away_factor: 1 });
             }
@@ -756,6 +926,31 @@ impl Prompt {
             v.extend(sh.unload.iter().map(|u| Action::Unload { ship: sh.ship, to: u.to }));
         }
         v.extend(self.more.iter().copied());
+        if let Some(d) = &self.diplomacy {
+            if let Some(o) = &d.respond {
+                v.push(Action::Respond { from: o.from, accept: true });
+                v.push(Action::Respond { from: o.from, accept: false });
+            }
+            for o in &d.offers {
+                for &deal in &o.deals {
+                    for payment in [0, o.max_payment.div_ceil(4), o.max_payment] {
+                        let a = Action::Offer { to: o.to, deal, rounds: o.default_rounds, payment };
+                        if !v.contains(&a) {
+                            v.push(a);
+                        }
+                    }
+                }
+            }
+            v.extend(d.breakable.iter().map(|b| Action::BreakTreaty { with: b.with }));
+            v.extend(d.marches_through.iter().copied());
+            if let Some(sub) = &d.subsidy {
+                for &to in &sub.targets {
+                    for amount in 1..=sub.max {
+                        v.push(Action::Subsidy { to, amount });
+                    }
+                }
+            }
+        }
         if let Some(o) = &self.occupy {
             v.extend((o.min..=o.max).map(|count| Action::Occupy { count }));
             if let Some(k) = &o.kinds {
@@ -827,7 +1022,7 @@ mod tests {
                 let mut rng = engine::Rng::new(seed + 500);
                 let mut steps = 0;
                 while !s.is_over() && steps < 2500 {
-                    let p = Prompt::new(&s, s.current);
+                    let p = Prompt::new(&s, s.actor());
                     let all = p.all_actions();
                     assert!(!all.is_empty(), "no actions in {:?}", s.phase);
                     let set: HashSet<Action> = all.iter().copied().collect();
@@ -915,7 +1110,7 @@ mod tests {
             let mut rng = engine::Rng::new(seed + 77);
             let mut steps = 0;
             while !s.is_over() && steps < 4000 {
-                let p = Prompt::new(&s, s.current);
+                let p = Prompt::new(&s, s.actor());
                 assert!(p.treasury.is_some());
                 for g in &p.groups {
                     for m in &g.moves {
@@ -1009,7 +1204,7 @@ mod tests {
             let mut rng = engine::Rng::new(seed + 900);
             let mut steps = 0;
             while !s.is_over() && steps < 3000 {
-                let p = Prompt::new(&s, s.current);
+                let p = Prompt::new(&s, s.actor());
                 if let Some(b) = p.nap.battle.as_ref().filter(|_| s.phase == Phase::Join) {
                     for j in &b.join {
                         let mut c = s.clone();
@@ -1063,6 +1258,59 @@ mod tests {
     }
 
     /// Naval maps: random games that favour ship actions; the prompt equals the rules there too.
+    /// Europe with the diplomacy options: the prompt of the acting seat offers exactly the
+    /// legal actions, and in the `respond` phase it names the responder and the offer.
+    #[test]
+    fn diplomacy_prompt_names_the_responder() {
+        let map = load("europe-naval.json");
+        let n = map.scenario(Some("1805")).unwrap().seats() as u8;
+        let mut r = RulesConfig::preset("napoleonic-europe").unwrap();
+        r.nations.diplomacy = true;
+        r.nations.breakable = true;
+        r.nations.subsidies_general = true;
+        let rules = Arc::new(r);
+        let mut s = GameState::new(map, rules, n, 3);
+        let mut dice = RngDice::for_game(3);
+        let mut rng = engine::Rng::new(7);
+        let (mut responds, mut steps) = (0, 0);
+        while !s.is_over() && s.round < 4 && steps < 3000 {
+            let seat = s.actor();
+            let p = Prompt::new(&s, seat);
+            let d = p.diplomacy.as_ref().expect("diplomacy info");
+            // The diplomacy actions (the classic parts of the prompt don't cover Europe's
+            // typed raises, marshals and battles).
+            let dip = |a: &Action| {
+                matches!(a, Action::Offer { .. } | Action::Respond { .. } | Action::BreakTreaty { .. } | Action::MarchThrough { .. } | Action::Subsidy { .. })
+            };
+            let all: Vec<Action> = p.all_actions().into_iter().filter(|a| dip(a)).collect();
+            let set: HashSet<Action> = all.iter().copied().collect();
+            for a in &all {
+                s.check(a).unwrap_or_else(|e| panic!("prompt offered illegal {a:?}: {e}"));
+            }
+            let legal = s.legal_actions();
+            for a in legal.iter().filter(|a| dip(a)) {
+                assert!(set.contains(a), "legal {a:?} missing from prompt in {:?}", s.phase);
+            }
+            if s.phase == Phase::Respond {
+                let o = d.respond.as_ref().expect("the offer to answer");
+                assert_eq!((p.seat, p.current, o.to, o.from), (seat, s.current, seat, s.current));
+                assert_ne!(seat, s.current);
+                responds += 1;
+            } else {
+                assert!(d.respond.is_none());
+            }
+            // Mostly offers and answers, else anything legal.
+            let offer = legal.iter().copied().find(|a| matches!(a, Action::Offer { .. }));
+            let a = match offer {
+                Some(o) if rng.below(3) == 0 => o,
+                _ => legal[rng.below(legal.len() as u32) as usize],
+            };
+            s.apply(a, &mut dice, &mut ()).unwrap();
+            steps += 1;
+        }
+        assert!(responds > 0);
+    }
+
     #[test]
     fn naval_prompt_matches_rules() {
         let mut seen = HashSet::new();
@@ -1079,7 +1327,7 @@ mod tests {
                 let mut rng = engine::Rng::new(seed + 100);
                 let mut steps = 0;
                 while !s.is_over() && steps < 4000 {
-                    let p = Prompt::new(&s, s.current);
+                    let p = Prompt::new(&s, s.actor());
                     let all = p.all_actions();
                     assert!(!all.is_empty(), "no actions in {:?}", s.phase);
                     let set: HashSet<Action> = all.iter().copied().collect();
@@ -1174,7 +1422,7 @@ mod tests {
                 let mut rng = engine::Rng::new(seed);
                 let mut steps = 0;
                 while !s.is_over() && steps < 3000 {
-                    let p = Prompt::new(&s, s.current);
+                    let p = Prompt::new(&s, s.actor());
                     let all = p.all_actions();
                     assert!(!all.is_empty(), "no actions in {:?}", s.phase);
                     let set: HashSet<Action> = all.iter().copied().collect();

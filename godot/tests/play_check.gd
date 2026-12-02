@@ -86,6 +86,15 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 		else:
 			scene.confirm()
 		return true
+	if phase == "respond":
+		var yes := rng.randf() < 0.5
+		var b := find_button(scene.prompt_box, "Accept" if yes else "Reject")
+		check(b != null, "a respond prompt has Accept / Reject")
+		if b == null:
+			return false
+		b.pressed.emit()
+		nap_acts["respond"] = nap_acts.get("respond", 0) + 1
+		return true
 	if phase == "battle":
 		var rb := find_button(scene.battle_box, "Retreat")
 		if rb != null and rng.randf() < 0.25:

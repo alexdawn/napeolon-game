@@ -1267,6 +1267,51 @@ mod tests {
         assert!(simulated >= 1);
     }
 
+    /// A fresh Europe log with the diplomacy round's options on (offers and answers in the
+    /// `respond` phase, treaties broken, general subsidies, unrest for passivity): every event
+    /// kind is known, the turn ends match, the board follows the engine, and every line has a
+    /// description.
+    #[test]
+    fn diplomacy_log_replays() {
+        use arena::{job_paths, run_tournament, schedule, NamedMap, TournamentSpec};
+        let path = root().join("maps/europe-naval.json");
+        let map = Arc::new(Map::load(&path).unwrap());
+        let dir = std::env::temp_dir().join(format!("godot-diplomacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rules = r#"{"preset": "napoleonic-europe", "max_rounds": 14, "nations": {"subsidies_general": true,
+            "passive_unrest": true, "breakable": true, "diplomacy": true}}"#;
+        let spec = TournamentSpec {
+            maps: vec![NamedMap { file: path.to_string_lossy().into(), map }],
+            agents: vec![ai::AgentSpec::parse("greedy").unwrap()],
+            players: 7,
+            deals: 1,
+            seed: 5,
+            rules: Arc::new(RulesConfig::parse_arg(rules).unwrap()),
+            log_dir: Some(dir.clone()),
+            trace: false,
+            resume: false,
+        };
+        let jobs = schedule(&spec);
+        run_tournament(&spec, &jobs[..1]).unwrap();
+        let (log, _) = job_paths(&spec, &dir, &jobs[0]);
+        let text = arena::read_log(&log).unwrap();
+        assert!(text.contains(r#""kind":"offer_made""#) && text.contains(r#""phase":"respond""#));
+        let r = Replay::open(&log, None, Some(&root())).unwrap();
+        assert!(r.warnings.iter().all(|w| !w.contains("not known")), "{:?}", r.warnings);
+        assert!(r.turn_ends_checked > 0);
+        assert_eq!(r.turn_ends_mismatched, 0, "{:?}", r.warnings);
+        let sim = resimulate(&text, &r.map_path).unwrap();
+        assert_matches_engine(&r, &sim, "diplomacy log");
+        let offers: Vec<String> = r
+            .steps
+            .iter()
+            .filter(|st| matches!(st.action.get("kind").and_then(serde_json::Value::as_str), Some("offer" | "respond")))
+            .map(|st| crate::describe::describe(st, &r))
+            .collect();
+        assert!(!offers.is_empty() && offers.iter().all(|t| t.contains("offer")), "{offers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A fresh Europe log with every phase 5b nation option on: the replay knows every event
     /// kind (uprisings, liberations, subsidies, reforms after defeat), its turn ends match, and
     /// the board follows the engine re-simulating the game.

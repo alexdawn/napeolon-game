@@ -31,6 +31,18 @@ fn kinds_text(k: Option<&Value>) -> String {
     }
 }
 
+/// Diplomacy round: "trade treaty for 5 rounds (+3 points)".
+fn deal_text(a: &Value) -> String {
+    let deal = match a.get("deal").and_then(Value::as_str) {
+        Some("peace") => "non-aggression",
+        Some("access") => "military access",
+        Some(d) => d,
+        None => "?",
+    };
+    let pay = num(a, "payment").filter(|&p| p > 0).map(|p| format!(" (+{p} points)")).unwrap_or_default();
+    format!("{deal} treaty for {} rounds{pay}", n_or_q(a, "rounds"))
+}
+
 struct Namer<'a>(&'a Replay);
 
 impl Namer<'_> {
@@ -173,6 +185,9 @@ pub fn describe(st: &Step, r: &Replay) -> String {
                 nm.player(e, "player"),
                 if e.get("reason").and_then(Value::as_str) == Some("capital") { "capital lost" } else { "army broken" }
             )),
+            "unrest" if e.get("passive").and_then(Value::as_bool) == Some(true) => {
+                extras.push(format!("{} restless: idle against its rival (unrest {})", nm.player(e, "player"), n_or_q(e, "level")))
+            }
             "unrest" if num(e, "level").unwrap_or(0) >= 3 => {
                 extras.push(format!("unrest in {} at {}", nm.player(e, "player"), n_or_q(e, "level")))
             }
@@ -215,6 +230,7 @@ pub fn describe(st: &Step, r: &Replay) -> String {
             }
             "attrition" => extras.push(format!("{} lost {} to attrition on {}", nm.player(e, "player"), n_or_q(e, "count"), nm.terr(e, "territory"))),
             "retreat" => extras.push(format!("{} retreated", nm.player(e, "player"))),
+            "revolt" => extras.push(format!("revolt in {}", nm.terr(e, "territory"))),
             "marshal_lost" => extras.push(format!(
                 "{} {}",
                 nm.marshal(e, "marshal"),
@@ -375,6 +391,32 @@ fn body(a: &Value, evs: &[Value], player: u8, r: &Replay) -> String {
             ),
             _ => format!("{who} unloads ship #{} onto {}", n_or_q(a, "ship"), nm.terr(a, "to")),
         },
+        // Diplomacy round.
+        "offer" => format!("{who} offers {} a {}", nm.player(a, "to"), deal_text(a)),
+        "respond" => {
+            let yes = a.get("accept").and_then(Value::as_bool) == Some(true);
+            let until = find("offer_answered").filter(|e| e.get("accepted").and_then(Value::as_bool) == Some(true)).and_then(|e| num(e, "until"));
+            format!(
+                "{who} {} {}'s offer{}",
+                if yes { "accepts" } else { "rejects" },
+                nm.player(a, "from"),
+                until.map(|u| format!(" (until round {u})")).unwrap_or_default()
+            )
+        }
+        "break_treaty" => match find("treaty_broken") {
+            Some(e) => format!("{who} breaks its treaties with {} (unrest +{}, now {})", nm.player(a, "with"), n_or_q(e, "unrest"), n_or_q(e, "level")),
+            None => format!("{who} breaks its treaties with {}", nm.player(a, "with")),
+        },
+        "march_through" => {
+            let fought = find("battle").is_some() || find("army_battle").is_some();
+            format!(
+                "{who}: {} marches through {} and {} {}",
+                nm.marshal(a, "marshal"),
+                nm.terr(a, "via"),
+                if fought { "attacks" } else { "on to" },
+                nm.terr(a, "to")
+            )
+        }
         other => format!("{who} {}", other.replace('_', " ")),
     }
 }
