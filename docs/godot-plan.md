@@ -1,6 +1,6 @@
 # Plan: a Godot front end for the Rust engine and agents
 
-Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5, M6, M7 Linux (2026-11-28), playtest quick wins (2026-11-29), the phase 4 merge and playtest 2 UI items (2026-12-01) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
+Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5, M6, M7 Linux (2026-11-28), playtest quick wins (2026-11-29), the phase 4 merge and playtest 2 UI items (2026-12-01), the balance-round merge (2026-12-02) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
 
 Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, then (2) plays every ruleset the engine has (classic, naval, Napoleonic, later the Europe scenario) with humans and AI seats. The Rust crates stay the only implementation of the rules and the agents. The arena keeps running headless from the same crates.
 
@@ -371,3 +371,45 @@ default; player rules (`docs/rules-play.md`) in the rules window; fought battles
 log line; parchment texture (noise, multiplied over the fills); ship trails chained per group
 and faded faster, a seat's run of ship moves played back as one step; income and forage
 layers as gradients with a legend; the result says rounds.
+
+### Balance-round merge (branch `godot`, 2026-12-02)
+
+**Merge.** `master` at 30b778b (the balance round: fortresses, scaled province income,
+treaties, every phase 5b option in the preset) merged into `godot` without conflicts. The
+prompt tests then failed on two prompt bugs the new preset exposed, fixed in `play::prompt`:
+garrison attack targets included provinces of a power at peace (treaties), and single-ship
+moves were offered for an army's transports (which move only as a group).
+
+**The new rules in play and replay.**
+- Replay (`crates/godot`): the header has `fortresses` (with each one's home seat),
+  `treaties` (named from the map's scenario; logs carry only the pairs), `income_scale`,
+  `home_points`, `province_points`, `home_of`; boards have `income_carry` (from
+  `turn_end.income_carry`) and `points` per seat (checked against the engine's
+  `province_points` and `income_carry` in `balance_round_fields`). The first line of the round
+  after a treaty's last says "⚖ Treaty ended: the Peace of Basel (France–Prussia)". Log text
+  for subsidies, appeasing, banking, reforms by kind (decay, after defeat with militia),
+  uprisings, liberation, reform unlocked, unrest from 3, ship groups (sail, group, split,
+  unload), embarking, and landing totals (one "lost, killed" for all rounds).
+- Prompt: `MarchOdds.walls` and `BattleInfo.walls` (walls still standing; they are part of
+  the defenders, so the odds already include them; the prompt test checks both).
+- GDScript (`scenario_info.gd`, shared by play and replay): a tower by fortress counters with
+  the wall count (grey when home-only walls are held by another nation); the province tooltip
+  says who the walls count for; "Walls (Magdeburg)" rows and a fortress icon in the battle
+  modal, "incl. N walls" in march odds; the treaties in force under the score table; a click
+  on a protected province says "At peace with Prussia through round 6: the Peace of Basel…";
+  "Provinces: 50 pts + 3 carried = 53 → 10 (5 pts each), 3 carried to next turn" under the
+  points; the income layer (I) and tooltips use province points with the home bonus.
+- `docs/rules-play.md`: fortresses, province points and carry, treaties, subsidies,
+  uprisings, decay, reform after defeat.
+
+**Playtest 2 notes.** The winner window is centred on the map view (left of the side panel)
+and says the rounds. Ship pills draw the anchor and sail in the owner's colour on parchment
+(the emoji sails were red for everyone). Infantry, cavalry, artillery and fortress icons
+(`godot/icons/*.svg`, `unit_icons.gd`) in the army sheet, the raise buttons and the battle
+modal's side composition.
+
+**Checks.** A Europe preset fixture (`europe-preset`, short game) joins the replay fixtures;
+`play_check.gd` plays a full Europe preset game with France and Britain human (hot seat)
+against greedy AIs and checks the fortress marks and tooltip, the treaty panel, a treaty
+refusal, the income line, the points layer, a treaty's end in the log and subsidy text.
+

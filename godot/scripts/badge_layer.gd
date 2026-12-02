@@ -41,6 +41,9 @@ var dimmed := {}
 var spent := {}
 var vp := {}
 var income := PackedInt32Array()
+## Balance round: fortresses, territory -> {walls, active}: a tower right of the badge with
+## the wall count (greyed out while home-only walls are held by another nation).
+var fortresses := {}
 var offset_px := Vector2.ZERO  # from the label point, in screen pixels
 var zoom := 1.0
 
@@ -82,6 +85,11 @@ func set_dimmed(d: Dictionary, s: Dictionary) -> void:
 
 func set_vp(cities: Dictionary) -> void:
 	vp = cities
+	queue_redraw()
+
+
+func set_fortresses(f: Dictionary) -> void:
+	fortresses = f
 	queue_redraw()
 
 
@@ -212,6 +220,8 @@ func _draw() -> void:
 			_unit_bar(r, unit_mix(t))
 		if vp.has(t):
 			_star(Vector2(-r - 5.0, -r + 3.0), 6.5)
+		if fortresses.has(t):
+			_tower(Vector2(r + 7.0, -r + 4.0), fortresses[t], font)
 		if t < income.size() and income[t] > 0:
 			var it := "+%d" % income[t]
 			var isz := font.get_string_size(it, HORIZONTAL_ALIGNMENT_CENTER, -1, 11)
@@ -240,6 +250,27 @@ func counter_at(map_pos: Vector2) -> Dictionary:
 		if (h[0] as Rect2).has_point(map_pos):
 			return {"territory": h[1], "army": h[2]}
 	return {}
+
+
+## A small crenellated tower (fortress) centred at c, with its wall count beside it.
+func _tower(c: Vector2, f: Dictionary, font: Font) -> void:
+	var on: bool = f.get("active", true)
+	var stone := Color("#d8d0bc") if on else Color("#8d8a84")
+	var edge := Color("#2b2b28")
+	var w := 10.0
+	var h := 11.0
+	var x := c.x - w * 0.5
+	var y := c.y - h * 0.5
+	var pts := PackedVector2Array([Vector2(x, y + h), Vector2(x, y), Vector2(x + 2.5, y), Vector2(x + 2.5, y + 2.5),
+		Vector2(x + 3.75, y + 2.5), Vector2(x + 3.75, y), Vector2(x + 6.25, y), Vector2(x + 6.25, y + 2.5),
+		Vector2(x + 7.5, y + 2.5), Vector2(x + 7.5, y), Vector2(x + w, y), Vector2(x + w, y + h)])
+	draw_colored_polygon(pts, stone)
+	pts.append(pts[0])
+	draw_polyline(pts, edge, 1.0, true)
+	draw_rect(Rect2(c.x - 1.5, y + h - 4.0, 3.0, 4.0), edge)
+	var txt := str(int(f.get("walls", 0)))
+	draw_string_outline(font, Vector2(x + w + 1.0, y + h - 1.0), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, 3, Color(1, 1, 1, 0.9))
+	draw_string(font, Vector2(x + w + 1.0, y + h - 1.0), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, edge if on else Color("#5a5a56"))
 
 
 ## A five-pointed star (victory city).

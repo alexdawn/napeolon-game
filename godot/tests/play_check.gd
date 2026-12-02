@@ -330,7 +330,15 @@ func _initialize() -> void:
 	# The scene's board is the session's.
 	var st := s.state(s.step_count())
 	check(scene.view.badges.counts == st.armies and scene.log_line_count() == s.step_count(), "scene shows the final board and every line")
-	check(scene.result_box.visible and scene.result_label.text.contains("Log:"), "result shown: %s" % scene.result_label.text)
+	check(scene.result_box.visible and scene.result_log.text.contains("Log:") and scene.result_label.text.contains("round"),
+		"result shown with rounds: %s" % scene.result_label.text)
+	# Centred on the map view (left of the side panel), not on the window.
+	await process_frame
+	var area: Control = scene.result_box.get_parent()
+	var rc: Vector2 = scene.result_box.get_global_rect().get_center()
+	check(area is CenterContainer and area.offset_right == -scene.PANEL_W and area.offset_top == scene.TOP_H
+		and area.offset_bottom == -scene.BOTTOM_H and rc.distance_to(area.get_global_rect().get_center()) < 4.0,
+		"result centred on the map view: %s vs %s" % [rc, area.get_global_rect().get_center()])
 	# The log file replays in the viewer with the same final board, and has the seed on disk.
 	var log_path: String = scene._log_path()
 	check(log_path.begins_with(runs_dir) and FileAccess.file_exists(log_path), "log written to the runs dir: %s" % log_path)
@@ -636,6 +644,106 @@ func _initialize() -> void:
 					ai_landings[int(ln.player)] = ai_landings.get(int(ln.player), 0) + 1
 		OS.delay_msec(1)
 	check(ai_landings.get(1, 0) > 0, "AI Britain lands armies in play (landings by seat: %s, %d lines)" % [ai_landings, seen_lines])
+	scene.abandon()
+
+	# 3h. A full Europe preset game (balance round: fortresses, treaties, scaled income, the
+	# nation mechanics) with France and Britain human (hot seat) against AIs, to the end.
+	var hseats := []
+	for i in int(europe.scenarios[0].majors):
+		hseats.append({"type": "human", "name": ["Ann", "Bob"][i]} if i < 2 else {"type": "ai", "spec": "greedy"})
+	err = scene.start({"map": europe.file, "seed": 17, "rules": {"preset": "napoleonic-europe"}, "seats": hseats}, runs_dir)
+	check(err == "", "Europe hot seat (France, Britain) starts: %s" % err)
+	scene.set_speed(scene.SPEEDS.size() - 1)
+	var SI = load("res://scripts/scenario_info.gd")
+	for i in 3000:
+		tick(scene, 0.0)
+		if not scene._hd.is_empty():
+			break
+		OS.delay_msec(1)
+	var hd3: Dictionary = scene._hd
+	check((hd3.fortresses as Array).size() >= 5 and (hd3.treaties as Array).size() >= 4 and int(hd3.income_scale) == 5,
+		"header: %d fortresses, %d treaties, income scale %d" % [(hd3.fortresses as Array).size(), (hd3.treaties as Array).size(), int(hd3.income_scale)])
+	var alps := -1
+	var magdeburg := -1
+	for f in hd3.fortresses:
+		if str(f.name) == "the Alps":
+			alps = int(f.territory)
+		elif str(f.name) == "Magdeburg":
+			magdeburg = int(f.territory)
+	check(alps >= 0 and SI.walls(hd3, alps, 0) > 0 and SI.walls(hd3, alps, 3) > 0, "the Alps' walls count for any holder")
+	check(magdeburg >= 0 and SI.walls(hd3, magdeburg, int(hd3.home_of[magdeburg])) > 0 and SI.walls(hd3, magdeburg, 0) == 0,
+		"Magdeburg's walls only for its home nation")
+	var hs := {"fort_marks": false, "treaty_panel": false, "income_text": "", "refusal": "", "fort_tip": false,
+		"treaty_end": false, "walls_odds": false, "covers": 0, "acts": [0, 0], "points_layer": false}
+	var hrng := RandomNumberGenerator.new()
+	hrng.seed = 21
+	var hatt := {}
+	var hframes := 0
+	var hseen := 0
+	while hframes < 800000 and not (scene.finished and scene.shown == scene.steps):
+		hframes += 1
+		tick(scene)
+		while hseen < scene.shown:
+			hseen += 1
+			var tx := str(scene.session.line(hseen).text)
+			hs.treaty_end = hs.treaty_end or tx.contains("Treaty ended") or tx.contains("Treaties ended")
+		if scene.cover.visible:
+			hs.covers += 1
+			scene.start_turn()
+			continue
+		if not scene.can_act():
+			OS.delay_msec(1)
+			continue
+		var hp: Dictionary = scene.prompt
+		var seat := int(hp.seat)
+		if not hs.fort_marks:
+			hs.fort_marks = scene.view.badges.fortresses.size() >= 5
+			hs.fort_tip = "\n".join(scene.province_lines(alps)).contains("Fortress: the Alps")
+		if int(scene.state.get("round", 0)) <= 4 and scene.treaty_label.visible and scene.treaty_label.text.contains("Peace of Basel"):
+			hs.treaty_panel = true
+		if str(hp.phase) == "reinforce" and hs.income_text == "":
+			hs.income_text = scene.income_label.text if scene.income_label.visible else ""
+			# The carry it announces is the engine's (the board's latest carry).
+			check(hs.income_text.ends_with("%d carried to next turn." % int(scene.state.income_carry[seat])),
+				"income line carry matches the board: '%s' vs %d" % [hs.income_text, int(scene.state.income_carry[seat])])
+		if not hs.points_layer:
+			scene.set_income(true)
+			var hv: PackedInt32Array = scene._income
+			hs.points_layer = hv.size() == scene.data.territory_count() and hv[int(hd3.home_of.find(0))] >= 1 and scene.value_legend.visible
+			scene.set_income(false)
+		if str(hp.phase) == "attack" and hs.refusal == "" and seat == 0:
+			# France next to Prussia in the first rounds: the treaty says why nothing is offered.
+			for t in scene.data.territory_count():
+				if int(scene.state.owner[t]) != 3:
+					continue
+				var near := false
+				for n in scene.data.territory_neighbours(t):
+					near = near or int(scene.state.owner[n]) == 0
+				if near and not SI.treaty_between(hd3, 0, 3, int(scene.state.round)).is_empty():
+					scene.sel_army = -1
+					scene.sel_from = -1
+					scene.click_territory(t)
+					hs.refusal = scene.error_label.text
+					scene.error_label.text = ""
+					break
+		if str(hp.phase) == "attack":
+			for m in hp.get("marches", []):
+				for tt in m.to:
+					if tt.get("odds") != null and int(tt.odds.get("walls", 0)) > 0:
+						hs.walls_odds = true
+		if human_move(scene, hrng, hatt):
+			hs.acts[seat] += 1
+	check(scene.finished and scene.game_error == "" and hs.acts[0] > 20 and hs.acts[1] > 20,
+		"Europe hot seat plays to the end (%d frames, moves %s, error '%s', %s)" % [hframes, hs.acts, scene.game_error, scene.result_label.text])
+	check(hs.covers > 2, "hot-seat covers between France and Britain (%d)" % hs.covers)
+	check(hs.fort_marks and hs.fort_tip, "fortress icons and the Alps tooltip")
+	check(hs.treaty_panel, "treaties listed under the score table")
+	check(hs.refusal.contains("At peace with") and hs.refusal.contains("through round"), "a treaty refusal explains itself: '%s'" % hs.refusal)
+	check(hs.income_text.contains("pts") and hs.income_text.contains("carried"), "income label shows points and carry: '%s'" % hs.income_text)
+	check(hs.points_layer, "the income layer shows province points")
+	check(hs.treaty_end, "a log line says when a treaty ends")
+	# (Britain, the subsidiser, is human here; the subsidy text is checked in the Rust tests.)
+	print("  (walls in march odds seen: %s)" % hs.walls_odds)
 	scene.abandon()
 
 	# 3f. Playtest quick wins: rules as BBCode, the points label, end-button labels, saves,

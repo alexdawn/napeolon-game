@@ -7,6 +7,7 @@
 class_name BattleView
 extends PanelContainer
 
+const UnitIcons := preload("res://scripts/unit_icons.gd")
 const MAX_ROWS := 4
 const ROW_H := 26.0
 const ROUND_ROWS := 5
@@ -24,7 +25,7 @@ var odds: Label
 var side_heads: Array[Label] = []
 var side_rows: Array[VBoxContainer] = []
 var side_totals: Array[Label] = []
-var side_kinds: Array[Label] = []
+var side_kinds: Array[HBoxContainer] = []
 var round_head: Array[Label] = []
 var rounds_grid: GridContainer
 var rounds_scroll: ScrollContainer
@@ -72,7 +73,8 @@ func _init() -> void:
 		var tot := _label(20, TEXT, HORIZONTAL_ALIGNMENT_LEFT, 30)
 		box.add_child(tot)
 		side_totals.append(tot)
-		var k := _label(14, DIM, HORIZONTAL_ALIGNMENT_LEFT, 20)
+		var k := HBoxContainer.new()
+		k.custom_minimum_size = Vector2(COL_W, 22)
 		box.add_child(k)
 		side_kinds.append(k)
 	col.add_child(HSeparator.new())
@@ -128,7 +130,7 @@ static func _label(size: int, colour: Color, align: HorizontalAlignment, h: floa
 
 
 ## Show a battle. `info`: {key, title, sub, odds (percent, or -1), sides: [{head, rows:
-## [[name, units, note]], total, kinds}] × 2, rounds: [[attacker lost, defender lost]],
+## [[name, units, note]], total, kinds ([inf, cav, art] shown with icons, or a text), walls}] × 2, rounds: [[attacker lost, defender lost]],
 ## loss_colours: [Color, Color] (each side's losses), heads: [String, String], note,
 ## title_colour?}. Rounds beyond those shown before (same key) animate.
 func show_battle(info: Dictionary) -> void:
@@ -154,7 +156,7 @@ func show_battle(info: Dictionary) -> void:
 		var sd: Dictionary = sides[i] if i < sides.size() else {}
 		side_heads[i].text = str(sd.get("head", ""))
 		_fill_rows(side_rows[i], sd.get("rows", []))
-		side_kinds[i].text = str(sd.get("kinds", ""))
+		_fill_kinds(side_kinds[i], sd.get("kinds"), int(sd.get("walls", 0)))
 		_set_total(i, int(sd.get("total", 0)))
 	var heads: Array = info.get("heads", ["Attacker lost", "Defender lost"])
 	round_head[1].text = str(heads[0])
@@ -202,6 +204,19 @@ static func odds_colour(pct: int) -> String:
 	return "#7fdc7a" if pct >= 65 else ("#f2c46b" if pct >= 40 else "#ff7b6b")
 
 
+## A side's units by type with icons (`kinds`: [inf, cav, art], or a text), and its walls.
+func _fill_kinds(box: HBoxContainer, kinds, walls: int) -> void:
+	for c in box.get_children():
+		box.remove_child(c)
+		c.queue_free()
+	if kinds is String:
+		var l := _label(14, DIM, HORIZONTAL_ALIGNMENT_LEFT, 20)
+		l.text = kinds
+		box.add_child(l)
+	elif kinds != null:
+		box.add_child(UnitIcons.row(kinds, 18.0, 14, DIM, walls))
+
+
 func _fill_rows(box: VBoxContainer, rows: Array) -> void:
 	for c in box.get_children():
 		box.remove_child(c)
@@ -212,6 +227,8 @@ func _fill_rows(box: VBoxContainer, rows: Array) -> void:
 		var r: Array = rows[i]
 		var row := HBoxContainer.new()
 		row.custom_minimum_size = Vector2(COL_W, ROW_H)
+		if str(r[0]).begins_with("Walls"):
+			row.add_child(UnitIcons.icon_rect("fortress", 18.0))
 		var name := _label(15, TEXT, HORIZONTAL_ALIGNMENT_LEFT, ROW_H)
 		name.text = str(r[0]) + ("  " + str(r[2]) if r.size() > 2 and str(r[2]) != "" else "")
 		name.size_flags_horizontal = Control.SIZE_EXPAND_FILL

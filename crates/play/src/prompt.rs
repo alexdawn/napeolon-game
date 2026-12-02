@@ -867,6 +867,17 @@ mod tests {
                     }
                     if let Some(b) = &nap.battle {
                         assert!((0.0..=1.0).contains(&b.p_win));
+                        // Walls standing are part of the defenders (fortresses).
+                        assert!(b.defender_kinds[0] >= b.walls);
+                    }
+                    for m in &nap.marches {
+                        for t in m.to.iter().filter_map(|t| t.odds.as_ref().map(|o| (t.to, o))) {
+                            assert_eq!(t.1.walls, s.walls(t.0));
+                            assert!(t.1.defenders[0] >= t.1.walls);
+                            if t.1.walls > 0 {
+                                seen.insert("walls");
+                            }
+                        }
                     }
                     // Prefer the interesting choices so games reach battles.
                     let marches: Vec<Action> = all.iter().copied().filter(|a| matches!(a, Action::MarchArmy { .. })).collect();

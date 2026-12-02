@@ -15,6 +15,7 @@ signal retry_requested(log_path: String, action_index: int, seat: int)
 
 const BadgeLayerScript := preload("res://scripts/badge_layer.gd")
 const RecentLogsScript := preload("res://scripts/recent_logs.gd")
+const SI := preload("res://scripts/scenario_info.gd")
 ## Base seconds per action at each speed; PACE scales it by the kind of action.
 const SPEEDS := [["Slow", 1.0], ["Normal", 0.4], ["Fast", 0.12], ["Very fast", 0.03]]
 ## Playback hold per action class (ReplayLog.line_paces()), times the speed's base delay:
@@ -65,6 +66,8 @@ var pos_label: Label
 var play_btn: Button
 var speed_pick: OptionButton
 var legend: GridContainer
+var treaty_label: Label  ## treaties in force at the shown position (balance round)
+var _hd := {}
 var _legend_rows: Array = []  # per seat: [swatch, name, terr, armies, cards]
 var log_list: ItemList
 var line_label: Label
@@ -144,6 +147,7 @@ func open_log(path: String) -> String:
 	for vc in hd.victory_cities:
 		_cities[int(vc.territory)] = vc.city
 	view.badges.set_vp(_cities)
+	_hd = hd
 	RecentLogsScript.add(path)
 
 	file_label.text = path.get_file()
@@ -214,6 +218,10 @@ func seek(p: int) -> void:
 	view.ships.set_armies(BadgeLayerScript.armies_at_sea(state, marshal_name, seat_colour))
 	view.trail.set_marks(replay.marks(p), seat_colours)
 	view.ships.set_ships(state.ships, seat_colours)
+	view.badges.set_fortresses(SI.fortress_marks(_hd, owner))
+	var tl := SI.treaty_lines(_hd, int(state.get("round", 0)), _names)
+	treaty_label.visible = not tl.is_empty()
+	treaty_label.text = "⚖ At peace (no attacks between them):\n  " + "\n  ".join(tl) if not tl.is_empty() else ""
 	chart_view.set_position_marker(p)
 	_update_tab()
 	_update_result()
@@ -456,6 +464,9 @@ func _hover(screen_pos: Vector2) -> void:
 		lines.append(("Marshal: " if mn.size() == 1 else "Marshals: ") + ", ".join(mn))
 	if _cities.has(t):
 		lines.append("Victory city: %s (1 VP)" % _cities[t])
+	if SI.scaled(_hd):
+		lines.append("Province income: %d pts (%d make 1)" % [SI.points_at(_hd, t, o), int(_hd.income_scale)])
+	lines.append_array(SI.fortress_lines(_hd, t, o, _names))
 	_show_tooltip(lines, screen_pos)
 
 
@@ -615,6 +626,12 @@ func _build_ui() -> void:
 	legend = GridContainer.new()
 	legend.columns = 5
 	col.add_child(legend)
+	treaty_label = Label.new()
+	treaty_label.autowrap_mode = TextServer.AUTOWRAP_WORD
+	treaty_label.add_theme_font_size_override("font_size", 12)
+	treaty_label.add_theme_color_override("font_color", Color("#a9c4de"))
+	treaty_label.visible = false
+	col.add_child(treaty_label)
 	# Retry from here (M4): visible, disabled until live play exists.
 	var retry_row := HBoxContainer.new()
 	col.add_child(retry_row)

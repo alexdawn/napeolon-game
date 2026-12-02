@@ -26,6 +26,8 @@ extends Node2D
 const BadgeLayerScript := preload("res://scripts/badge_layer.gd")
 const RecentLogsScript := preload("res://scripts/recent_logs.gd")
 const ReplayScript := preload("res://scripts/replay.gd")
+const SI := preload("res://scripts/scenario_info.gd")
+const UnitIcons := preload("res://scripts/unit_icons.gd")
 const SPEEDS := [["Slow", 1.0], ["Normal", 0.5], ["Fast", 0.15], ["Instant", 0.0]]
 const PACE := {"marshal_battle": 2.5, "conquest": 1.8, "battle": 0.7, "move": 0.5, "other": 1.0}
 const PANEL_W := 400.0
@@ -122,6 +124,7 @@ var cover_label: Label
 var cover_btn: Button
 var result_box: PanelContainer
 var result_label: Label
+var result_log: Label
 var tooltip: PanelContainer
 var tooltip_text: Label
 var place_count: SpinBox
@@ -129,6 +132,9 @@ var count_slider: HSlider
 var count_label: Label
 var pool_label: Label
 var treasury_label: Label
+var income_label: Label  ## scaled province income: points, carry (balance round)
+var treaty_label: Label  ## treaties in force under the score table (balance round)
+var _hd := {}  ## the log header (fortresses, treaties, province points)
 var _drawn := {}  ## seat -> points drawn from the treasury at its last turn start
 var end_panel: PanelContainer
 var battle_layer: Control  ## the battle modal (dims and blocks the map)
@@ -299,6 +305,7 @@ func _setup_board() -> void:
 		else:
 			majors += 1
 	view.badges.set_vp(_cities)
+	_hd = hd
 	_income = province_values(hd)
 	set_income(income_on)
 	_build_legend()
@@ -313,6 +320,9 @@ func _setup_board() -> void:
 ## Per territory: the scenario's province value (the income layer), or empty without one.
 func province_values(hd: Dictionary) -> PackedInt32Array:
 	var out := PackedInt32Array()
+	if SI.scaled(hd):
+		# Scaled income (balance round): the points each province pays its holder now.
+		return SI.point_values(hd, state.get("owner", hd.get("home_of", PackedInt32Array())))
 	var sc_name := str(hd.get("scenario", ""))
 	if sc_name == "" or sc_name == "<null>":
 		return out
@@ -365,7 +375,7 @@ func _update_value_layer() -> void:
 	if income_on and not _income.is_empty():
 		var g := _gradient(INCOME_GRADIENT)
 		var r := view.set_value_layer(_income, g)
-		_show_value_legend("Province income", g, r)
+		_show_value_legend("Province points (%d make 1)" % int(_hd.income_scale) if SI.scaled(_hd) else "Province income", g, r)
 	elif forage_on and not _forage.is_empty():
 		var g := _gradient(FORAGE_GRADIENT)
 		var f := PackedInt32Array()
@@ -637,8 +647,24 @@ func _draw_position(p: int) -> void:
 	view.ships.set_armies(BadgeLayerScript.armies_at_sea(state, marshal_name, seat_colour))
 	view.trail.set_marks(session.marks(p), seat_colours)
 	view.ships.set_ships(state.ships, seat_colours)
+	view.badges.set_fortresses(SI.fortress_marks(_hd, owner))
+	if SI.scaled(_hd):
+		_income = SI.point_values(_hd, owner)
+		if income_on:
+			view.badges.set_income(_income)
+			_update_value_layer()
+	_update_treaties()
 	_update_piece_marks()
 	_update_legend()
+
+
+## Treaties in force at the shown position, under the score table.
+func _update_treaties() -> void:
+	if treaty_label == null:
+		return
+	var lines := SI.treaty_lines(_hd, int(state.get("round", 0)), names)
+	treaty_label.visible = not lines.is_empty()
+	treaty_label.text = "⚖ At peace (no attacks between them):\n  " + "\n  ".join(lines) if not lines.is_empty() else ""
 
 
 ## Warnings and hints on the counters: a red glow on the human's territories holding more than
@@ -738,7 +764,8 @@ func _show_result() -> void:
 			text += " after %d round%s" % [rounds, "" if rounds == 1 else "s"]
 		elif res.get("turns") != null:
 			text += " after %d turns" % int(res.turns)
-	result_label.text = text + "\nLog: " + session.log_file()
+	result_label.text = text.replace(" after ", "\nafter ")
+	result_log.text = "Log: " + session.log_file()
 	result_box.visible = true
 	RecentLogsScript.add(_log_path())
 
@@ -833,6 +860,7 @@ func _rebuild_prompt() -> void:
 	_end_armed = false
 	pool_label.visible = false
 	treasury_label.visible = false
+	income_label.visible = false
 	error_label.text = ""
 	if not battle_layer.has_meta("watch"):
 		_clear(battle_box)
@@ -871,6 +899,9 @@ func _rebuild_prompt() -> void:
 	if p.get("pool") != null and int(p.pool) > 0 and phase in ["setup_place", "reinforce", "place_after_trade"]:
 		pool_label.text = "%d %s left" % [int(p.pool), "points" if p.get("raise") != null else ("army" if int(p.pool) == 1 else "armies")]
 		pool_label.visible = true
+	if phase in ["reinforce", "place_after_trade"]:
+		income_label.text = SI.income_text(_hd, state, int(p.seat))
+		income_label.visible = income_label.text != ""
 	if p.get("treasury") != null and phase in ["reinforce", "place_after_trade"]:
 		var drawn := int(_drawn.get(int(p.seat), 0))
 		treasury_label.text = ("Includes %d from the treasury. " % drawn if drawn > 0 else "") + "Points you bank are kept for later turns."
@@ -1568,6 +1599,10 @@ func _group_click(t: int) -> bool:
 		sel_load = -1
 		_rebuild_prompt()
 		return true
+	var why := SI.treaty_refusal(_hd, state, int(prompt.seat), t, names)
+	if why != "" and data.territory_seas(t).has(sel_zone):
+		error_label.text = why
+		return true
 	for sh in _selected():
 		if (sh.get("load", []) as Array).any(func(l): return int(l.from) == t):
 			sel_load = t
@@ -1693,13 +1728,15 @@ func _prompt_army(p: Dictionary) -> void:
 		data.territory_name(int(m.from)), int(m.units), kinds_text(m.kinds), int(m.moves_left), int(m.movement), int(m.supply), int(m.wins)]
 	sheet.autowrap_mode = TextServer.AUTOWRAP_WORD
 	prompt_box.add_child(sheet)
+	prompt_box.add_child(UnitIcons.row(m.kinds, 20.0, 14))
 	if sel_to < 0:
 		prompt_hint.text = "Click a green territory to march, a red one to attack. Esc deselects."
 		var lines := PackedStringArray()
 		for t in m.to:
 			if t.attack:
-				lines.append("⚔ %s: %d%% (%d vs %d)" % [data.territory_name(int(t.to)), roundi(float(t.odds.p_win) * 100),
-					_sum(t.odds.attackers), _sum(t.odds.defenders)])
+				var wl := int(t.odds.get("walls", 0))
+				lines.append("⚔ %s: %d%% (%d vs %d%s)" % [data.territory_name(int(t.to)), roundi(float(t.odds.p_win) * 100),
+					_sum(t.odds.attackers), _sum(t.odds.defenders), ", incl. %d walls" % wl if wl > 0 else ""])
 			else:
 				lines.append("→ %s%s" % [data.territory_name(int(t.to)), " (−%d attrition)" % int(t.attrition) if int(t.get("attrition", 0)) > 0 else ""])
 		var l := Label.new()
@@ -1716,6 +1753,9 @@ func _prompt_army(p: Dictionary) -> void:
 		prompt_hint.text = "Attack %s with %s: %d%% to win if every army in reach joins.\nYours %s vs theirs %s." % [
 			data.territory_name(sel_to), marshal_name(sel_army), roundi(float(o.get("p_win", 0.0)) * 100),
 			kinds_text(o.get("attackers")), kinds_text(o.get("defenders"))]
+		if int(o.get("walls", 0)) > 0:
+			prompt_hint.text += "\nTheirs include %d walls (%s): extra defending infantry that take your first hits." % [
+				int(o.walls), str(SI.fortress(_hd, sel_to).get("name", "a fortress"))]
 		var row := HBoxContainer.new()
 		prompt_box.add_child(row)
 		var b := Button.new()
@@ -1857,9 +1897,20 @@ func _new_track(to: int, from: int, attacker: int, defender: int) -> Dictionary:
 			garrison -= int(m.get("units", 0))
 	if garrison > 0 or rows.is_empty():
 		rows.append(["Garrison", maxi(0, garrison), ""])
+	# Fortress walls: extra defenders that take the first hits; battle events report only real
+	# losses, so they stay out of the total.
+	var w := SI.walls(_hd, to, defender)
+	if w > 0:
+		rows.append([_walls_label(to), w, "first hits"])
 	return {"to": to, "from": from, "lead": -1, "attacker": attacker, "defender": defender, "rounds": [], "joined": [],
 		"def_joined": [], "open": true, "outcome": "", "ended": false, "landing": false, "zone": -1, "att_rows": [],
 		"def_rows": rows, "att_left": 0, "def_left": total, "key": "%d:%d:%d" % [shown, to, attacker]}
+
+
+## "🏰 Walls (Magdeburg)" for a fortress territory's walls row.
+func _walls_label(t: int) -> String:
+	var f := SI.fortress(_hd, t)
+	return "Walls (%s)" % f.name if not f.is_empty() else "Walls"
 
 
 ## The battle modal's content from the prompt's battle (`b`, the human's) or the track.
@@ -1882,8 +1933,9 @@ func _battle_info(b) -> Dictionary:
 	var def_rows := []
 	var at := 0
 	var dt := 0
-	var ak := ""
-	var dk := ""
+	var ak = null  # [inf, cav, art] (shown with icons)
+	var dk = null
+	var walls_now := 0
 	if b != null:
 		if b.get("landing") != null:
 			var ms := PackedStringArray()
@@ -1899,11 +1951,17 @@ func _battle_info(b) -> Dictionary:
 			def_rows.append([marshal_name(int(x.marshal)), int(x.units), ""])
 			dsum += int(x.units)
 		at = _sum(b.attacker_kinds)
-		dt = _sum(b.defender_kinds)
+		var w := int(b.get("walls", 0))
+		dt = _sum(b.defender_kinds) - w
 		if dt - dsum > 0 or def_rows.is_empty():
 			def_rows.append(["Garrison", maxi(0, dt - dsum), ""])
-		ak = kinds_long(b.attacker_kinds)
-		dk = kinds_long(b.defender_kinds)
+		if w > 0:
+			def_rows.append([_walls_label(to), w, "first hits"])
+		ak = b.attacker_kinds
+		walls_now = w
+		var dkk: Array = (b.defender_kinds as Array).duplicate()
+		dkk[0] = maxi(0, int(dkk[0]) - w)
+		dk = dkk
 	else:
 		att_rows = (bt.get("att_rows", []) as Array).duplicate()
 		for j in bt.get("joined", []):
@@ -1916,7 +1974,7 @@ func _battle_info(b) -> Dictionary:
 	var you_att := is_human(att) and not watching
 	var you_def := is_human(def) and not watching
 	info.sides = [{"head": ("Your armies" if you_att else an), "rows": att_rows, "total": at, "kinds": ak},
-		{"head": ("Your defenders" if you_def else dn + " (defending)"), "rows": def_rows, "total": dt, "kinds": dk}]
+		{"head": ("Your defenders" if you_def else dn + " (defending)"), "rows": def_rows, "total": dt, "kinds": dk, "walls": walls_now}]
 	info.rounds = rounds
 	if you_att:
 		info.heads = ["You lost", "You killed"]
@@ -2166,6 +2224,8 @@ func _prompt_recruit(p: Dictionary) -> void:
 		var cap := int(pl.max) / maxi(1, factor)
 		var bi := Button.new()
 		bi.text = "Infantry"
+		bi.icon = UnitIcons.texture("infantry")
+		bi.add_theme_constant_override("icon_max_width", 20)
 		bi.name = "Confirm"
 		bi.pressed.connect(func(): act({"kind": "place", "territory": sel_from, "count": clampi(int(place_count.value), 1, maxi(1, cap))}))
 		brow.add_child(bi)
@@ -2179,6 +2239,8 @@ func _prompt_recruit(p: Dictionary) -> void:
 			var each: int = spec[1] * factor
 			# The cap is what the points left pay for (not a unit limit): say so.
 			b.text = "%s · %d pts (afford %d)" % [kind.capitalize(), each, mx]
+			b.icon = UnitIcons.texture(kind)
+			b.add_theme_constant_override("icon_max_width", 20)
 			b.tooltip_text = "%s costs %d points per unit here%s. With %d points left you can afford up to %d; the Count box sets how many to raise." % [
 				kind.capitalize(), each, " (away from home)" if factor > 1 else "", pool, mx]
 			b.pressed.connect(func(): act({"kind": "raise", "territory": sel_from, "unit": kind, "count": clampi(int(place_count.value), 1, mx)}))
@@ -2510,6 +2572,10 @@ func click_territory(t: int, shift := false) -> void:
 ## A click on an own territory that can't act this phase: say why (playtest: spent armies
 ## looked selectable).
 func _explain_idle(t: int) -> void:
+	var why := SI.treaty_refusal(_hd, state, int(prompt.seat), t, names)
+	if why != "":
+		error_label.text = why
+		return
 	if t < 0 or t >= (state.owner as PackedInt32Array).size() or int(state.owner[t]) != int(prompt.seat):
 		return
 	var spent := PackedStringArray()
@@ -2748,8 +2814,17 @@ func province_lines(t: int) -> PackedStringArray:
 	lines.append("%d units%s" % [state.armies[t], ("; armies: " + ", ".join(mn)) if not mn.is_empty() else ""])
 	if _cities.has(t):
 		lines.append("Victory city: %s (1 VP)" % _cities[t])
-	if t < _income.size() and _income[t] > 0:
+	if SI.scaled(_hd):
+		var pts := SI.points_at(_hd, t, o)
+		var home := pts - SI.points_at(_hd, t, -1)
+		lines.append("Province income: %d pts%s (%d pts make 1)" % [pts, " (incl. +%d home)" % home if home > 0 else "", int(_hd.income_scale)])
+	elif t < _income.size() and _income[t] > 0:
 		lines.append("Province income: +%d" % _income[t])
+	lines.append_array(SI.fortress_lines(_hd, t, o, names))
+	if can_act():
+		var why := SI.treaty_refusal(_hd, state, int(prompt.seat), t, names)
+		if why != "":
+			lines.append("⚖ " + why)
 	if t < _forage.size():
 		var over: bool = state.armies[t] > _forage[t] and is_human(o)
 		lines.append("Forage: feeds %d%s" % [_forage[t], " (over the limit: attrition)" if over else ""])
@@ -2924,6 +2999,12 @@ func _build_ui() -> void:
 	pad.add_child(col)
 	legend = GridContainer.new()
 	col.add_child(legend)
+	treaty_label = Label.new()
+	treaty_label.autowrap_mode = TextServer.AUTOWRAP_WORD
+	treaty_label.add_theme_font_size_override("font_size", 12)
+	treaty_label.add_theme_color_override("font_color", Color("#a9c4de"))
+	treaty_label.visible = false
+	col.add_child(treaty_label)
 	col.add_child(HSeparator.new())
 	prompt_title = Label.new()
 	prompt_title.add_theme_font_size_override("font_size", 17)
@@ -2935,6 +3016,13 @@ func _build_ui() -> void:
 	pool_label.add_theme_constant_override("outline_size", 4)
 	pool_label.visible = false
 	col.add_child(pool_label)
+	income_label = Label.new()
+	income_label.autowrap_mode = TextServer.AUTOWRAP_WORD
+	income_label.add_theme_color_override("font_color", Color("#d9c08a"))
+	income_label.tooltip_text = "Provinces pay points (more for capitals and rich provinces, a bonus for each home province held). A set number of points make one unit of income; the rest carries over to your next turn."
+	income_label.mouse_filter = Control.MOUSE_FILTER_PASS
+	income_label.visible = false
+	col.add_child(income_label)
 	treasury_label = Label.new()
 	treasury_label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	treasury_label.add_theme_color_override("font_color", Color("#d9c08a"))
@@ -3007,17 +3095,33 @@ func _build_ui() -> void:
 	drag_ghost.draw.connect(_draw_ghost)
 	ui.add_child(drag_ghost)
 
+	# The result, centred on the map view (left of the side panel, between the bars).
+	var map_area := CenterContainer.new()
+	map_area.set_anchors_preset(Control.PRESET_FULL_RECT)
+	map_area.offset_top = TOP_H
+	map_area.offset_bottom = -BOTTOM_H
+	map_area.offset_right = -PANEL_W
+	map_area.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(map_area)
 	result_box = PanelContainer.new()
 	result_box.visible = false
-	result_box.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
-	result_box.offset_top = TOP_H + 12
-	ui.add_child(result_box)
+	result_box.add_theme_stylebox_override("panel", _flat(Color("#16202f"), Color("#d9b45a"), 2, 14))
+	map_area.add_child(result_box)
 	var rcol := VBoxContainer.new()
+	rcol.add_theme_constant_override("separation", 10)
 	result_box.add_child(rcol)
 	result_label = Label.new()
-	result_label.add_theme_font_size_override("font_size", 18)
+	result_label.add_theme_font_size_override("font_size", 24)
+	result_label.add_theme_color_override("font_color", Color("#f3ead2"))
+	result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	rcol.add_child(result_label)
+	result_log = Label.new()
+	result_log.add_theme_font_size_override("font_size", 12)
+	result_log.add_theme_color_override("font_color", Color("#c9bfa5"))
+	result_log.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	rcol.add_child(result_log)
 	var rrow := HBoxContainer.new()
+	rrow.alignment = BoxContainer.ALIGNMENT_CENTER
 	rcol.add_child(rrow)
 	rrow.add_child(_button("Open in the replay viewer", func():
 		ReplayScript.pending_log = _log_path()

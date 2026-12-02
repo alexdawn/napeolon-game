@@ -42,7 +42,9 @@ All tests pass, as of the phase 4 merge (2026-11-29):
 
 ## On branch `godot`, not merged
 
-21 commits, now merged with master (phase 4 included). Worktree: `../strategy-game-godot`. Details in "Branch `godot`" below.
+Merged with master up to 30b778b (phase 4 and the balance round included, 2026-12-02). Worktree: `../strategy-game-godot`. Details in "Branch `godot`" below.
+- **Balance round in play and replay (2026-12-02):** fortress towers with wall counts, walls in the battle modal and odds, treaties under the score table with refusal reasons and a log line when one ends, province points with the carry ("Provinces: 26 pts → 5 (5 pts each), 1 carried to next turn") and a points income layer; log sentences for subsidies, decay and defeat reforms, uprisings and liberation. Playtest-2 notes: winner window centred on the map, ship icons in the nation's colour, unit-type icons.
+- **A shared-code fix to review:** `play::prompt` offered attack targets under a treaty and single-ship moves for an army's transports (both illegal; found by the prompt tests after the merge). It also gained `walls` in march odds and battles.
 - **M3:** the full viewer: trails, ships, army counters, and the decision, chart and attitudes tabs.
 - **M4:** classic play: new-game screen, human against greedy or MCTS, paced AI playback, hot seat with a cover screen, logs in `runs/human/`.
 - **M5:** naval play, with ship groups that split and join.
@@ -309,6 +311,33 @@ plain Voronoi cells, so a sea's water can reach round a headland it doesn't touc
 (the hints cover the links that matter).
 
 Try the screenshots: `$GODOT --path godot -s res://tools/play_shots.gd -- OUT_DIR [SEAT]`.
+
+## Balance-round merge (done, 2026-12-02)
+
+`master` (30b778b) merged without conflicts. Two prompt bugs it exposed are fixed in
+`play::prompt` (treaty partners offered as attack targets; single-ship moves for an army's
+transports). Shown now (details in `docs/godot-plan.md`, "Balance-round merge"):
+- **Fortresses:** a tower right of the counter with the wall count, grey while home-only walls
+  are held by another nation; the province tooltip names the fortress and who its walls count
+  for (the Alps: anyone; the rest: the home nation). Battle modal: a "Walls (Magdeburg)" row
+  with a fortress icon, the walls standing (`BattleInfo.walls`) apart from the real units; march
+  odds say "incl. N walls" (`MarchOdds.walls`; the odds already counted them).
+- **Treaties:** listed under the score table (play and replay) with their last round; a click
+  (or drag, or landing) on a protected province says "At peace with Prussia through round 6:
+  the Peace of Basel (France–Prussia). No attack, march or landing…"; the round after a
+  treaty's last starts with "⚖ Treaty ended: …" in the log.
+- **Scaled income:** under the points, "Provinces: 50 pts + 3 carried = 53 → 10 (5 pts each), 3
+  carried to next turn"; the income layer (I) and the tooltips show province points with the
+  home bonus.
+- **Log text:** subsidies, appeasing, banking, reforms by kind (decay; after defeat, with
+  militia), reform unlocked, uprisings (taken / put down), liberation, unrest from 3, ship
+  groups, embarking, landings with one loss total.
+- **Playtest 2 notes:** the winner window is centred on the map view and says the rounds;
+  ship pills draw the anchor and sail in the owner's colour on parchment; infantry, cavalry,
+  artillery and fortress icons (`godot/icons/`) in the army sheet, the raise buttons and the
+  battle modal.
+- `docs/rules-play.md`: fortresses, points and carry, treaties, subsidies, uprisings, decay,
+  reform after defeat.
 
 ## Next steps
 

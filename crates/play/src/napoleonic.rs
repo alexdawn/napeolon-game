@@ -65,8 +65,12 @@ fn is_zero(x: &u32) -> bool {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct MarchOdds {
     pub attackers: Kinds,
+    /// With the target's walls (as infantry).
     pub defenders: Kinds,
     pub p_win: f64,
+    /// Fortresses: the target's walls for its holder, part of `defenders` (0: none).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub walls: u32,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -97,6 +101,9 @@ pub struct BattleInfo {
     /// A landing from the sea (phase 4): fought to the end, no retreat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub landing: Option<BattleLanding>,
+    /// Fortresses: walls still standing in this battle, part of `defender_kinds` (0: none).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub walls: u32,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -228,7 +235,7 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
                         } else {
                             crate::prompt::battle_odds().p_win(units::total(&a), units::total(&d).max(1))
                         };
-                        to.push(MarchTo { to: t, attack: true, odds: Some(MarchOdds { attackers: a, defenders: d, p_win: r4(p_win) }), attrition: 0 });
+                        to.push(MarchTo { to: t, attack: true, odds: Some(MarchOdds { attackers: a, defenders: d, p_win: r4(p_win), walls: s.walls(t) }), attrition: 0 });
                     }
                 }
                 let mut embark: Vec<engine::ShipId> = Vec::new();
@@ -297,6 +304,7 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
                 marshals: l.armies.iter().map(|a| a.0).collect(),
                 units: units::total(&l.total()),
             }),
+            walls: b.walls,
         });
     }
     if placing && s.scenario.is_some() {
