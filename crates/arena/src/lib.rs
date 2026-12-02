@@ -120,7 +120,8 @@ pub fn play_match(
     let mut agent_time_us = vec![0u64; n as usize];
     while !state.is_over() {
         state.legal_actions_into(&mut legal);
-        let seat = state.current;
+        // The acting seat: the current player, or the responder to an offer (`respond`).
+        let seat = state.actor();
         let (turn, round, phase) = (state.turn, state.round, state.phase.name());
         let t0 = Instant::now();
         let decision = match &diplomacy {

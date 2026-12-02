@@ -345,6 +345,13 @@ impl MctsAgent {
         // Uprisings: the heuristic garrison against a likely uprising (one unit, wherever
         // placing is allowed) is offered besides the full-pool placements.
         let garrison = if trade.is_none() { crate::util::uprising_garrison_action(s, scratch) } else { None };
+        // Diplomacy: the heuristic's offer, subsidy and treaty break (or none of them).
+        let offer = if trade.is_none() { crate::diplomacy::propose_action(s, scratch, None) } else { None };
+        let breaking = self.greedy.break_action(s, scratch);
+        let subsidy = if trade.is_none() { crate::util::subsidy_action(s, scratch, None) } else { None };
+        if let Some(a) = subsidy.filter(|a| !scratch.contains(a)) {
+            out.push(a);
+        }
         for &a in scratch.iter() {
             // Uprisings: liberating rebels who side with us is free, whatever the odds.
             let keep = s.liberation_target(&a).is_some() || Some(a) == garrison || match a {
@@ -384,7 +391,11 @@ impl MctsAgent {
                 // Domestic unrest: paying what keeps this turn safe, or not (a revolt).
                 Action::Appease { amount } => amount == s.appease_needed(s.current),
                 // Subsidies: the heuristic's choice (attitude-blind here), or none.
-                Action::Subsidy { .. } => crate::util::subsidy_action(s, scratch, None) == Some(a),
+                Action::Subsidy { .. } => subsidy == Some(a),
+                Action::Offer { .. } => offer == Some(a),
+                Action::Respond { .. } => true,
+                Action::BreakTreaty { .. } => breaking == Some(a),
+                Action::MarchThrough { marshal, to, .. } => self.greedy.march_through_score(s, marshal, to).is_some(),
             };
             if keep {
                 out.push(a);
@@ -618,6 +629,13 @@ impl MctsAgent {
 
             // Selection / expansion.
             while !s.is_over() {
+                // Offers: the responder answers by the heuristic, with no tree node.
+                if s.phase == Phase::Respond {
+                    s.legal_actions_into(&mut scratch);
+                    let a = crate::diplomacy::respond_action(&s, &scratch, att.as_deref()).unwrap_or(scratch[0]);
+                    s.apply(a, &mut dice, &mut ()).expect("response legal");
+                    continue;
+                }
                 // Minor powers (scenarios) play their fixed policy, with no tree node.
                 if s.is_minor(s.current) {
                     s.legal_actions_into(&mut scratch);
@@ -929,6 +947,12 @@ impl Agent for MctsAgent {
         self.reuse = None;
     }
     fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
+        // Offers: answered by the heuristic rule, without search.
+        if obs.state.phase == Phase::Respond {
+            if let Some(a) = crate::diplomacy::respond_action(obs.state, legal, ctx.attitudes.as_deref()) {
+                return Decision::new(a);
+            }
+        }
         // Forced moves need no search.
         if legal.len() == 1 {
             self.advance_reuse(&legal[0]);

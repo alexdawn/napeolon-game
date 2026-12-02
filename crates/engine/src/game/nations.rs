@@ -7,7 +7,8 @@ use super::GameState;
 use crate::action::{Action, Event, EventSink, PlayerId};
 use crate::battle::Dice;
 use crate::map::TerritoryId;
-use crate::politics::{Politics, ReformKind, UnlockReason};
+use crate::marshal::MarshalId;
+use crate::politics::{Offer, Politics, ReformKind, Treaty, TreatyKind, UnlockReason, MAX_OFFER_ROUNDS};
 use crate::scenario::ReformDef;
 use crate::units::Kinds;
 
@@ -21,6 +22,23 @@ pub struct NationState {
     pub subsidy_pending: Vec<u32>,
     /// Subsidies paid by the current player this turn.
     pub subsidy_paid: u32,
+    /// Treaties in force (the starting ones with `nations.treaties`, and accepted offers).
+    /// Expired ones are dropped at the start of each turn.
+    pub treaties: Vec<Treaty>,
+    /// The offer waiting for its answer (`Phase::Respond`; at most one).
+    pub offers: Vec<Offer>,
+    /// The phase the proposer's turn resumes in after the answer.
+    pub resume: Option<super::Phase>,
+    /// Seats the current player made an offer to this turn (bit per seat).
+    pub offered: u32,
+    /// Per seat: treaties it broke (`nations.breakable`); each lowers the others'
+    /// friendliness toward it by `break_beta`.
+    pub betrayals: Vec<u32>,
+    /// Unrest for passivity: the current player acted against its rival this turn.
+    pub opposed: bool,
+    /// Per seat: its last turn was passive while its rival led (the rise comes at its next
+    /// turn start).
+    pub passive_due: Vec<bool>,
 }
 
 impl NationState {
@@ -34,6 +52,13 @@ impl NationState {
             defeat_reformed: vec![false; seats],
             subsidy_pending: vec![0; seats],
             subsidy_paid: 0,
+            treaties: Vec::new(),
+            offers: Vec::new(),
+            resume: None,
+            offered: 0,
+            betrayals: vec![0; seats],
+            opposed: false,
+            passive_due: vec![false; seats],
         }
     }
 }
@@ -44,10 +69,304 @@ impl GameState {
         self.scenario.as_ref().map(|sc| &sc.politics)
     }
 
-    /// Are `p` and `q` at peace by a treaty this round (`nations.treaties`)? Neither may then
-    /// attack, march into or land on the other's territory.
+    /// Are `p` and `q` at peace by a treaty this round (`nations.treaties`, or an accepted
+    /// offer)? Neither may then attack, march into or land on the other's territory (unless it
+    /// breaks the treaty first, `nations.breakable`).
     pub fn at_peace(&self, p: PlayerId, q: PlayerId) -> bool {
-        self.rules.nations.treaties && self.politics().is_some_and(|pol| pol.peace_until(p, q) >= self.round.max(1))
+        let r = self.round.max(1);
+        self.nations.treaties.iter().any(|t| t.until >= r && t.between(p, q))
+    }
+
+    /// The treaties in force between `p` and `q`.
+    pub fn treaties_between(&self, p: PlayerId, q: PlayerId) -> impl Iterator<Item = &Treaty> + '_ {
+        let r = self.round.max(1);
+        self.nations.treaties.iter().filter(move |t| t.until >= r && t.between(p, q))
+    }
+
+    /// Is a treaty of `kind` in force between `p` and `q`?
+    pub fn has_treaty(&self, p: PlayerId, q: PlayerId, kind: TreatyKind) -> bool {
+        self.treaties_between(p, q).any(|t| t.kind == kind)
+    }
+
+    /// May `p`'s armies march through territory owned by `q` (a military access treaty)?
+    pub fn has_access(&self, p: PlayerId, q: PlayerId) -> bool {
+        p != q && self.has_treaty(p, q, TreatyKind::Access)
+    }
+
+    /// Living trade partners of `p` (`nations.diplomacy`).
+    pub fn trade_partners(&self, p: PlayerId) -> u32 {
+        let r = self.round.max(1);
+        self.nations
+            .treaties
+            .iter()
+            .filter(|t| t.kind == TreatyKind::Trade && t.until >= r && t.involves(p) && self.alive[t.partner(p) as usize])
+            .count() as u32
+    }
+
+    /// The starting treaties (`nations.treaties`), set when the game is dealt.
+    pub(super) fn init_treaties(&mut self) {
+        if !self.rules.nations.treaties {
+            return;
+        }
+        let Some(pol) = self.politics() else { return };
+        let ts: Vec<Treaty> = pol
+            .treaties
+            .iter()
+            .enumerate()
+            .map(|(i, &(a, b, until))| Treaty { a, b, kind: TreatyKind::Peace, until, start: Some(i as u8) })
+            .collect();
+        self.nations.treaties = ts;
+    }
+
+    /// The name of a treaty: a starting treaty's own ("the Third Coalition"), else its kind.
+    pub fn treaty_name(&self, t: &Treaty) -> String {
+        match (t.start, self.scenario.as_ref()) {
+            (Some(i), Some(sc)) => sc.def.politics.as_ref().and_then(|p| p.treaties.get(i as usize)).map_or_else(|| t.kind.name().to_string(), |d| d.name.clone()),
+            _ => t.kind.name().to_string(),
+        }
+    }
+
+    /// The leading major power: the most VP (victory cities; 0 for all without them), then the
+    /// highest income, then the most armies (ties to the lower seat).
+    pub fn leader(&self) -> Option<PlayerId> {
+        (0..self.num_players)
+            .filter(|&q| self.alive[q as usize] && !self.is_minor(q))
+            .max_by_key(|&q| (self.vp(q), self.reinforcement(q), self.army_total(q), std::cmp::Reverse(q)))
+    }
+
+    /// Is `q` fighting `r`: living major powers with a land border and no treaty between them?
+    pub fn fighting(&self, q: PlayerId, r: PlayerId) -> bool {
+        q != r
+            && self.alive[q as usize]
+            && self.alive[r as usize]
+            && !self.at_peace(q, r)
+            && self.owned_by(q).any(|t| self.map.neighbours(t).iter().any(|&m| self.owner[m as usize] == r))
+    }
+
+    /// Does `p` have an army with units outside its home territories?
+    pub fn army_abroad(&self, p: PlayerId) -> bool {
+        let Some(sc) = &self.scenario else { return false };
+        self.marshals.iter().any(|m| m.owner == p && m.units > 0 && m.territory.is_some_and(|t| !sc.home[p as usize].contains(&t)))
+    }
+
+    // ------------------------------------------------------------------ passivity
+
+    /// `p`'s rival and the rise for passivity (`nations.passive_unrest`, with an unrest track).
+    pub fn passive_rule(&self, p: PlayerId) -> Option<(PlayerId, u32)> {
+        if !self.rules.nations.passive_unrest || self.unrest_rule(p).is_none() {
+            return None;
+        }
+        self.politics()?.passive.get(p as usize).copied().flatten()
+    }
+
+    /// Before an action of the current player is applied: does it act against its rival
+    /// (attack, march or landing on the rival's territory, a subsidy to a power fighting the
+    /// rival, a fleet entering a sea with the rival's fleets)?
+    pub(super) fn note_opposition(&mut self, a: &Action) {
+        let p = self.current;
+        let Some((r, _)) = self.passive_rule(p) else { return };
+        if self.nations.opposed {
+            return;
+        }
+        let owned_by_r = |t: TerritoryId| (t as usize) < self.owner.len() && self.owner[t as usize] == r;
+        let fleets_of_r = |z: crate::map::SeaId| self.ships.iter().any(|s| s.owner == r && s.zone == z && s.kind == crate::naval::ShipKind::Fleet);
+        let hit = match *a {
+            Action::Attack { to, .. } | Action::Blitz { to, .. } | Action::MarchArmy { to, .. } | Action::MarchThrough { to, .. } => owned_by_r(to),
+            Action::Unload { to, .. } | Action::UnloadGroup { to, .. } => owned_by_r(to),
+            Action::Subsidy { to, .. } => self.fighting(to, r),
+            Action::MoveShip { to, .. } | Action::MoveGroup { to, .. } => fleets_of_r(to),
+            _ => false,
+        };
+        if hit {
+            self.nations.opposed = true;
+        }
+    }
+
+    /// End of `p`'s turn: was it passive while its rival led? (The rise comes next turn.)
+    pub(super) fn passive_check(&mut self, p: PlayerId) {
+        let Some((r, _)) = self.passive_rule(p) else { return };
+        let due = self.leader() == Some(r) && !self.nations.opposed && !self.army_abroad(p);
+        self.nations.passive_due[p as usize] = due;
+    }
+
+    /// The passivity part of `p`'s unrest rise now (0 unless due).
+    pub fn passive_rise(&self, p: PlayerId) -> u32 {
+        match self.passive_rule(p) {
+            Some((_, rise)) if self.nations.passive_due.get(p as usize).copied().unwrap_or(false) => rise,
+            _ => 0,
+        }
+    }
+
+    // ------------------------------------------------------------------ breaking treaties
+
+    /// The powers `p` may break treaties with now (`nations.breakable`).
+    pub fn breakable_partners(&self, p: PlayerId) -> Vec<PlayerId> {
+        if !self.rules.nations.breakable || self.unrest_rule(p).is_none() {
+            return Vec::new();
+        }
+        let r = self.round.max(1);
+        let mut v: Vec<PlayerId> =
+            self.nations.treaties.iter().filter(|t| t.until >= r && t.involves(p)).map(|t| t.partner(p)).filter(|&q| self.alive[q as usize]).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// The friendliness every other power loses toward `q` for its broken treaties.
+    pub fn betrayal_penalty(&self, q: PlayerId) -> f64 {
+        self.nations.betrayals.get(q as usize).copied().unwrap_or(0) as f64 * self.rules.nations.break_beta
+    }
+
+    pub(super) fn break_treaty<S: EventSink>(&mut self, with: PlayerId, sink: &mut S) {
+        let p = self.current;
+        let r = self.round.max(1);
+        let mut kinds = Vec::new();
+        self.nations.treaties.retain(|t| {
+            let hit = t.until >= r && t.between(p, with);
+            if hit {
+                kinds.push(t.kind);
+            }
+            !hit
+        });
+        let unrest = self.rules.nations.break_unrest;
+        self.unrest[p as usize] += unrest;
+        self.nations.betrayals[p as usize] += 1;
+        let level = self.unrest[p as usize];
+        sink.emit(|| Event::TreatyBroken { player: p, with, kinds, unrest, level });
+    }
+
+    // ------------------------------------------------------------------ offers
+
+    pub fn diplomacy_on(&self) -> bool {
+        self.rules.nations.diplomacy && self.scenario.is_some()
+    }
+
+    /// The offer waiting for its answer (`Phase::Respond`), if any.
+    pub fn pending_offer(&self) -> Option<&Offer> {
+        self.nations.offers.first()
+    }
+
+    /// Why `p` may not offer `deal` to `to` now (phase aside), if it may not.
+    pub fn offer_blocked(&self, p: PlayerId, to: PlayerId, deal: TreatyKind, rounds: u32, payment: u32) -> Option<&'static str> {
+        if !self.diplomacy_on() {
+            Some("offers are off (nations.diplomacy)")
+        } else if self.is_minor(p) || (to as usize) >= self.alive.len() || to == p || !self.alive[to as usize] || self.is_minor(to) {
+            Some("offers are between living major powers")
+        } else if self.nations.offered & (1u32 << to) != 0 {
+            Some("one offer to each power a turn")
+        } else if self.has_treaty(p, to, deal) {
+            Some("that treaty is already in force")
+        } else if rounds == 0 || rounds > MAX_OFFER_ROUNDS {
+            Some("bad treaty length")
+        } else if payment > self.pool {
+            Some("not enough in the pool for that payment")
+        } else {
+            None
+        }
+    }
+
+    /// The canonical offers (`legal_actions`): each deal to each power, for `offer_rounds`,
+    /// without payment, and with a payment of a quarter of the pool (rounded up) when the pool
+    /// has points.
+    pub(super) fn push_offers(&self, out: &mut Vec<Action>) {
+        if !self.diplomacy_on() || self.is_minor(self.current) {
+            return;
+        }
+        let p = self.current;
+        let rounds = self.rules.nations.offer_rounds.clamp(1, MAX_OFFER_ROUNDS);
+        let sweet = self.pool.div_ceil(4);
+        for to in 0..self.num_players {
+            for deal in TreatyKind::ALL {
+                if self.offer_blocked(p, to, deal, rounds, 0).is_some() {
+                    continue;
+                }
+                out.push(Action::Offer { to, deal, rounds, payment: 0 });
+                if sweet > 0 {
+                    out.push(Action::Offer { to, deal, rounds, payment: sweet });
+                }
+            }
+        }
+    }
+
+    /// An offer puts the game in `Phase::Respond`: the responder (`GameState::actor`) answers
+    /// at once, then the proposer's turn goes on in the phase it was in.
+    pub(super) fn make_offer<S: EventSink>(&mut self, to: PlayerId, deal: TreatyKind, rounds: u32, payment: u32, sink: &mut S) {
+        let p = self.current;
+        self.nations.offered |= 1u32 << to;
+        self.nations.offers.push(Offer { from: p, to, deal, rounds, payment, round: self.round });
+        self.nations.resume = Some(self.phase);
+        self.phase = super::Phase::Respond;
+        sink.emit(|| Event::OfferMade { player: p, to, deal, rounds, payment });
+    }
+
+    /// The responder answers the pending offer. Accepted: the treaty holds for its rounds and
+    /// the payment leaves the proposer's pool for the responder (received at its next turn).
+    pub(super) fn answer_offer<S: EventSink>(&mut self, accept: bool, sink: &mut S) {
+        let Some(o) = self.nations.offers.pop() else { return };
+        let (until, payment) = if accept {
+            let until = self.round.max(1) + o.rounds;
+            self.nations.treaties.push(Treaty { a: o.from, b: o.to, kind: o.deal, until, start: None });
+            self.pool -= o.payment;
+            self.nations.subsidy_pending[o.to as usize] += o.payment;
+            (until, o.payment)
+        } else {
+            (0, 0)
+        };
+        self.phase = self.nations.resume.take().unwrap_or(super::Phase::Attack);
+        if self.pool == 0 && matches!(self.phase, super::Phase::Reinforce | super::Phase::PlaceAfterTrade) {
+            self.phase = super::Phase::Attack;
+        }
+        sink.emit(|| Event::OfferAnswered { player: o.to, from: o.from, deal: o.deal, accepted: accept, until, payment });
+    }
+
+    // ------------------------------------------------------------------ military access
+
+    /// Marches through access territory for the current player's armies: two marches, through
+    /// `via` (held by a power granting access) to a neighbour `to` of `via` other than the
+    /// start (own: a move; enemy and not at peace: an attack).
+    pub(super) fn push_marches_through(&self, out: &mut Vec<Action>) {
+        if !self.diplomacy_on() {
+            return;
+        }
+        let p = self.current;
+        if !self.nations.treaties.iter().any(|t| t.kind == TreatyKind::Access && t.involves(p)) {
+            return;
+        }
+        for m in self.marshals.iter().filter(|m| m.owner == p && m.moves_left >= 2 && m.units > 0) {
+            let Some(from) = m.territory else { continue };
+            for &via in self.map.neighbours(from) {
+                if !self.has_access(p, self.owner[via as usize]) {
+                    continue;
+                }
+                for &to in self.map.neighbours(via) {
+                    if self.check_march_through(m.id, via, to).is_ok() {
+                        out.push(Action::MarchThrough { marshal: m.id, via, to });
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn check_march_through(&self, marshal: MarshalId, via: TerritoryId, to: TerritoryId) -> Result<(), &'static str> {
+        let p = self.current;
+        let n = self.owner.len();
+        let Some(m) = self.marshals.get(marshal as usize).filter(|m| m.owner == p) else { return Err("not your marshal") };
+        let Some(from) = m.territory else { return Err("marshal is away") };
+        if !self.diplomacy_on() || !self.marshals_on() {
+            Err("marches through need offers (nations.diplomacy) and marshals")
+        } else if m.moves_left < 2 {
+            Err("a march through takes two marches")
+        } else if (via as usize) >= n || (to as usize) >= n || !self.map.adjacent(from, via) || !self.map.adjacent(via, to) || to == from {
+            Err("march from the army's territory through a neighbour to one of its neighbours")
+        } else if !self.has_access(p, self.owner[via as usize]) {
+            Err("no military access through that territory")
+        } else if self.owner[to as usize] != p && (self.march_attackers(marshal) == 0 || self.at_peace(p, self.owner[to as usize])) {
+            Err("the march can't attack there (no units to spare, or at peace with its owner)")
+        } else if self.owner[to as usize] != p && self.has_access(p, self.owner[to as usize]) {
+            Err("can't end a march through in access territory")
+        } else {
+            Ok(())
+        }
     }
 
     /// Generic uprisings are on (`nations.uprisings`, with a scenario).
@@ -73,6 +392,9 @@ impl GameState {
             if let Some(d) = &pol.defeat[p as usize] {
                 income += d.income;
             }
+        }
+        if r.diplomacy {
+            income += r.trade_income * self.trade_partners(p);
         }
         income
     }
@@ -150,6 +472,9 @@ impl GameState {
     /// Points `p` may still pay in subsidies this turn: `nations.subsidy_share` of its income
     /// (rounded down), less what it paid, at most its pool. 0 unless `p` is a subsidiser.
     pub fn subsidy_room(&self, p: PlayerId) -> u32 {
+        if self.rules.nations.subsidies_general && self.scenario.is_some() {
+            return if self.is_minor(p) { 0 } else { self.pool };
+        }
         if !self.rules.nations.subsidies || !self.politics().is_some_and(|pol| pol.subsidiser[p as usize]) {
             return 0;
         }
@@ -168,7 +493,16 @@ impl GameState {
         if room == 0 {
             return;
         }
+        let general = self.rules.nations.subsidies_general;
         for to in self.subsidy_targets(p) {
+            if general {
+                // A quarter and a half of the pool (any amount is legal).
+                out.push(Action::Subsidy { to, amount: room.div_ceil(4) });
+                if room > 2 {
+                    out.push(Action::Subsidy { to, amount: room.div_ceil(2) });
+                }
+                continue;
+            }
             out.push(Action::Subsidy { to, amount: room });
             if room > 1 {
                 out.push(Action::Subsidy { to, amount: room.div_ceil(2) });
@@ -179,7 +513,7 @@ impl GameState {
     pub(super) fn check_subsidy(&self, to: PlayerId, amount: u32) -> Result<(), &'static str> {
         let p = self.current;
         if self.subsidy_room(p) == 0 {
-            Err("no subsidies to pay (not a subsidiser, rule off, or this turn's share paid)")
+            Err("no subsidies to pay (not a subsidiser, rule off, this turn's share paid, or an empty pool)")
         } else if !self.subsidy_targets(p).contains(&to) {
             Err("subsidies go to another living major power")
         } else if amount == 0 || amount > self.subsidy_room(p) {
@@ -248,7 +582,7 @@ impl GameState {
     /// The territory an action would liberate (`liberates`), if any.
     pub fn liberation_target(&self, a: &Action) -> Option<TerritoryId> {
         let to = match *a {
-            Action::Attack { to, .. } | Action::Blitz { to, .. } | Action::MarchArmy { to, .. } | Action::Unload { to, .. } => to,
+            Action::Attack { to, .. } | Action::Blitz { to, .. } | Action::MarchArmy { to, .. } | Action::MarchThrough { to, .. } | Action::Unload { to, .. } => to,
             _ => return None,
         };
         self.liberates(self.current, to).then_some(to)

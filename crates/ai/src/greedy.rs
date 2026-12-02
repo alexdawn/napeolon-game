@@ -429,6 +429,10 @@ impl GreedyAgent {
                     let score = self.march_score(s, marshal, to)?;
                     Some(Scored::new(*a, score, explain.then(|| "army".into())))
                 }
+                Action::MarchThrough { marshal, to, .. } => {
+                    let score = self.march_through_score(s, marshal, to)?;
+                    Some(Scored::new(*a, score, explain.then(|| "army through access".into())))
+                }
                 _ => None,
             })
             .collect();
@@ -775,6 +779,14 @@ impl GreedyAgent {
     }
 
     fn decide_any(&self, s: &GameState, legal: &[Action], explain: bool) -> Choice {
+        // Offers: the responder answers by the shared rule.
+        if s.phase == Phase::Respond {
+            return Choice::Fixed(crate::diplomacy::respond_action(s, legal, self.att.as_deref()).unwrap_or(legal[0]));
+        }
+        // Breakable treaties: break only when the attacks it opens clearly beat the cost.
+        if let Some(a) = self.break_action(s, legal) {
+            return Choice::Fixed(a);
+        }
         // Marshal ruleset: levels won are spent first.
         if let Some(l) = self.best_level_up(s, legal) {
             return Choice::Fixed(l);
@@ -856,7 +868,7 @@ impl GreedyAgent {
                 crate::marshal_util::battle_action(s, legal, crate::marshal_util::retreat_below(self.cfg.retreat_p))
                     .unwrap_or(legal[0]),
             ),
-            Phase::GameOver => Choice::Fixed(legal[0]),
+            Phase::GameOver | Phase::Respond => Choice::Fixed(legal[0]),
         }
     }
 
@@ -894,6 +906,9 @@ impl GreedyAgent {
         let reform = if trade.is_none() { crate::util::reform_action(s, legal) } else { None };
         let appease = if trade.is_none() { crate::util::appease_action(s, legal) } else { None };
         let subsidy = if trade.is_none() { crate::util::subsidy_action(s, legal, self.att.as_deref()) } else { None };
+        let offer = if trade.is_none() { crate::diplomacy::propose_action(s, legal, self.att.as_deref()) } else { None };
+        let respond = crate::diplomacy::respond_action(s, legal, self.att.as_deref());
+        let breaking = self.break_action(s, legal);
         for &a in legal {
             let score = match a {
                 Action::Appease { .. } => {
@@ -906,6 +921,34 @@ impl GreedyAgent {
                 Action::Subsidy { .. } => {
                     if Some(a) == subsidy {
                         TRADE_SCORE
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
+                Action::Offer { .. } => {
+                    if Some(a) == offer {
+                        TRADE_SCORE
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
+                Action::Respond { .. } => {
+                    if Some(a) == respond {
+                        TRADE_SCORE
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
+                Action::BreakTreaty { .. } => {
+                    if Some(a) == breaking {
+                        INVASION_SCORE
+                    } else {
+                        IGNORED_SCORE
+                    }
+                }
+                Action::MarchThrough { marshal, to, .. } => {
+                    if s.phase == Phase::Attack {
+                        self.march_through_score(s, marshal, to).unwrap_or(IGNORED_SCORE)
                     } else {
                         IGNORED_SCORE
                     }
@@ -1031,6 +1074,63 @@ impl GreedyAgent {
                 }
             }
         }
+    }
+}
+
+impl GreedyAgent {
+    /// A march through access territory scores as the march into `to` would, a little less
+    /// (it takes two marches).
+    pub(crate) fn march_through_score(&self, s: &GameState, marshal: engine::MarshalId, to: TerritoryId) -> Option<f64> {
+        self.march_score(s, marshal, to).map(|v| 0.9 * v)
+    }
+
+    /// Breakable treaties (`nations.breakable`), attack phase: break with a partner when the
+    /// best two attacks it opens (garrison blitzes and army marches at P(win) >= 0.85) are
+    /// worth more than 1.5 times the cost (`diplomacy::break_cost`), and it isn't a friend.
+    pub(crate) fn break_action(&self, s: &GameState, legal: &[Action]) -> Option<Action> {
+        if s.phase != Phase::Attack || !s.rules.nations.breakable {
+            return None;
+        }
+        let me = s.current;
+        let mut best: Option<(f64, Action)> = None;
+        for a in legal {
+            let Action::BreakTreaty { with } = *a else { continue };
+            if crate::util::friendliness(s, me, with, self.att.as_deref()) > 0.15 {
+                continue;
+            }
+            let mut gains: Vec<f64> = Vec::new();
+            for from in s.owned_by(me) {
+                for &to in s.map.neighbours(from) {
+                    if s.owner[to as usize] != with {
+                        continue;
+                    }
+                    let a = s.attack_units(from);
+                    if a > 0 {
+                        let (score, p) = self.blitz_score(s, a, to, None);
+                        if p >= 0.85 && score > 0.0 {
+                            gains.push(score);
+                        }
+                    }
+                    for m in s.marshals.iter().filter(|m| m.owner == me && m.territory == Some(from) && m.moves_left > 0) {
+                        let k = s.commit_kinds(m.id, s.march_attackers(m.id));
+                        if engine::units::total(&k) == 0 {
+                            continue;
+                        }
+                        let (score, p) = self.blitz_score_kinds(s, &k, to);
+                        if p >= 0.85 && score > 0.0 {
+                            gains.push(score);
+                        }
+                    }
+                }
+            }
+            gains.sort_by(|x, y| y.partial_cmp(x).unwrap());
+            let gain: f64 = gains.iter().take(2).sum();
+            let cost = crate::diplomacy::break_cost(s, me, with);
+            if gain > 1.5 * cost && best.is_none_or(|b| gain - cost > b.0) {
+                best = Some((gain - cost, *a));
+            }
+        }
+        best.map(|b| b.1)
     }
 }
 

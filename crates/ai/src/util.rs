@@ -87,6 +87,13 @@ pub fn fmt_action(s: &GameState, a: &Action) -> String {
         Action::SplitShip { ship } => format!("ship {ship} leaves its group"),
         Action::UnloadGroup { ship, to } => format!("unload ship {ship}'s group on {}", n(to)),
         Action::Bank => "bank the rest of the pool".into(),
+        Action::Offer { to, deal, rounds, payment } => {
+            let pay = if *payment > 0 { format!(" with {payment} points") } else { String::new() };
+            format!("offer seat {to} {} for {rounds} rounds{pay}", deal.name())
+        }
+        Action::Respond { from, accept } => format!("{} seat {from}'s offer", if *accept { "accept" } else { "reject" }),
+        Action::BreakTreaty { with } => format!("break the treaties with seat {with}"),
+        Action::MarchThrough { marshal, via, to } => format!("march army {marshal} through {} to {}", n(via), n(to)),
     }
 }
 
@@ -149,12 +156,14 @@ pub fn reform_action(s: &GameState, legal: &[Action]) -> Option<Action> {
 }
 
 /// The heuristic agents' scenario moves in the reinforce phase, in order: appease unrest,
-/// reform, pay a subsidy (`subsidy_action`), and garrison territories about to rise
-/// (`uprising_garrison_action`). `att`: the seat's public attitudes, if it plays by them.
+/// reform, pay a subsidy (`subsidy_action`), make an offer (`diplomacy::propose_action`), and
+/// garrison territories about to rise (`uprising_garrison_action`). `att`: the seat's public
+/// attitudes, if it plays by them.
 pub fn scenario_action(s: &GameState, legal: &[Action], att: Option<&crate::attitudes::AttitudeView>) -> Option<Action> {
     appease_action(s, legal)
         .or_else(|| reform_action(s, legal))
         .or_else(|| subsidy_action(s, legal, att))
+        .or_else(|| crate::diplomacy::propose_action(s, legal, att))
         .or_else(|| uprising_garrison_action(s, legal))
         .or_else(|| bank_action(s, legal))
 }
@@ -188,21 +197,22 @@ pub fn bank_action(s: &GameState, legal: &[Action]) -> Option<Action> {
 /// highest income, then the most armies (ties to the lower seat). VP first since the balance
 /// round: by income the leader was usually an edge power, so subsidies fed Russia.
 pub fn leader(s: &GameState) -> Option<PlayerId> {
-    (0..s.num_players)
-        .filter(|&q| s.alive[q as usize] && !s.is_minor(q))
-        .max_by_key(|&q| (s.vp(q), s.reinforcement(q), s.army_total(q), std::cmp::Reverse(q)))
+    s.leader()
 }
 
 /// How friendly `p` is toward `q`: its attitude β if it plays by attitudes, else the
-/// scenario's historical relation when `nations.relations` is historical, else 0.
+/// scenario's historical relation when `nations.relations` is historical, else 0; less
+/// `break_beta` for each treaty `q` broke (`nations.breakable`; the attitude tracker applies
+/// that to β itself).
 pub fn friendliness(s: &GameState, p: PlayerId, q: PlayerId, att: Option<&crate::attitudes::AttitudeView>) -> f64 {
     if let Some(v) = att.filter(|v| v.active.get(p as usize).copied().unwrap_or(false)) {
         return v.beta[p as usize * v.n + q as usize];
     }
-    match s.politics() {
+    let base = match s.politics() {
         Some(pol) if s.rules.nations.relations == engine::politics::Relations::Historical => pol.relation(p, q),
         _ => 0.0,
-    }
+    };
+    base - s.betrayal_penalty(q)
 }
 
 /// Land borders between `p` and `q` (territory pairs).
@@ -210,35 +220,8 @@ pub fn border_pairs(s: &GameState, p: PlayerId, q: PlayerId) -> usize {
     s.owned_by(p).map(|t| s.map.neighbours(t).iter().filter(|&&m| s.owner[m as usize] == q).count()).sum()
 }
 
-/// The heuristic agents' subsidy rule (`nations.subsidies`): a subsidiser that isn't the
-/// leader pays half its room (about a quarter of its income) to the friendliest major power
-/// (β ≥ 0) that borders the leader, preferring longer fronts, then the poorer power.
-pub fn subsidy_action(s: &GameState, legal: &[Action], att: Option<&crate::attitudes::AttitudeView>) -> Option<Action> {
-    let p = s.current;
-    let room = s.subsidy_room(p);
-    if room == 0 {
-        return None;
-    }
-    let l = leader(s)?;
-    if l == p {
-        return None;
-    }
-    let best = s
-        .subsidy_targets(p)
-        .into_iter()
-        .filter(|&q| q != l)
-        .map(|q| (q, friendliness(s, p, q, att), border_pairs(s, q, l)))
-        .filter(|&(_, f, b)| f >= 0.0 && b > 0)
-        .max_by(|a, b| {
-            a.1.partial_cmp(&b.1)
-                .unwrap()
-                .then(a.2.cmp(&b.2))
-                .then(s.reinforcement(b.0).cmp(&s.reinforcement(a.0)))
-                .then(b.0.cmp(&a.0))
-        })?;
-    let a = Action::Subsidy { to: best.0, amount: room.div_ceil(2) };
-    legal.contains(&a).then_some(a)
-}
+/// The heuristic agents' subsidy rule: see `crate::diplomacy::subsidy_action`.
+pub use crate::diplomacy::subsidy_action;
 
 /// Garrisoning against uprisings (`nations.uprisings`): place one unit on the own territory
 /// most likely to rise and fall (its garrison no larger than the partisans), if its chance

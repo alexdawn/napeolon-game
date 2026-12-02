@@ -479,7 +479,7 @@ impl Prompt {
         let owned: Vec<TerritoryId> = s.owned_by(p).collect();
         match s.phase {
             // Battle: the marshal rulesets aren't offered in human play yet (parse_rules rejects them).
-            Phase::GameOver | Phase::Battle | Phase::Join => {}
+            Phase::GameOver | Phase::Battle | Phase::Join | Phase::Respond => {}
             Phase::SetupPlace => {
                 out.place = Some(PlaceInfo { territories: owned, max: s.setup_pool[p as usize], away: Vec::new(), away_factor: 1 });
             }
