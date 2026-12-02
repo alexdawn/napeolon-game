@@ -629,6 +629,15 @@ impl RulesConfig {
                 relations: crate::politics::Relations::Historical,
                 subsidies: true,
                 treaties: true,
+                // Diplomacy round: general subsidies, Britain's unrest for leaving France alone,
+                // breakable treaties, offers of peace and access. Trade treaties are off
+                // (`trade_income` 0): with +1 or +2 a turn they stalled the game and starved the
+                // Ottomans, whom no one trusts (`docs/notes.md`, "Europe 1805: diplomacy round").
+                subsidies_general: true,
+                passive_unrest: true,
+                breakable: true,
+                diplomacy: true,
+                trade_income: 0,
                 ..Default::default()
             },
             ..Default::default()

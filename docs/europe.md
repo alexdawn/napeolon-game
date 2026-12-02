@@ -344,7 +344,7 @@ The user's diplomacy round (`plan.md`, "Diplomacy round"). Measurements in `docs
 
 **Scenario data (1805):** `unrest_rebels`: France → Guerrillas, Austria and the Ottomans → Serbs, Prussia → Tyroleans, Russia and Spain → Radicals (the existing rebel seats; they only matter after breaking); `passive`: Britain against France, rise 1.
 
-PRESET_PLACEHOLDER
+**The preset now** (`napoleonic-europe`, all lengths): the balance round's preset plus `subsidies_general`, `passive_unrest`, `breakable` (`break_unrest` 3, `break_beta` 0.15) and `diplomacy` with `trade_income` 0 (no trade treaties; `offer_rounds` 5). Trade at +1 or +2 a turn (with at most 1 or 2 partners) was measured and left out: it made more games reach the round limit and sank the Ottomans, with whom no one is friendly enough to trade. `trade_income: 2` turns it back on.
 
 ## Round 4 decisions (user, 2026-11-28: answers to the phase 3 measurements)
 

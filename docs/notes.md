@@ -1345,3 +1345,50 @@ Other variants tried: Ottoman decay 1 for 5 (Ott .71), 3 for 12 (Ott .20–.24 w
 3. Games run longer (a third to almost half reach round 30). Lower the middle length to 8 VP, or accept it?
 4. The attitudes field still has Russia low (.36) and Spain/Ottomans higher (.64/.61); the mixed field has the Ottomans at .33. Fine-tune with the Ottoman decay cost (2 for 10 to 3 for 12 swings the Ottomans .43 → .20 with greedy: very sensitive)?
 5. Switzerland is still taken in almost every game: more walls, or a neutrality guarantee (diplomacy) later?
+
+## Europe 1805: diplomacy round (2026-12-02, branch `diplomacy`)
+
+The user's diplomacy round (`plan.md`, "Diplomacy round"); rules and agent rules in `docs/europe.md`, "Diplomacy". Runs: `runs/diplomacy/run.sh FIELD NAME RULES` (`g` 7 greedy, seed 71, 600 games unless noted 300; `m` greedy / wolf / `mcts:eval=learned,iterations=100`, 30 deals = 210 games, seed 72), `runs/diplomacy/table.py`, `tools/diplomacy_stats.py LOGDIR` (offers by deal, accepted pairs, payments, breaks by breaker and victim, subsidies by payer and pair, unrest rises, passive rises, appeasement, revolts, marches through). `base` = master 30b778b (the balance preset); mean placement score per nation (0 last, 1 first).
+
+**Option by option** (7 greedy; the agent rules changed between batches, the latest version of each row):
+
+| run | games | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|---|---|---|
+| base | 600 | 32% | 25.6 | .403 | .506 | .540 | .583 | .519 | .516 | .434 |
+| passive unrest | 600 | 31% | 25.0 | .420 | .551 | .478 | .612 | .494 | .505 | .440 |
+| general subsidies, first agent rule (any power exposed by sea pays) | 600 | 30% | 25.1 | .488 | .513 | .669 | .532 | .483 | .514 | .299 |
+| general subsidies + passive, final rule (no land war of its own) | 300 | 31% | 25.5 | .445 | .509 | .571 | .521 | .507 | .539 | .408 |
+| breakable, first break rule | 600 | 24% | 24.0 | .599 | .613 | .408 | .189 | .584 | .521 | .586 |
+| breakable, gain > 2 × cost incl. counterattack | 600 | 33% | 25.3 | .432 | .590 | .550 | .558 | .304 | .480 | .586 |
+| breakable, final (also 1.3× stronger, not against a power fighting the leader) | 300 | 34% | 25.3 | .418 | .551 | .463 | .598 | .507 | .505 | .458 |
+| diplomacy, trade +2 (no partner limit at first) | 600 | 71% | 29.3 | .450 | .453 | .700 | .580 | .621 | .557 | .139 |
+| diplomacy, trade +2, ≤ 2 partners, one quiet flank | 600 | 62% | 28.4 | .419 | .525 | .716 | .491 | .648 | .595 | .106 |
+| diplomacy, trade +1, ≤ 1 partner | 300 | 63% | 28.5 | .542 | .431 | .556 | .543 | .509 | .629 | .289 |
+| diplomacy, no trade | 300 | 47% | 27.0 | .455 | .485 | .472 | .625 | .523 | .523 | .417 |
+| all four, trade +1 ≤ 1 | 300 | 61% | 28.5 | .611 | .374 | .572 | .539 | .496 | .634 | .273 |
+
+**Before / after (the preset: all four, no trade):**
+
+| run | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|---|---|
+| base, 7 greedy | 32% | 25.6 | .403 | .506 | .540 | .583 | .519 | .516 | .434 |
+| **preset, 7 greedy** | 52% | 27.6 | .504 | .419 | .543 | .573 | .573 | .525 | .364 |
+| base, mixed | 38% | 26.7 | .567 | .471 | .478 | .552 | .602 | .518 | .311 |
+| **preset, mixed** | 73% | 29.4 | .560 | .394 | .572 | .622 | .531 | .506 | .314 |
+
+Per game with the preset (7 greedy / mixed): offers 9.9 / 9.0 (peace 7.2 / 6.6, access 2.7 / 2.3, every one accepted: proposers only offer what the public acceptance rule takes), payments with offers 8.0 / 7.3 points in all; the commonest deals France–Spain, France–Austria, Prussia–Russia and Austria–Prussia peace. Treaties broken 0.09 / 0.04 (Prussia, France, Russia break most; Austria is the commonest victim). Subsidies: Britain 87 / 85 a game (base 75 / 67), mostly to Austria (59) and Russia (18); the other majors pay about 3 in all. Britain's unrest rises 35 / 36 a game (base 29), passive rises 0.1 / 1.9, appeasement 29 / 28, revolts 0.09 / 0.30 a game (base 0.03 / 0.19). Marches through access: about 1.6 / 0.8 a game.
+
+**Findings:**
+- **Trade** is what broke the balance: +2 income a turn for both partners, between friends only, meant +4 to +6 a turn for the friendly blocs (Austria, Russia, Britain, France–Spain) and nothing for the Ottomans, who are friends with no one in 1805 (.11–.14). Every treaty also keeps the pair at peace, so trade doubled the time-limit games. Smaller trade (+1, one partner) still left the Ottomans at .27–.29; without trade they are back to .36–.42.
+- **Peace treaties lengthen games**: with seven or so peace offers a game, half the greedy games and three quarters of the mixed ones reach round 30 (a third before). The "one quiet flank" discount (each further peace treaty is worth 2 less) cut peace offers from 10–12 to 7 a game, but not the long games.
+- **Breaking:** the first rules broke 2–3 treaties a game, Russia against Prussia most, and the breaker usually lost by it (Prussia .19, then Russia .30): the counterattack and the loss of a quiet flank cost more than the provinces won. The final rule breaks rarely (0.04–0.09 a game), which is what "only when the gain clearly beats the cost" asked for; breaking is mostly a human option with a known price.
+- **Passive unrest** barely bites with these agents: Britain pays a subsidy to a power fighting France almost every turn when France leads, so passive turns are rare with greedy (0.1 a game) and more common in the mixed field (1.9). Britain loses about .09 with the preset (.42 / .39), from the extra unrest and higher subsidies, within the target.
+- **General subsidies** with the first agent rule (any power exposed to the leader by sea pays) had the Ottomans and Spain paying France's enemies and lifted Austria to .67; now only a power without a land war of its own (or with a passive rival) pays, and the others pay about 3 points a game.
+
+**Open questions:**
+1. Long games: accept 50–70% time-limit games with diplomacy, or shorten treaties (`offer_rounds` 3 changed little), or make peace offers rarer still?
+2. Trade: keep it off in the preset, or give it a different shape (less than +1, only with a sea route, or not implying peace)?
+3. Every offer is accepted (proposers predict the public rule): fine for AIs, but a human will see only good offers from AIs; should AIs sometimes try their luck?
+4. The quiet unrest tracks' rebel seats (France → Guerrillas, Austria/Ottomans → Serbs, Prussia → Tyroleans, Russia/Spain → Radicals) are stand-ins; they only matter after repeated breaks.
+5. Military access is pass-through only (two marches, no stop): enough, or should armies be able to stand in a partner's land (with supply rules)?
+

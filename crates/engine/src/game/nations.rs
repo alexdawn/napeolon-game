@@ -256,6 +256,8 @@ impl GameState {
             Some("one offer to each power a turn")
         } else if self.has_treaty(p, to, deal) {
             Some("that treaty is already in force")
+        } else if deal == TreatyKind::Trade && self.rules.nations.trade_income == 0 {
+            Some("no trade treaties (nations.trade_income 0)")
         } else if deal == TreatyKind::Trade
             && self.rules.nations.trade_max > 0
             && (self.trade_partners(p) >= self.rules.nations.trade_max || self.trade_partners(to) >= self.rules.nations.trade_max)

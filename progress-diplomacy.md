@@ -18,12 +18,18 @@ Spec: plan.md, "Diplomacy round (user, 2026-12-01)". Runs: `runs/diplomacy/run.s
 ## Steps
 - [x] engine: rules, treaties in state, offers/respond, break, march through, general subsidies, passive unrest
 - [x] agents: diplomacy module (deal value, accept, propose, subsidy rule), greedy break rule, MCTS filters
-- [ ] scenario data (unrest_rebels, passive), attitudes tracker on betrayals
-- [ ] tests (engine, ai), play prompt fields, docs/log-format, viewer + godot readers, features
-- [ ] measurements (before/after, deals, breaks, subsidies, Britain unrest)
-- [ ] docs (europe.md, notes.md, plan.md), final test suites
+- [x] scenario data (unrest_rebels, passive), attitudes tracker on betrayals
+- [x] tests: crates/engine/tests/diplomacy.rs, play prompt (responder named), Godot diplomacy replay
+- [x] docs/log-format, viewer + Godot text, arena politics setup fields, features
+- [x] measurements (runs/diplomacy, docs/notes.md "Europe 1805: diplomacy round")
+- [x] preset: all four options, trade_income 0
+- [x] docs (europe.md "Diplomacy", notes.md, plan.md)
+- [ ] final test suites, report
 
-## Baseline (master 30b778b, preset)
+## Results (preset: all four, no trade)
 | run | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
 |---|---|---|---|---|---|---|---|---|---|
 | g-base | 32% | 25.6 | .403 | .506 | .540 | .583 | .519 | .516 | .434 |
+| g-preset | 52% | 27.6 | .504 | .419 | .543 | .573 | .573 | .525 | .364 |
+| m-base | 38% | 26.7 | .567 | .471 | .478 | .552 | .602 | .518 | .311 |
+| m-preset | 73% | 29.4 | .560 | .394 | .572 | .622 | .531 | .506 | .314 |
