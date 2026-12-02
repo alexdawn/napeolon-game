@@ -628,6 +628,24 @@ impl Diplomacy {
             }
             return;
         }
+        // Breakable treaties: a broken treaty costs the breaker `break_beta` of every AI's β.
+        if after.nations.betrayals != before.nations.betrayals {
+            let n = self.n;
+            let drop = after.rules.nations.break_beta;
+            for q in 0..n.min(after.nations.betrayals.len()) {
+                let k = after.nations.betrayals[q].saturating_sub(before.nations.betrayals.get(q).copied().unwrap_or(0));
+                if k == 0 {
+                    continue;
+                }
+                for i in (0..n).filter(|&i| i != q) {
+                    if let Some((_, lo, hi, _, _)) = self.target_params(i, q) {
+                        let b = &mut self.beta[i * n + q];
+                        *b = (*b - drop * k as f64).clamp(lo, hi);
+                    }
+                }
+            }
+            self.rebuild_view();
+        }
         let actor = before.current;
         let n_terr = before.owner.len();
         let combat = (0..n_terr).any(|t| {

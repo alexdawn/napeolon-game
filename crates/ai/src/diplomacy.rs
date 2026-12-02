@@ -10,12 +10,14 @@ use engine::{Action, GameState, Phase, PlayerId};
 
 /// The least friendliness toward a proposer an agent accepts from (unless desperate).
 pub const ACCEPT_FRIENDLINESS: f64 = -0.1;
+/// The least friendliness, both ways, for a trade treaty (trade follows good relations).
+pub const TRADE_FRIENDLINESS: f64 = 0.1;
 /// The least value to the proposer for an agent to make an offer.
 pub const PROPOSE_MARGIN: f64 = 1.0;
 
 /// Units of `p` standing next to territory of `q` (garrisons and armies on `p`'s side of
 /// their common border).
-fn front_units(s: &GameState, p: PlayerId, q: PlayerId) -> u32 {
+pub fn front_units(s: &GameState, p: PlayerId, q: PlayerId) -> u32 {
     s.owned_by(p).filter(|&t| s.map.neighbours(t).iter().any(|&m| s.owner[m as usize] == q)).map(|t| s.armies[t as usize]).sum()
 }
 
@@ -46,11 +48,18 @@ pub fn desperate(s: &GameState, p: PlayerId) -> bool {
     }
 }
 
-/// How much `me` minds `q` gaining: the leader a lot, others a little.
+/// A power's strength for diplomacy: income plus two per VP.
+fn strength(s: &GameState, p: PlayerId) -> f64 {
+    s.reinforcement(p) as f64 + 2.0 * s.vp(p) as f64
+}
+
+/// How much `me` minds `q` gaining: the leader a lot, a stronger power about as much as its
+/// own gain, a weaker one less.
 fn rival_weight(s: &GameState, me: PlayerId, q: PlayerId) -> f64 {
     match s.leader() {
         Some(l) if l == q && l != me => 1.5,
-        _ => 0.3,
+        _ if strength(s, q) > strength(s, me) => 0.9,
+        _ => 0.4,
     }
 }
 
@@ -60,17 +69,27 @@ fn rival_weight(s: &GameState, me: PlayerId, q: PlayerId) -> f64 {
 fn peace_value(s: &GameState, me: PlayerId, q: PlayerId, rounds: u32) -> f64 {
     let (theirs, mine) = (front_units(s, q, me) as f64, front_units(s, me, q) as f64);
     let horizon = rounds.min(6) as f64 / 5.0;
-    let front = if theirs + mine > 0.0 { 0.5 * (theirs - mine) * horizon } else { 0.2 };
+    // The weaker side of a front gains security, the stronger loses the attacks it forecloses.
+    if theirs + mine == 0.0 {
+        // No land front: a treaty changes little (landings aside).
+        return if s.leader() == Some(q) && q != me { -3.0 } else { 0.0 };
+    }
+    let front = 0.5 * (theirs - mine) * horizon;
     let leader = match s.leader() {
         Some(l) if l == q && l != me => 3.0,
         _ => 0.0,
     };
     // Facing the leader elsewhere: a quiet front here frees units for that one.
     let busy = match s.leader() {
-        Some(l) if l != q && l != me && s.fighting(me, l) => 1.0,
+        Some(l) if l != q && l != me && s.fighting(me, l) => 2.0,
         _ => 0.0,
     };
-    front - leader + busy
+    // One quiet flank is worth having; each further treaty of peace is worth less (fewer
+    // wars to profit from, and peace everywhere stalls the game).
+    let others = (0..s.num_players)
+        .filter(|&o| o != q && o != me && s.treaties_between(me, o).any(|t| t.kind != TreatyKind::Trade))
+        .count() as f64;
+    front - leader + busy - 2.0 * others
 }
 
 /// Uses of military access through `q`'s land for `p`: `q`'s territories next to `p`'s that
@@ -102,7 +121,7 @@ pub fn deal_value(s: &GameState, me: PlayerId, q: PlayerId, deal: TreatyKind, ro
             let gain = s.rules.nations.trade_income as f64 * rounds as f64;
             peace + gain * (1.0 - rival_weight(s, me, q))
         }
-        TreatyKind::Access => peace + 1.5 * access_uses(s, me, q) - 1.0 * access_uses(s, q, me),
+        TreatyKind::Access => peace + 1.0 * access_uses(s, me, q) - 1.0 * access_uses(s, q, me),
     }
 }
 
@@ -110,7 +129,8 @@ pub fn deal_value(s: &GameState, me: PlayerId, q: PlayerId, deal: TreatyKind, ro
 /// enough toward the proposer, or it is desperate and the deal is not clearly bad.
 pub fn accepts(s: &GameState, me: PlayerId, o: &Offer, att: Option<&AttitudeView>) -> bool {
     let v = deal_value(s, me, o.from, o.deal, o.rounds) + o.payment as f64;
-    let friendly = friendliness(s, me, o.from, att) >= ACCEPT_FRIENDLINESS;
+    let least = if o.deal == TreatyKind::Trade { TRADE_FRIENDLINESS } else { ACCEPT_FRIENDLINESS };
+    let friendly = friendliness(s, me, o.from, att) >= least;
     (v > 0.0 && friendly) || (desperate(s, me) && v > -1.0)
 }
 
@@ -136,7 +156,8 @@ pub fn propose_action(s: &GameState, legal: &[Action], att: Option<&AttitudeView
     let mut best: Option<(f64, Action)> = None;
     for a in legal {
         let Action::Offer { to, deal, rounds: r, payment } = *a else { continue };
-        if r != rounds || friendliness(s, me, to, att) < ACCEPT_FRIENDLINESS {
+        let least = if deal == TreatyKind::Trade { TRADE_FRIENDLINESS } else { ACCEPT_FRIENDLINESS };
+        if r != rounds || friendliness(s, me, to, att) < least {
             continue;
         }
         let v = deal_value(s, me, to, deal, r) - payment as f64;
@@ -204,10 +225,19 @@ pub fn subsidy_action(s: &GameState, legal: &[Action], att: Option<&AttitudeView
 }
 
 /// The cost of breaking the treaties with `q` to `me`, in greedy's target-value units: the
-/// unrest (points to appease), the friendliness lost with every power, and the trade lost.
+/// unrest (points to appease, or a revolt if it reaches the threshold), the friendliness lost
+/// with every power, the trade lost, and the partner's units on the front (it hits back).
 pub fn break_cost(s: &GameState, me: PlayerId, q: PlayerId) -> f64 {
     let r = &s.rules.nations;
     let trade = s.treaties_between(me, q).filter(|t| t.kind == TreatyKind::Trade).map(|t| t.until.saturating_sub(s.round) as f64).sum::<f64>()
         * r.trade_income as f64;
-    r.break_unrest as f64 + 20.0 * r.break_beta + trade
+    // Unrest at the threshold after breaking means a revolt at the end of this turn (the pool
+    // is spent: no appeasing until next turn).
+    let revolt = match s.unrest_rule(me) {
+        Some((u, _)) if s.unrest[me as usize] + r.break_unrest >= u.threshold => 10.0,
+        _ => 0.0,
+    };
+    // The partner can hit back: its units on the common front.
+    let counter = 0.3 * front_units(s, q, me) as f64;
+    r.break_unrest as f64 + 20.0 * r.break_beta + trade + revolt + counter
 }

@@ -90,6 +90,10 @@ pub struct NationRules {
     /// Income each partner of a trade treaty gains per turn (in income units).
     #[serde(skip_serializing_if = "is_two_u")]
     pub trade_income: u32,
+    /// The most trade treaties a power may hold at once (0: no limit); an offer of trade to or
+    /// from a power at the limit is not allowed.
+    #[serde(skip_serializing_if = "is_two_u")]
+    pub trade_max: u32,
     /// The treaty length the canonical offers of `legal_actions` propose (any 1..=
     /// `MAX_OFFER_ROUNDS` is accepted).
     #[serde(skip_serializing_if = "is_five")]
@@ -157,6 +161,7 @@ impl Default for NationRules {
             break_beta: 0.15,
             diplomacy: false,
             trade_income: 2,
+            trade_max: 2,
             offer_rounds: 5,
         }
     }

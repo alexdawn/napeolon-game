@@ -160,7 +160,8 @@ pub fn reform_action(s: &GameState, legal: &[Action]) -> Option<Action> {
 /// garrison territories about to rise (`uprising_garrison_action`). `att`: the seat's public
 /// attitudes, if it plays by them.
 pub fn scenario_action(s: &GameState, legal: &[Action], att: Option<&crate::attitudes::AttitudeView>) -> Option<Action> {
-    appease_action(s, legal)
+    crate::diplomacy::respond_action(s, legal, att)
+        .or_else(|| appease_action(s, legal))
         .or_else(|| reform_action(s, legal))
         .or_else(|| subsidy_action(s, legal, att))
         .or_else(|| crate::diplomacy::propose_action(s, legal, att))

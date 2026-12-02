@@ -247,6 +247,22 @@ fn politics_setup(state: &GameState, sc: &engine::scenario::Scenario) -> Value {
             })
             .collect::<Vec<_>>());
     }
+    // Diplomacy round.
+    if rn.subsidies_general {
+        v["subsidies_general"] = json!(true);
+    }
+    if rn.passive_unrest {
+        v["passive"] = json!((0..seats).filter_map(|p| pol.passive[p].map(|(r, rise)| json!({"player": p, "against": r, "rise": rise}))).collect::<Vec<_>>());
+    }
+    if rn.breakable {
+        v["break_unrest"] = json!(rn.break_unrest);
+        v["break_beta"] = json!(rn.break_beta);
+    }
+    if rn.diplomacy {
+        v["trade_income"] = json!(rn.trade_income);
+        v["trade_max"] = json!(rn.trade_max);
+        v["offer_rounds"] = json!(rn.offer_rounds);
+    }
     v
 }
 

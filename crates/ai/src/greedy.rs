@@ -1085,8 +1085,9 @@ impl GreedyAgent {
     }
 
     /// Breakable treaties (`nations.breakable`), attack phase: break with a partner when the
-    /// best two attacks it opens (garrison blitzes and army marches at P(win) >= 0.85) are
-    /// worth more than 1.5 times the cost (`diplomacy::break_cost`), and it isn't a friend.
+    /// best two attacks it opens (garrison blitzes and army marches at P(win) >= 0.9) are
+    /// worth more than twice the cost (`diplomacy::break_cost`), it isn't a friend, and the
+    /// treaty has more than a round left.
     pub(crate) fn break_action(&self, s: &GameState, legal: &[Action]) -> Option<Action> {
         if s.phase != Phase::Attack || !s.rules.nations.breakable {
             return None;
@@ -1098,6 +1099,16 @@ impl GreedyAgent {
             if crate::util::friendliness(s, me, with, self.att.as_deref()) > 0.15 {
                 continue;
             }
+            // Only against a weaker front: at least twice the partner's units on it.
+            let (mine, theirs) = (crate::diplomacy::front_units(s, me, with), crate::diplomacy::front_units(s, with, me));
+            if mine < 2 * theirs.max(1) {
+                continue;
+            }
+            // A treaty about to end is waited out.
+            let ends = s.treaties_between(me, with).map(|t| t.until).max().unwrap_or(0);
+            if ends <= s.round + 1 {
+                continue;
+            }
             let mut gains: Vec<f64> = Vec::new();
             for from in s.owned_by(me) {
                 for &to in s.map.neighbours(from) {
@@ -1107,7 +1118,7 @@ impl GreedyAgent {
                     let a = s.attack_units(from);
                     if a > 0 {
                         let (score, p) = self.blitz_score(s, a, to, None);
-                        if p >= 0.85 && score > 0.0 {
+                        if p >= 0.9 && score > 0.0 {
                             gains.push(score);
                         }
                     }
@@ -1117,7 +1128,7 @@ impl GreedyAgent {
                             continue;
                         }
                         let (score, p) = self.blitz_score_kinds(s, &k, to);
-                        if p >= 0.85 && score > 0.0 {
+                        if p >= 0.9 && score > 0.0 {
                             gains.push(score);
                         }
                     }
@@ -1126,7 +1137,7 @@ impl GreedyAgent {
             gains.sort_by(|x, y| y.partial_cmp(x).unwrap());
             let gain: f64 = gains.iter().take(2).sum();
             let cost = crate::diplomacy::break_cost(s, me, with);
-            if gain > 1.5 * cost && best.is_none_or(|b| gain - cost > b.0) {
+            if gain > 2.0 * cost && best.is_none_or(|b| gain - cost > b.0) {
                 best = Some((gain - cost, *a));
             }
         }

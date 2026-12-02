@@ -246,7 +246,7 @@ export function eventText(e, namer) {
     case 'cards_traded': return `${player(e.player)} traded ${Array.isArray(e.cards) ? e.cards.map((c) => c.kind + (c.territory != null ? ` (${terr(c.territory)})` : '')).join(', ') : 'cards'} for ${e.armies} armies`;
     case 'card_drawn': return `${player(e.player)} drew a card${e.card ? `: ${e.card.kind}${e.card.territory != null ? ` (${terr(e.card.territory)})` : ''}` : ''}`;
     case 'eliminated': return `${player(e.player)} eliminated by ${player(e.by)}${e.cards_taken != null ? `, ${Array.isArray(e.cards_taken) ? e.cards_taken.length : e.cards_taken} cards taken` : ''}`;
-    case 'unrest': return `${player(e.player)}'s unrest rose by ${e.rise} to ${e.level}${[e.leader && 'highest income', e.home && 'home lost', e.invaded && 'invaders ashore'].filter(Boolean).map((x) => ` (${x})`).join('')}`;
+    case 'unrest': return `${player(e.player)}'s unrest rose by ${e.rise} to ${e.level}${[e.leader && 'highest income', e.home && 'home lost', e.invaded && 'invaders ashore', e.passive && 'idle against its rival'].filter(Boolean).map((x) => ` (${x})`).join('')}`;
     case 'appeased': return `${player(e.player)} paid ${e.amount} to calm unrest (now ${e.level})`;
     case 'uprising': return e.taken
       ? `Uprising in ${terr(e.territory)}: ${player(e.rebels)} take it from ${player(e.player)} with ${e.armies} partisans; a garrison of ${e.losses} is lost`
@@ -254,6 +254,9 @@ export function eventText(e, namer) {
     case 'liberated': return `${player(e.rebels)} in ${terr(e.territory)} welcome ${player(e.player)}: ${e.joined} join its army, ${e.disbanded} go home`;
     case 'subsidy': return `${player(e.player)} paid a subsidy of ${e.amount} to ${player(e.to)}`;
     case 'subsidy_received': return `${player(e.player)} received subsidies of ${e.amount}`;
+    case 'offer_made': return `${player(e.player)} offered ${player(e.to)} a ${({ peace: 'non-aggression', access: 'military access', trade: 'trade' })[e.deal] ?? e.deal} treaty for ${e.rounds} rounds${e.payment ? ` with ${e.payment} points` : ''}`;
+    case 'offer_answered': return `${player(e.player)} ${e.accepted ? 'accepted' : 'rejected'} ${player(e.from)}'s ${e.deal} offer${e.accepted ? ` (until round ${e.until}${e.payment ? `, ${e.payment} points paid` : ''})` : ''}`;
+    case 'treaty_broken': return `${player(e.player)} broke its treaties with ${player(e.with)} (${(e.kinds || []).join(', ')}); unrest +${e.unrest} to ${e.level}`;
     case 'reform_unlocked': return `${player(e.player)} may now reform after defeat (${e.reason === 'capital' ? 'its capital is lost' : 'its army is broken'})`;
     case 'reformed': return `${player(e.player)} ${e.failed ? 'failed to reform' : 'reformed'}${e.reform ? ` (${e.reform})` : ''} for ${e.cost}${e.militia ? `, +${e.militia} militia` : ''}`;
     case 'revolt': return `Revolt in ${terr(e.territory)}: ${player(e.rebels)} take it from ${player(e.player)} with ${e.armies} armies; a garrison of ${e.lost} is lost`;
