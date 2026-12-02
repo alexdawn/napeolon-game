@@ -6,6 +6,8 @@
 #    binary into a temporary directory (owners, armies, unit types, marshals), plus every sample
 #    log in viewer/samples, scenario fields (VP, labels), paced playback, the retry stub, the
 #    recent-logs list and input while a scene has no camera (M2 and its follow-up).
+#  - godot/tests/play_check.gd: the new-game screen, a scripted human against greedy and MCTS
+#    through the play scene, hot seat with the cover, abandon (M4); logs go to a temp dir.
 #   tools/godot_check.sh            (GODOT=/path/to/godot to override the binary)
 #   tools/godot_check.sh --no-build (skip cargo for the library; fixtures are still generated)
 set -euo pipefail
@@ -24,4 +26,6 @@ trap 'rm -rf "$fixtures"' EXIT
 status=0
 timeout 300 "$godot" --headless --path "$root/godot" -s res://tests/smoke.gd || status=1
 REPLAY_FIXTURES="$fixtures" timeout 300 "$godot" --headless --path "$root/godot" -s res://tests/replay_check.gd || status=1
+mkdir -p "$fixtures/runs"
+PLAY_RUNS="$fixtures/runs" timeout 1200 "$godot" --headless --path "$root/godot" -s res://tests/play_check.gd || status=1
 exit $status

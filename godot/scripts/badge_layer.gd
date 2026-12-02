@@ -1,14 +1,18 @@
 ## Army count badges, one per territory, drawn with _draw() at a constant screen size: a disc
 ## in the owner's colour with the count, ringed in black when the last action changed it.
 ## With unit types, a small bar under the badge splits the count into infantry, cavalry and
-## artillery (only where there is cavalry or artillery). A marshal marker (a gold-ringed disc
-## with the marshal's initial, or the count when several stand there) sits at the badge's
-## upper right.
+## artillery (only where there is cavalry or artillery). Each army (marshal) on the territory
+## gets a tag under the badge with the marshal's name and its size, "Masséna ⚔12"; several
+## armies sit side by side (playtest 2). Spent armies are darkened.
 extends Node2D
 
 const BAR_H_PX := 4.0
 const UNIT_COLOURS := [Color("#f1ede2"), Color("#e0a526"), Color("#8a2f2f")]  # inf, cav, art
-const MARSHAL_R_PX := 7.0
+const MARSHAL_R_PX := 9.0
+## Counters with an army (marshal) are drawn larger than plain garrisons.
+const ARMY_SCALE := 1.3
+const WARN := Color("#ff3b30")
+const STAR := Color("#f5c542")
 const MARSHAL_RING := Color("#e8c14a")
 
 const RADIUS_PX := 10.0
@@ -22,7 +26,24 @@ var colours := PackedColorArray()
 var changed := {}  # territory -> true
 var cavalry := PackedInt32Array()  # empty without unit types
 var artillery := PackedInt32Array()
-var marshals := {}  # territory -> {"names": PackedStringArray, "colour": Color}
+var marshals := {}  # territory -> {"names": PackedStringArray, "units": PackedInt32Array, "ids": PackedInt32Array, "colour": Color}
+## Hover targets drawn last frame: [Rect2 (map units), territory, army index (-1: the badge)].
+var hits: Array = []
+## Play (M6): forage limits per territory for the overlay (empty: off).
+var forage := PackedInt32Array()
+## Play: rings around badges, territory -> Color (sources, targets, the selection).
+var rings := {}
+## Play (playtest round): over-forage warnings (territory -> true), dimmed counters (nothing
+## can move or attack from there) and spent marshals (territory -> true), victory cities
+## (territory -> name, a star), province income for the overlay (empty: off).
+var warnings := {}
+var dimmed := {}
+var spent := {}
+var vp := {}
+var income := PackedInt32Array()
+## Balance round: fortresses, territory -> {walls, active}: a tower right of the badge with
+## the wall count (greyed out while home-only walls are held by another nation).
+var fortresses := {}
 var offset_px := Vector2.ZERO  # from the label point, in screen pixels
 var zoom := 1.0
 
@@ -46,10 +67,90 @@ func clear() -> void:
 
 ## Cavalry and artillery per territory (infantry is the rest of the count); empty arrays hide
 ## the unit bars.
+func set_forage(f: PackedInt32Array) -> void:
+	forage = f
+	queue_redraw()
+
+
+func set_warnings(w: Dictionary) -> void:
+	warnings = w
+	queue_redraw()
+
+
+func set_dimmed(d: Dictionary, s: Dictionary) -> void:
+	dimmed = d
+	spent = s
+	queue_redraw()
+
+
+func set_vp(cities: Dictionary) -> void:
+	vp = cities
+	queue_redraw()
+
+
+func set_fortresses(f: Dictionary) -> void:
+	fortresses = f
+	queue_redraw()
+
+
+func set_income(inc: PackedInt32Array) -> void:
+	income = inc
+	queue_redraw()
+
+
+## The badge radius drawn for t (armies larger than garrisons).
+func radius(t: int) -> float:
+	var text := str(counts[t]) if t >= 0 and t < counts.size() else ""
+	var r := RADIUS_PX + maxf(0.0, text.length() - 2) * 3.5
+	return r * ARMY_SCALE if marshals.has(t) else r
+
+
+func set_rings(r: Dictionary) -> void:
+	rings = r
+	queue_redraw()
+
+
 func set_units(cav: PackedInt32Array, art: PackedInt32Array) -> void:
 	cavalry = cav
 	artillery = art
 	queue_redraw()
+
+
+## Marker data from a board's marshals: territory -> {names, units, ids, colour} (parallel
+## arrays, one entry per army on the territory).
+static func markers_from(list: Array, name_of: Callable, colour_of: Callable) -> Dictionary:
+	var out := {}
+	for m in list:
+		if m.get("territory") == null:
+			continue
+		var t := int(m.territory)
+		if not out.has(t):
+			out[t] = {"names": PackedStringArray(), "units": PackedInt32Array(), "ids": PackedInt32Array(),
+				"colour": colour_of.call(int(m.get("owner", -1)))}
+		out[t].names.append(name_of.call(int(m.id)))
+		out[t].units.append(int(m.get("units", 0)) if m.get("units") != null else 0)
+		out[t].ids.append(int(m.id))
+	return out
+
+
+## Armies at sea from a board: zone -> [{name, units, owner, colour}] (each marshal aboard, at
+## the sea of his army's transports).
+static func armies_at_sea(board: Dictionary, name_of: Callable, colour_of: Callable) -> Dictionary:
+	var zone_of := {}
+	for sh in board.get("ships", []):
+		if int(sh.get("marshal", -1)) >= 0:
+			zone_of[int(sh.marshal)] = int(sh.zone)
+	var out := {}
+	for m in board.get("marshals", []):
+		var id := int(m.id)
+		if not zone_of.has(id) or not bool(m.get("aboard", false)):
+			continue
+		var z: int = zone_of[id]
+		if not out.has(z):
+			out[z] = []
+		out[z].append({"name": name_of.call(id), "units": int(m.get("units", 0)), "owner": int(m.get("owner", -1)),
+			"colour": colour_of.call(int(m.get("owner", -1)))})
+	return out
 
 
 ## Marshal markers: territory -> {"names": PackedStringArray, "colour": Color}.
@@ -87,31 +188,107 @@ func _draw() -> void:
 		return
 	var font := ThemeDB.fallback_font
 	var inv := Vector2.ONE / zoom
+	hits.clear()
 	for t in mini(counts.size(), data.data.territory_count()):
 		var text := str(counts[t])
-		var r := RADIUS_PX + maxf(0.0, text.length() - 2) * 3.5
+		var r := radius(t)
+		var army := marshals.has(t)
 		draw_set_transform(badge_position(t), 0.0, inv)
 		var col: Color = colours[t] if t < colours.size() else Color.GRAY
+		if dimmed.has(t):
+			col = col.lerp(Color(0.35, 0.35, 0.35), 0.45)
+		if warnings.has(t):
+			# Over the forage limit: a red glow.
+			for k in 3:
+				draw_circle(Vector2.ZERO, r + 9.0 - k * 2.5, Color(WARN, 0.18 + 0.12 * k))
+			draw_arc(Vector2.ZERO, r + 2.5, 0, TAU, 32, WARN, 2.5, true)
 		draw_circle(Vector2.ZERO, r, col)
+		if rings.has(t):
+			draw_arc(Vector2.ZERO, r + 4.0, 0, TAU, 32, rings[t], 3.0, true)
 		if changed.has(t):
 			draw_arc(Vector2.ZERO, r + 1.5, 0, TAU, 32, CHANGED, 3.0, true)
 		else:
 			draw_arc(Vector2.ZERO, r, 0, TAU, 32, RING, 1.5, true)
 		var size := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, FONT_PX)
 		var fg := Color.WHITE if col.get_luminance() < 0.62 else Color("#1d1d1b")
-		draw_string(font, Vector2(-size.x * 0.5, (font.get_ascent(FONT_PX) - font.get_descent(FONT_PX)) * 0.5), text,
-			HORIZONTAL_ALIGNMENT_LEFT, -1, FONT_PX, fg)
-		if t < cavalry.size() and counts[t] > 0 and cavalry[t] + artillery[t] > 0:
+		var fpx := int(round(FONT_PX * (1.25 if army else 1.0)))
+		size = font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, fpx)
+		draw_string(font, Vector2(-size.x * 0.5, (font.get_ascent(fpx) - font.get_descent(fpx)) * 0.5), text,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, fpx, fg)
+		var has_bar := t < cavalry.size() and counts[t] > 0 and (cavalry[t] + artillery[t] > 0 or army)
+		if has_bar:
 			_unit_bar(r, unit_mix(t))
+		if vp.has(t):
+			_star(Vector2(-r - 5.0, -r + 3.0), 6.5)
+		if fortresses.has(t):
+			_tower(Vector2(r + 7.0, -r + 4.0), fortresses[t], font)
+		if t < income.size() and income[t] > 0:
+			var it := "+%d" % income[t]
+			var isz := font.get_string_size(it, HORIZONTAL_ALIGNMENT_CENTER, -1, 11)
+			var ir := Rect2(-isz.x * 0.5 - 4, -r - 18, isz.x + 8, 14)
+			draw_rect(ir, Color("#f6eed6"))
+			draw_rect(ir, Color("#8a6d1f"), false, 1.0)
+			draw_string(font, Vector2(-isz.x * 0.5, -r - 7), it, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#5b4512"))
+		if t < forage.size():
+			var ft := "≤%d" % forage[t]
+			var fcol := Color("#e34948") if counts[t] > forage[t] else Color("#2a6d3c")
+			var fs := font.get_string_size(ft, HORIZONTAL_ALIGNMENT_CENTER, -1, 10)
+			draw_rect(Rect2(-r - fs.x - 6, -6, fs.x + 4, 12), Color(1, 1, 1, 0.85))
+			draw_string(font, Vector2(-r - fs.x - 4, 4), ft, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, fcol)
+		var bp := badge_position(t)
+		hits.append([Rect2(bp - Vector2(r, r) / zoom, Vector2(2 * r, 2 * r) / zoom), t, -1])
 		if marshals.has(t):
-			_marshal_marker(r, marshals[t], font)
+			_army_tags(t, r, marshals[t], font, has_bar)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
-## Segmented bar under a badge of radius r: widths proportional to [inf, cav, art].
+## The counter under the mouse: {territory, army} (army: index into marshals[t].names, or -1
+## for the territory's badge), or {} when none.
+func counter_at(map_pos: Vector2) -> Dictionary:
+	for i in range(hits.size() - 1, -1, -1):
+		var h: Array = hits[i]
+		if (h[0] as Rect2).has_point(map_pos):
+			return {"territory": h[1], "army": h[2]}
+	return {}
+
+
+## A small crenellated tower (fortress) centred at c, with its wall count beside it.
+func _tower(c: Vector2, f: Dictionary, font: Font) -> void:
+	var on: bool = f.get("active", true)
+	var stone := Color("#d8d0bc") if on else Color("#8d8a84")
+	var edge := Color("#2b2b28")
+	var w := 10.0
+	var h := 11.0
+	var x := c.x - w * 0.5
+	var y := c.y - h * 0.5
+	var pts := PackedVector2Array([Vector2(x, y + h), Vector2(x, y), Vector2(x + 2.5, y), Vector2(x + 2.5, y + 2.5),
+		Vector2(x + 3.75, y + 2.5), Vector2(x + 3.75, y), Vector2(x + 6.25, y), Vector2(x + 6.25, y + 2.5),
+		Vector2(x + 7.5, y + 2.5), Vector2(x + 7.5, y), Vector2(x + w, y), Vector2(x + w, y + h)])
+	draw_colored_polygon(pts, stone)
+	pts.append(pts[0])
+	draw_polyline(pts, edge, 1.0, true)
+	draw_rect(Rect2(c.x - 1.5, y + h - 4.0, 3.0, 4.0), edge)
+	var txt := str(int(f.get("walls", 0)))
+	draw_string_outline(font, Vector2(x + w + 1.0, y + h - 1.0), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, 3, Color(1, 1, 1, 0.9))
+	draw_string(font, Vector2(x + w + 1.0, y + h - 1.0), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, edge if on else Color("#5a5a56"))
+
+
+## A five-pointed star (victory city).
+func _star(c: Vector2, rr: float) -> void:
+	var pts := PackedVector2Array()
+	for i in 10:
+		var a := -PI / 2 + i * PI / 5
+		pts.append(c + Vector2(cos(a), sin(a)) * (rr if i % 2 == 0 else rr * 0.45))
+	draw_colored_polygon(pts, STAR)
+	pts.append(pts[0])
+	draw_polyline(pts, Color("#5b4512"), 1.0, true)
+
+
+## Segmented bar under a badge of radius r: widths proportional to [inf, cav, art]; its length
+## grows with the number of units (strength at a glance).
 func _unit_bar(r: float, mix: PackedInt32Array) -> void:
 	var total := maxi(1, mix[0] + mix[1] + mix[2])
-	var w := maxf(2.0 * r, 18.0)
+	var w := clampf(6.0 * sqrt(float(total)), 14.0, 52.0)
 	var x := -w * 0.5
 	var y := r + 2.0
 	draw_rect(Rect2(x - 1, y - 1, w + 2, BAR_H_PX + 2), Color("#1d1d1b"))
@@ -122,18 +299,34 @@ func _unit_bar(r: float, mix: PackedInt32Array) -> void:
 			x += seg
 
 
-func _marshal_marker(r: float, m: Dictionary, font: Font) -> void:
-	var c := Vector2(r + MARSHAL_R_PX - 3.0, -r + 2.0)
+## Army tags under the badge, side by side: "Masséna ⚔12" per army, in the owner's colour
+## with a gold edge (darkened when spent).
+func _army_tags(t: int, r: float, m: Dictionary, font: Font, has_bar: bool) -> void:
 	var names: PackedStringArray = m.names
-	draw_circle(c, MARSHAL_R_PX, (m.colour as Color).darkened(0.35))
-	draw_arc(c, MARSHAL_R_PX, 0, TAU, 24, MARSHAL_RING, 2.0, true)
-	var text := "?"
-	if names.size() > 1:
-		text = str(names.size())
-	elif not names.is_empty():
-		# Unnamed armies ("Army 3", as the log text calls them) show their number.
-		text = names[0].trim_prefix("Army ") if names[0].begins_with("Army ") else names[0].left(1)
+	var sizes: PackedInt32Array = m.get("units", PackedInt32Array())
+	var sp = spent.get(t, [])
 	var px := 10
-	var size := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, px)
-	draw_string(font, c + Vector2(-size.x * 0.5, (font.get_ascent(px) - font.get_descent(px)) * 0.5), text,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, px, Color.WHITE)
+	var texts := PackedStringArray()
+	var widths := PackedFloat32Array()
+	var total := 0.0
+	for i in names.size():
+		var tx := names[i]
+		if i < sizes.size() and sizes[i] > 0:
+			tx += " ⚔%d" % sizes[i]
+		texts.append(tx)
+		var w := font.get_string_size(tx, HORIZONTAL_ALIGNMENT_CENTER, -1, px).x + 8.0
+		widths.append(w)
+		total += w
+	total += 3.0 * maxf(0, names.size() - 1)
+	var x := -total * 0.5
+	var y := r + 3.0 + (BAR_H_PX + 2.0 if has_bar else 0.0)
+	var bp := badge_position(t)
+	for i in names.size():
+		var is_spent: bool = (sp is bool and sp) or (sp is Array and (sp as Array).has(names[i]))
+		var rect := Rect2(x, y, widths[i], 14.0)
+		draw_rect(rect, (m.colour as Color).darkened(0.62 if is_spent else 0.35))
+		draw_rect(rect, MARSHAL_RING.darkened(0.5) if is_spent else MARSHAL_RING, false, 1.0)
+		draw_string(font, Vector2(x + 4.0, y + 7.0 + (font.get_ascent(px) - font.get_descent(px)) * 0.5), texts[i],
+			HORIZONTAL_ALIGNMENT_LEFT, -1, px, Color(0.62, 0.62, 0.62) if is_spent else Color.WHITE)
+		hits.append([Rect2(bp + rect.position / zoom, rect.size / zoom), t, i])
+		x += widths[i] + 3.0

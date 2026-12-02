@@ -1,6 +1,6 @@
 # Plan: a Godot front end for the Rust engine and agents
 
-Status: accepted; M0 (except the `play` split), M1 (2026-11-27), M2 and its follow-up (2026-11-28) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
+Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5, M6, M7 Linux (2026-11-28), playtest quick wins (2026-11-29), the phase 4 merge and playtest 2 UI items (2026-12-01), the balance-round merge (2026-12-02) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
 
 Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, then (2) plays every ruleset the engine has (classic, naval, Napoleonic, later the Europe scenario) with humans and AI seats. The Rust crates stay the only implementation of the rules and the agents. The arena keeps running headless from the same crates.
 
@@ -65,7 +65,58 @@ Findings (follow-up):
 - **Unit types after naval loads drift.** `loaded` events carry no unit types ("naval cargo stays untyped") and the engine's `raise` may put new cavalry or artillery into a marshal's army without saying so, so after a load the engine trims the garrison's types (`fix_kinds`) in a way events can't reproduce exactly. The replay trims artillery first like the engine but can differ by a unit or two on that territory (first seen at position 496 of `europe-1805-s5.jsonl`). Owners, totals and marshal positions stay exact. Engine-side fix when the Napoleonic rules meet naval maps: typed `loaded` events, or a `units` field on `placed` saying how many went into which army.
 - The marshal objects' `units` are only refreshed at `turn_end` snapshots (events don't carry army sizes), so the hover names marshals but doesn't give army sizes.
 
-### Retry from a replay position (future, M4 or later)
+### M3 (branch `godot`, 2026-11-28)
+
+The section-3 table, stopped there (no analysis extras). Built and checked:
+- **Rust (`crates/godot/src/viewer.rs`, Godot-free):** `marks(pos)`: the trail of the turn being shown up to the current action, as `trail.js` builds it (attack with losses, conquest and occupation merged, placements, moves, fortifies, marshal marches with their battle, sailing, loading, unloading, landings, ship builds, sea battles), with outcome, label (`+3`, `×2 ✓ →4`, `⚔9 ✗`), emphasis (older actions fade) and a slot for parallel arrows. `chart()`: per-seat series of territories, armies, cards and income from the `turn_end` lines. `attitudes_at(pos)`: the latest attitude snapshot as rows (AI → seat, beta, label with the `ai::attitudes` thresholds, the latest incident's reason). `decision_view(k)`: headline, events as text, agent, summary, candidates with action text, scores and the chosen one, the plan JSON, stats and other fields. `ReplayLog` exposes them as `marks`, `chart`, `has_attitudes`, `attitudes` and `decision` (decision traces only reach the replay viewer; live play keeps using redacted lines).
+- **`Replay` is incremental:** `Replay::begin(header, setup)`, `push_line(v)`, `finish()`. Reading a file uses it; live play (M4) feeds the session's redacted lines through it, so the play screen gets the same board, text, trail and pacing as the viewer.
+- **GDScript:** `trail_layer.gd` (curved arrows in the acting seat's colour, dashed for repelled attacks and sailing, labels; `T` or the "Trail" box toggles), `ship_layer.gd` (one pill per zone and owner, `⚓2 ⛵1 (+5)`; hovering a sea lists them), army pills under the badge (`⚔12+5`, from the marshal objects), and the replay viewer's right panel becomes tabs: Log, Decision (`decision_panel.gd`, a `Tree`), Chart (`chart_view.gd`, a `_draw()` line chart with a metric picker, a position marker and click-to-seek) and Attitudes (hidden for logs without them). A result banner shows at the last position.
+- **Checks:** `cargo test -p strategy-godot` adds trail invariants over four samples (every mark belongs to the turn shown, a conquering attack is a conquered mark), chart points per `turn_end`, attitude labels, decision candidates, and incremental vs batch replay. `replay_check.gd` adds the trail layer against `marks`, ship badges against the state, the trail toggle, chart points, metrics and click-to-seek, the decision headline and candidates, the attitudes tab, the result banner and army pills. 238 + 187 checks pass.
+
+### M4 (branch `godot`, 2026-11-28)
+
+Built and checked:
+- **The `play` split** was already in place: `crates/play` is a library whose `session`, `prompt`, `attitudes` and `api` modules have no HTTP code (`http.rs` and `main.rs` are the server). `crates/godot` now depends on `play`. One addition there: **`Session::abandon()`** (also on drop) sets a flag that makes the log tee fail, so `play_match` stops at its next line, and drops the human channels, so a waiting human seat unwinds with the existing `Abandoned` payload. Previously an AI-only stretch played on after the session was dropped. Test: `abandon_stops_the_game` in `crates/play/tests/scripted.rs`.
+- **`GameSession`** (`crates/godot/src/game_session.rs`): `start(new_game, repo_root, runs_dir)` takes the `POST /api/new` fields and logs to `runs/human/<timestamp>.jsonl`; `poll()` (never blocks) returns `{added, steps, prompt, prompt_id, finished, error}`; `submit(action, prompt_id)` takes log action JSON; `abandon()`; plus `options()`, `validate_spec()`, `validate_rules()` for the new-game screen and `attack_odds(att, def)`. It keeps the session interface: the client side (`Client`, Godot-free and tested) consumes only the session's redacted lines (card draws hidden, decision traces cut to the summary), removes the header's seed, and feeds them through the incremental `Replay`, so `header()`, `state(pos)`, `line(k)`, `changed(pos)`, `marks(pos)` have the same shapes as `ReplayLog`'s. Every `#[func]` that calls into the engine runs under `catch_unwind`. A redacted `card_drawn` (card null) still counts a card in the replay.
+- **New-game screen** (`scenes/new_game.tscn`, `scripts/new_game.gd`): map, rules preset (standard fixed cards, escalating cards, the Europe presets, custom JSON checked live), difficulty, seed, 2–8 seats, each human (name) or AI (presets incl. greedy, wolf, hahn, MCTS; or a free spec checked live with `validate_spec`). Scenario maps fix the seats to the major powers, labelled by nation.
+- **Play scene** (`scenes/play.tscn`, `scripts/play.gd`): the replay viewer's map layers (badges, trail, ships), players table, prompt panel, hand and trade buttons, action log. AI lines play back one per paced delay (the viewer's pace classes; Slow / Normal / Fast / Instant; `S` skips to your turn); a human's own lines apply at once; input waits until playback reaches the prompt. Classic phases from the prompt's ranges: placement (count spinner, shift-click 1), card trades (forced trades first), attack (source, target, then 1–3 dice or blitz with P(conquer) and expected survivors), occupy (slider), fortify (source, target, slider), `E` ends the phase, `Esc` cancels, `Enter` confirms. Rejected actions show the engine's reason and keep the prompt. The end shows the result with "Open in the replay viewer". Leaving the scene or closing the window abandons the game. Quick start: `-- --play maps/twin-seas.json --ai greedy,mcts --humans 1`.
+- **Hot seat** (user decision 7): with two or more humans alive, after a human's `end_turn` the following AI lines are held; when the next human's prompt arrives an opaque cover ("Start Bea's turn") hides board, hand and log; Start releases the held AI moves (paced), then the turn begins. No cover in setup.
+- **Checks:** `cargo test -p strategy-godot` plays a scripted human against two AIs through `Client` (client replay equals the log file's at every 5th position, no seed or card identity reaches the client, the file keeps both). `godot/tests/play_check.gd` (run by `tools/godot_check.sh`): the new-game screen (defaults valid, bad spec disables Start, scenario seats), a scripted human against greedy and MCTS through the scene's own click and button handlers to the end (board equals the session's, every line logged, result shown, the log replays in `ReplayLog` with the same final board, no seed anywhere in GDScript), hot seat (a cover before each human turn and none in setup, nothing advances under it), rejection of an illegal action, abandon, and bad requests. 238 + 187 + 32 checks pass.
+
+Not done in M4: "Retry from here" (still the disabled hook); per-seat redaction beyond what `play::session::redact` does (all draws hidden; the hand comes in the prompt); no animation tweens (badges and arrows update per line).
+
+### M5 (branch `godot`, 2026-11-28)
+
+Naval play on maps with seas, from the prompt's `build` and `ships` fields (no Rust changes needed):
+- **Build:** in the reinforce phase the seas where ships can be bought are ringed; clicking one shows "Build fleet (cost)" / "Build transport (cost)" (city-only recruiting's cost factor included, and a note when a fleet there would sink enemy transports).
+- **Ship groups (user decision 8):** the map shows one counter per sea and owner (`⚓2 ⛵1 (+5)`). In the attack phase, clicking a sea with own ships selects them all as a group; the panel lists each ship (kind, moves left, cargo, "loaded this turn") with a checkbox, and unticking splits the group. The rings show what the selected ships can do: seas to sail to (red when a fleet battle or sinking follows, with P(win) listed), coasts to load from (green), coasts to unload on (green) or land on (red, with the landing odds and a confirm step). One click moves, loads or unloads the whole group; underneath it is one engine action per ship (`move_ship`, `load` filling transports in order, `unload`), queued and submitted one prompt at a time, each rechecked against the new prompt (the queue stops if an option disappears, e.g. after a sea battle). The group stays selected in its new sea. When the engine gets combined fleet moves (Europe phase 4) the queue becomes one action and the UI stays.
+- **Checks:** `play_check.gd` plays a naval game with a scripted human that builds, selects groups, sails, loads and lands through the scene's handlers (all four action kinds appear in the log, which replays cleanly), and a game where a two-ship group sails with one click (two `move_ship` lines to the same sea, group still selected).
+
+### M6 (branch `godot`, 2026-11-28)
+
+Built and checked:
+- **Rust prompt work (`crates/play/src/napoleonic.rs`, flattened into `Prompt` as `nap`):** `marches` (each army that can march: units by type, marches left, skills, wins, and per neighbour either a friendly move with the attrition the destination would take, or an attack with `preview_battle_kinds` sides and the typed P(win)), `level_ups`, `battle` (both sides by army and by type, round, `battle_p_win`, the armies that may still join with their spare units, whether retreat is offered), `raise` (unit costs and sites with their cost factor), `reform`, `appease` (max and needed), `subsidies` (per target, the most allowed: probed with `GameState::check`), and `forage` (each territory's forage limit). The classic fields learn the marshal rules: `attack[].max_dice` and `units` from `attack_units` (free garrison), `occupy.max` from `occupy_max` plus `occupy.kinds` (movable units by type), and in the fortify phase one-step garrison moves with a per-destination `maxes` (garrison room) and `kinds`. `all_actions()` covers all of it, and the new test `napoleonic_prompt_matches_rules` plays random games under the Napoleonic rules on Twin Seas and under the Europe 1805 preset, checking at every step that each offered action is legal and each legal action is offered (marches, attacks, battles, joins, level-ups, raises, typed occupies and reforms all came up).
+- **`play` session:** `parse_rules` accepts the Napoleonic sections (they were rejected because default sections are not serialised, so the known-key check missed them), and a scenario may have all its seats (Europe 1805 has 20 with the rebel seats; free games stay at 2–16). The HTTP API still refuses the Napoleonic rules, keeping the frozen web page at classic and naval (section 6).
+- **Play UI:** attack phase: gold rings mark armies and garrisons that can attack; clicking an army's territory selects it (several forces there: a choice of buttons, including the garrison); the army sheet shows units by type, marches left, movement, supply and wins, and the targets list attacks with P(win) and moves with "−N attrition"; green targets march at once, red ones show both sides by type and the odds before "March to battle". **Battle panel** (battle and join phases): both sides by army and type, round, P(win if fought to the end), the last line (the round's losses), Press on / Retreat, or in the join phase "Join with Ney (4 from Hanover)" per army and Fight. **Unit types:** with `raise`, a placement click selects the territory and offers infantry, cavalry and artillery with costs (away-from-home factor included); occupy and fortify get a "By type" toggle with infantry/cavalry/artillery spinners (`occupy_units`, `fortify_units`). **Level-ups** appear as "+movement / +supply" buttons in any phase they're offered. **Forage overlay** (`G`): each badge gets its forage limit, red when the territory holds more. **Rules help** (`H`): the Napoleonic and naval rules documents in a dialog. **Scenario:** Reform (cost), Appease (amount, defaulting to what keeps unrest below revolt), Subsidy (target and amount), a VP column, nation names; seats with nothing on the board (rebels before they rise) are hidden from the table. Marshal markers and army pills as in the viewer; the hover adds the unit mix, armies, victory city and forage.
+- **Checks:** `play_check.gd` plays two Napoleonic games on Twin Seas with a scripted human using the scene's handlers (marches, march attacks, press on, retreats, joins, raises, typed occupies, level-ups), checks the logs replay, the forage overlay and the rules dialog, and plays 60 human moves of the Europe 1805 preset as France (VP column, nation names). 238 + 187 + 53 checks pass; `cargo test --release -p play` passes.
+
+Not done in M6: per-round dice animation (the panel shows the round's result line); the retreat destination is the engine's choice (the action has no destination); the defender's joins follow the standing rule (no defender prompt, a known engine gap); typed odds for garrison attacks use the classic table.
+
+### M7 (branch `godot`, 2026-11-28): Linux export
+
+- **`tools/godot_export.sh`** builds the release library, exports with the installed 4.6.1 templates (`godot/export_presets.cfg`, preset "Linux", x86_64, pck embedded, `tests/` excluded), strips the library's debug info (105 MB to 7.5 MB), and lays out `build/linux/`: `strategy-game.x86_64`, `libstrategy_godot.so` next to it, and the data the Rust side reads from disk with real paths (`maps/*.json`, `docs/rules-*.md`, `viewer/samples/*.jsonl`) plus `runs/human/` for logs and a `README.txt`. It then runs the exported binary's self-test headless and packs `build/strategy-game-linux-x86_64.tar.gz` (30 MB). `build/` is ignored by git.
+- **`Paths.repo_root()`** (`scripts/paths.gd`): the repository root when run from the source tree, the executable's directory in an exported build (`OS.has_feature("template")`), or `STRATEGY_ROOT`. Every scene uses it instead of `res://..`.
+- **`-- --smoke`** (in `main.gd`): loads every map, replays `sample-game.jsonl`, plays an AI-only game (greedy against MCTS) through `GameSession` to the end, exits 0 on success. The exported build passes it (13 maps, 713-action replay, a finished game); the exported map browser renders (screenshot checked).
+- **Windows: not done.** Neither the `x86_64-pc-windows-gnu` Rust target nor a MinGW linker is installed here (the Windows export templates are). The path: `rustup target add x86_64-pc-windows-gnu`, install `mingw-w64`, add `windows.release.x86_64 = "res://bin/strategy_godot.dll"` to `strategy.gdextension` and a Windows preset; `Paths` and the scripts are already platform-neutral.
+
+### Retry from a replay position (built 2026-11-28, after M7)
+
+Built as proposed below, by re-simulating from the seed inside the Rust session:
+- `play::session::fork_request(root, log, k, seat, name)` builds a `NewGame` from the log's header (map, rules, seed, seats: agent specs from the seat names, personalities and difficulty from the configs; the retried seat becomes a human, other human seats `greedy`) with `fork: {log, actions: k}`. `Session::start` then wraps every agent in a `Prefix` agent that plays the log's first k actions from a shared queue before the inner agent decides; events still reach every agent, so attitude trackers resume as if they had played. Same seed, same actions: the same dice and the same events (test `fork_replays_the_prefix` compares them action by action). The new log's header gets `forked_from: {log, action_index}`.
+- `GameSession.start_fork(log_path, k, seat, name, root, runs)` and `fork_prefix()`; `ReplayLog.can_retry()` (the header had a seed and the replay was clean; the seed itself never reaches GDScript). The viewer's "Retry from here" button is enabled for such logs and opens the play scene, which shows the replayed lines at once and hands over at position k. Logs the current engine can't re-simulate fail in the game thread with an illegal-action error, shown in the play scene.
+- Checks: `play_check.gd` forks the solo game at a position where seat 1 moves (prefix shown at once and equal to the original, the human prompted as seat 1, `forked_from` in the log) and opens the fork from the viewer's button.
+
+The original analysis:
 
 The UI hook exists (above). The engine side will need a full `GameState` at action index `k` with seat `s` handed to a human, which the event replay does not give: `Board` has owners, armies, unit types, ships, marshal positions and card *counts* only. Missing for a real game:
 - **Cards:** each hand's cards (`hands`), the `deck` order and `discard`, `trades` (the trade-in count, for escalating sets), `conquered_this_turn` (card earned). `card_drawn` events name the card, but the deck order comes from the seeded shuffle.
@@ -75,8 +126,6 @@ The UI hook exists (above). The engine side will need a full `GameState` at acti
 
 The simplest route: **re-simulate in Rust from the header's seed up to action `k`** (`replay::resimulate` already does this as a test oracle and checks every logged event), which yields the exact `GameState` and `RngDice`, while feeding the same events to freshly built agents. This works for logs of the current engine version (the user decision on old logs applies), keeps the seed inside the Rust session, and continues with new dice after the fork, so the retry is a new game logged under `runs/human/` with a `forked_from: {log, action_index}` header field. A `GameSession::from_log(path, k, human_seat)` constructor is the natural API; the UI then opens the play screen with it.
 
-Not done yet (deferred on purpose):
-- **The `play` split** (session code apart from its HTTP server) waits until the `difficulty` branch, which edits `crates/play`, has merged. It belongs to the start of M4, together with `GameSession`, which must stay a session interface (see "Keeping network multiplayer possible").
 
 ## 1. Integration options
 
@@ -140,7 +189,7 @@ All are `#[derive(GodotClass)] #[class(base=RefCounted)]`, with only plain data 
   - Each territory is a `Polygon2D` per ring, with the owner colour as a modulate. Holes need `Geometry2D.triangulate_polygon` with care: use `Geometry2D.clip_polygons` for the rings with holes. There are only a few (lakes), and Rust can pre-flag them. A `Line2D` draws each border. Border width scales with zoom using a shader or `width_curve`, or by redrawing on zoom change.
   - Each picking area is an `Area2D` with a `CollisionPolygon2D` per ring, or point-in-polygon in Rust (`MapData.territory_at(pos)`). That is cheaper on Europe's 12,500 vertices and avoids 60+ physics bodies, so use the Rust call.
   - Maps without shapes draw territories as circles and adjacency as `Line2D`s, dashed between regions, as in the viewer.
-  - Sea zones have no polygons today, only `x, y`. Draw them as markers with names, with dashed coast links and sea lanes, as `seamap.js` does. Later: generate sea polygons (a Voronoi of the sea points clipped to the land), or draw a background image per map.
+  - Sea zones have no polygons in the map files, only `x, y`. Maps without shapes draw them as markers with names, with dashed coast links and sea lanes, as `seamap.js` does. Shape maps (Europe) give each sea its Voronoi cell (built 2026-12-01, `geometry.rs`), drawn under the land so only the water shows.
   - Labels are a `Label` at each anchor, hidden below a zoom threshold. Army counts are a small badge scene (`ArmyBadge.tscn`) per territory. Army pills and ship badges are pooled scenes.
   - A `Camera2D` gives pan and zoom (wheel, drag, pinch), with clamping that replaces `panzoom.js`.
 - Cost: Europe is 61 territories and about 12.5k vertices. That's trivial for `Polygon2D` on GL Compatibility. Build once per map load, and change only colours and badge text per step.
@@ -275,3 +324,92 @@ Nothing planned blocks it, provided play keeps one seam: **the UI talks to a ses
 - **Logs make reconnect and resume possible:** a session can be rebuilt from its log, as tournament `--resume` already does.
 - **Decisions by players other than the current one** (the defender choosing joins, future mercenary bids) need a prompt addressed to that seat. The engine assumes the current player decides everything today; that's a known gap for local play too, not a network blocker.
 - Hot-seat covers don't apply to networked seats; turn timers and async play would be new session features.
+
+### Playtest quick wins (branch `godot`, 2026-11-29)
+
+The client-side items of the Napoleonic playtest (full list and limits in `progress.md`):
+battle modal with rounds, joins and a result; menu with save / load (log copy + seeded fork)
+and surrender (`GameSession.start_watch`: fork with every seat an AI); drag to move; end
+button bottom right with phase labels and a light confirm; points label; forage glow; spent
+counters dimmed with a message; VP stars; income overlay; larger army counters; strength bars
+for armies and navies; score table restyle; rules as BBCode; log follows and shows rounds
+(`describe.rs`: "Round N"); minors not counted as players; a preset picks the Europe map; a
+project-wide theme (`godot/theme/main_theme.tres` from `godot/tools/make_theme.gd`).
+
+Join report: the engine was right (`play::prompt::tests::offered_joins_commit_the_army`); the
+UI showed nothing. Joins now read "X marches to the guns from Y (+N)", draw a dashed `join`
+trail mark (`viewer.rs`) and are listed in the battle modal.
+
+Skipped as rule changes: undo before the first attack, garrison/army transfers, garrisons
+moving 1, a single move-and-attack phase, provinces at zero.
+
+### Phase 4 merge and playtest 2 (branch `godot`, 2026-12-01)
+
+**Merge.** `master` (phase 4: naval play under the Napoleonic rules, the treasury) merged into
+`godot`. Conflicts: `crates/play/src/prompt.rs` (both kept: the Napoleonic fields and phase 4's
+`more` action list) and `progress.md` (master's snapshot, then the godot progress).
+
+**Phase 4 in the play UI.** The prompt grew (Rust, `play::prompt`): `groups` (each ship group
+with its `move_group` / `unload_group` targets, battle and landing odds; single ships too),
+`ShipInfo.group / marshal / units`, typed landing odds as an army battle with the armies that
+would join (`GameState::preview_landing`), `MarchInfo.embark` (groups an army may board),
+`BattleInfo.landing` (no retreat), `treasury`. The UI uses the engine's groups instead of its
+own: select a sea, pick a group, merge groups or split ships off (free), sail the group
+(`move_group`), unload or land it (`unload_group`); an army embarks from its sheet or by
+clicking a green sea; a landing is fought in the battle modal; "Bank the rest" ends placement.
+The replay board follows `ship_grouped` and the marshal aboard each ship; trail marks cover
+`landing_started` / `landing_ended` and `embarked`. AI Britain lands armies in play
+(`play_check.gd`, all-AI game).
+
+**Playtest 2 (client side).** Sea cells (Voronoi of the sea points over the map, the land
+drawn on top; hints only for links the cells don't show; clicks on water pick the cell);
+level-up window; battle modal rebuilt (`battle_view.gd`: fixed layout, rounds count up with a
+pop and flash, totals count down), other seats' battles played back in it with a skip and a
+"Show AI battles" switch; separate tooltips for counters and provinces; army tags with full
+names side by side; armies at sea as tags next to their fleet; MCTS 0.3 s as the new-game
+default; player rules (`docs/rules-play.md`) in the rules window; fought battles fold into one
+log line; parchment texture (noise, multiplied over the fills); ship trails chained per group
+and faded faster, a seat's run of ship moves played back as one step; income and forage
+layers as gradients with a legend; the result says rounds.
+
+### Balance-round merge (branch `godot`, 2026-12-02)
+
+**Merge.** `master` at 30b778b (the balance round: fortresses, scaled province income,
+treaties, every phase 5b option in the preset) merged into `godot` without conflicts. The
+prompt tests then failed on two prompt bugs the new preset exposed, fixed in `play::prompt`:
+garrison attack targets included provinces of a power at peace (treaties), and single-ship
+moves were offered for an army's transports (which move only as a group).
+
+**The new rules in play and replay.**
+- Replay (`crates/godot`): the header has `fortresses` (with each one's home seat),
+  `treaties` (named from the map's scenario; logs carry only the pairs), `income_scale`,
+  `home_points`, `province_points`, `home_of`; boards have `income_carry` (from
+  `turn_end.income_carry`) and `points` per seat (checked against the engine's
+  `province_points` and `income_carry` in `balance_round_fields`). The first line of the round
+  after a treaty's last says "⚖ Treaty ended: the Peace of Basel (France–Prussia)". Log text
+  for subsidies, appeasing, banking, reforms by kind (decay, after defeat with militia),
+  uprisings, liberation, reform unlocked, unrest from 3, ship groups (sail, group, split,
+  unload), embarking, and landing totals (one "lost, killed" for all rounds).
+- Prompt: `MarchOdds.walls` and `BattleInfo.walls` (walls still standing; they are part of
+  the defenders, so the odds already include them; the prompt test checks both).
+- GDScript (`scenario_info.gd`, shared by play and replay): a tower by fortress counters with
+  the wall count (grey when home-only walls are held by another nation); the province tooltip
+  says who the walls count for; "Walls (Magdeburg)" rows and a fortress icon in the battle
+  modal, "incl. N walls" in march odds; the treaties in force under the score table; a click
+  on a protected province says "At peace with Prussia through round 6: the Peace of Basel…";
+  "Provinces: 50 pts + 3 carried = 53 → 10 (5 pts each), 3 carried to next turn" under the
+  points; the income layer (I) and tooltips use province points with the home bonus.
+- `docs/rules-play.md`: fortresses, province points and carry, treaties, subsidies,
+  uprisings, decay, reform after defeat.
+
+**Playtest 2 notes.** The winner window is centred on the map view (left of the side panel)
+and says the rounds. Ship pills draw the anchor and sail in the owner's colour on parchment
+(the emoji sails were red for everyone). Infantry, cavalry, artillery and fortress icons
+(`godot/icons/*.svg`, `unit_icons.gd`) in the army sheet, the raise buttons and the battle
+modal's side composition.
+
+**Checks.** A Europe preset fixture (`europe-preset`, short game) joins the replay fixtures;
+`play_check.gd` plays a full Europe preset game with France and Britain human (hot seat)
+against greedy AIs and checks the fortress marks and tooltip, the treaty panel, a treaty
+refusal, the income line, the points layer, a treaty's end in the log and subsidy text.
+

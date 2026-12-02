@@ -5,6 +5,7 @@
 extends Node2D
 
 const RecentLogsScript := preload("res://scripts/recent_logs.gd")
+const PlayScript := preload("res://scripts/play.gd")
 const ReplayScript := preload("res://scripts/replay.gd")
 
 var maps_dir := ""
@@ -21,13 +22,37 @@ var tooltip_text: Label
 
 func _ready() -> void:
 	var args := _args()
+	if args.has("smoke"):
+		set_process_unhandled_input(false)
+		_smoke.call_deferred()
+		return
 	if args.has("log"):
 		# Replay mode: the replay scene reads the same command line.
 		# No camera exists in this mode: input that arrives before the switch is ignored.
 		set_process_unhandled_input(false)
 		get_tree().change_scene_to_file.call_deferred("res://scenes/replay.tscn")
 		return
-	maps_dir = args.get("maps", ProjectSettings.globalize_path("res://").path_join("../maps").simplify_path())
+	if args.has("play"):
+		# Quick start: -- --play maps/twin-seas.json [--ai greedy,mcts] [--humans N] [--seed S]
+		var seats := []
+		for i in maxi(1, int(args.get("humans", "1"))):
+			seats.append({"type": "human", "name": "Player %d" % (i + 1)})
+		for spec in str(args.get("ai", "greedy,greedy")).split(",", false):
+			seats.append({"type": "ai", "spec": spec})
+		var req := {"map": args["play"], "seats": seats}
+		if args.has("rules"):
+			req["rules"] = JSON.parse_string(args["rules"])
+		if str(args.get("seed", "")).is_valid_int():
+			req["seed"] = int(args["seed"])
+		PlayScript.pending_request = req
+		set_process_unhandled_input(false)
+		get_tree().change_scene_to_file.call_deferred("res://scenes/play.tscn")
+		return
+	if args.has("new-game"):
+		set_process_unhandled_input(false)
+		get_tree().change_scene_to_file.call_deferred("res://scenes/new_game.tscn")
+		return
+	maps_dir = args.get("maps", Paths.repo_root().path_join("maps"))
 	map_paths = MapData.list_maps(maps_dir)
 
 	camera = MapCamera.new()
@@ -100,6 +125,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		fit()
 	elif event is InputEventKey and event.pressed and event.keycode == KEY_R:
 		get_tree().change_scene_to_file("res://scenes/replay.tscn")
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_N:
+		get_tree().change_scene_to_file("res://scenes/new_game.tscn")
 
 
 ## Switch to the replay viewer on a log file.
@@ -192,6 +219,10 @@ func _build_ui() -> void:
 	fit_btn.text = "Fit (F)"
 	fit_btn.pressed.connect(fit)
 	row.add_child(fit_btn)
+	var play_btn := Button.new()
+	play_btn.text = "New game (N)"
+	play_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/new_game.tscn"))
+	row.add_child(play_btn)
 	var replay_btn := Button.new()
 	replay_btn.text = "Replays (R)"
 	replay_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/replay.tscn"))
@@ -251,3 +282,43 @@ static func _args() -> Dictionary:
 				out[k] = ""
 		i += 1
 	return out
+
+
+## `-- --smoke`: a self-test for exported builds (tools/godot_export.sh). Loads every map,
+## replays a sample log, plays an AI-only game for a few seconds through GameSession, and quits
+## with exit code 0 on success. Logs of the test game go to a temp directory.
+func _smoke() -> void:
+	var root := Paths.repo_root()
+	var ok := true
+	var maps := MapData.list_maps(root.path_join("maps"))
+	for p in maps:
+		var md := MapData.load(p, "")
+		if not md.is_ok():
+			printerr("smoke: map ", p, ": ", md.get_error())
+			ok = false
+	print("smoke: %d maps load" % maps.size())
+	var r := ReplayLog.open(root.path_join("viewer/samples/sample-game.jsonl"), root)
+	if not r.is_ok() or r.turn_ends_mismatched() != 0:
+		printerr("smoke: sample replay: ", r.get_error())
+		ok = false
+	else:
+		print("smoke: sample replay %d actions" % r.step_count())
+	var tmp := OS.get_cache_dir().path_join("strategy-smoke")
+	DirAccess.make_dir_recursive_absolute(tmp)
+	var s := GameSession.start({"map": "maps/twin-seas.json", "seed": 1, "rules": {"max_rounds": 8},
+		"seats": [{"type": "ai", "spec": "greedy"}, {"type": "ai", "spec": "mcts:time_ms=20"}]}, root, tmp)
+	if not s.is_ok():
+		printerr("smoke: game: ", s.get_error())
+		ok = false
+	else:
+		var t0 := Time.get_ticks_msec()
+		var res := {}
+		while Time.get_ticks_msec() - t0 < 60000:
+			res = s.poll()
+			if res.get("finished", false):
+				break
+			OS.delay_msec(5)
+		print("smoke: AI game %d actions, finished %s %s" % [s.step_count(), res.get("finished"), res.get("error")])
+		ok = ok and res.get("finished", false) and str(res.get("error", "")) == "" and s.step_count() > 10
+	print("smoke: ", "ok" if ok else "FAILED")
+	get_tree().quit(0 if ok else 1)

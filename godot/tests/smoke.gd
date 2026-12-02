@@ -66,7 +66,17 @@ func _initialize() -> void:
 		var view: MapView = main.view
 		check(view.territory_nodes.size() == n, "%s territory nodes" % fname)
 		check(view.count_polygons() == pieces, "%s Polygon2D %d == pieces %d" % [fname, view.count_polygons(), pieces])
-		var want_lines := rings + md.coast_lines().size() + md.region_border_lines().size()
+		# Sea zone shapes (maps with shapes and seas): one outline per cell, a polygon each.
+		var cells := nseas if md.has_sea_cells() else 0
+		var want_lines := rings + md.coast_lines().size() + md.region_border_lines().size() + cells
+		if md.has_shapes() and nseas > 0:
+			check(md.has_sea_cells() and view.sea_polys.size() == nseas, "%s sea cells %d" % [fname, view.sea_polys.size()])
+			var ok_cells := 0
+			for z in nseas:
+				var zp := md.sea_position(z)
+				if view.sea_at(zp, 1.0) == z:
+					ok_cells += 1
+			check(ok_cells == nseas, "%s: each sea point picks its sea (%d/%d)" % [fname, ok_cells, nseas])
 		check(view.get_node("Outlines").get_child_count() == rings, "%s outline Line2D" % fname)
 		check(view.lines.size() == want_lines, "%s Line2D %d == %d" % [fname, view.lines.size(), want_lines])
 		check(view.territory_labels.size() == n and view.sea_labels.size() == nseas

@@ -4,7 +4,8 @@
 use engine::cards::{self, Card, CardBonus};
 use engine::rules::FortifyMode;
 use engine::politics::TreatyKind;
-use engine::{Action, BattleOdds, GameState, Phase, PlayerId, SeaId, ShipId, ShipKind, TerritoryId};
+use engine::units::Kinds;
+use engine::{Action, BattleOdds, GameState, MarshalId, Phase, PlayerId, SeaId, ShipId, ShipKind, TerritoryId};
 use serde::Serialize;
 use std::sync::OnceLock;
 
@@ -41,11 +42,22 @@ pub struct Prompt {
     pub ships: Vec<ShipInfo>,
     /// `"end_attack"`, `"end_turn"` or null: the action that ends the current phase.
     pub can_end: Option<&'static str>,
+    /// Marshals, army battles, unit types, forage and the scenario's nation actions (empty
+    /// under the classic and naval rules).
+    #[serde(flatten)]
+    pub nap: crate::napoleonic::Napoleonic,
     /// Ship groups and the treasury (phase 4): the legal `move_group`, `join_group`,
     /// `split_ship`, `unload_group`, `embark`, `load_units` and `bank` actions, as action
     /// objects.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<Action>,
+    /// Ship groups (attack phase): each group's `move_group` and `unload_group` targets with
+    /// odds (every group, single ships too).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<GroupInfo>,
+    /// Treasury rule on: the seat's banked points (already part of `pool` in its turn).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub treasury: Option<u32>,
     /// Diplomacy (Europe: offers, treaties, subsidies, unrest), when any of those rules is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diplomacy: Option<DiplomacyInfo>,
@@ -211,6 +223,28 @@ fn diplomacy_info(s: &GameState, p: PlayerId) -> Option<DiplomacyInfo> {
     })
 }
 
+/// One ship group of the prompted seat (phase 4): ships of one owner in one sea sharing a
+/// `group`, which `move_group` moves together.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct GroupInfo {
+    pub group: ShipId,
+    pub zone: SeaId,
+    pub ships: Vec<ShipId>,
+    pub fleets: u32,
+    pub transports: u32,
+    pub cargo: u32,
+    /// Marshals aboard (their armies are on the group's transports).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub marshals: Vec<MarshalId>,
+    pub moves_left: u8,
+    /// `move_group` targets (with battle odds for the group's fleets).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<ShipMove>,
+    /// `unload_group` targets: every loaded transport lands at once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unload: Vec<UnloadTo>,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct BuildInfo {
     /// Reinforcement points per ship.
@@ -236,6 +270,14 @@ pub struct ShipInfo {
     pub ship: ShipId,
     pub kind: ShipKind,
     pub zone: SeaId,
+    /// The ship's group (phase 4; a new ship is its own group).
+    pub group: ShipId,
+    /// A marshal's army transport: the marshal aboard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marshal: Option<MarshalId>,
+    /// Cargo by type, with unit types.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub units: Option<Kinds>,
     pub cargo: u32,
     /// Transport capacity (0 for fleets).
     pub capacity: u32,
@@ -304,9 +346,35 @@ pub struct Landing {
     pub p_win: f64,
     /// Expected survivors of the landed armies (whether or not the landing wins).
     pub expected_left: f64,
+    /// Landings as army battles: both sides by type if every land army in reach joins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attacker_kinds: Option<Kinds>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defender_kinds: Option<Kinds>,
 }
 
-fn battle_odds() -> &'static BattleOdds {
+/// Odds of landing `party` on `to`: an army battle (typed, with the land armies that would
+/// join) when landings are battles, else the classic one-shot assault.
+fn landing_odds(s: &GameState, party: Kinds, to: TerritoryId) -> Landing {
+    if s.naval_battles() {
+        let (a, d) = s.preview_landing(party, to);
+        let (na, nd) = (engine::units::total(&a), engine::units::total(&d));
+        Landing {
+            attackers: na,
+            defenders: nd,
+            p_win: r4(engine::units::p_win(&a, &d, true)),
+            expected_left: r4(battle_odds().expected_survivors(na, nd.max(1)).0),
+            attacker_kinds: Some(a),
+            defender_kinds: Some(d),
+        }
+    } else {
+        let (n, d) = (engine::units::total(&party), s.armies[to as usize]);
+        let o = battle_odds();
+        Landing { attackers: n, defenders: d, p_win: r4(o.p_win(n, d)), expected_left: r4(o.expected_survivors(n, d).0), attacker_kinds: None, defender_kinds: None }
+    }
+}
+
+pub(crate) fn battle_odds() -> &'static BattleOdds {
     static ODDS: OnceLock<BattleOdds> = OnceLock::new();
     ODDS.get_or_init(|| BattleOdds::new(200))
 }
@@ -374,12 +442,20 @@ pub fn fleet_battle_outcome(a: u32, d: u32, p: f64) -> (Vec<f64>, f64) {
 /// Odds of the current player's fleet moving into `z` (where it is not yet): the engine fights
 /// each enemy with fleets there in seat order, with all our fleets in the sea.
 fn fleet_battle(s: &GameState, z: SeaId, p: PlayerId) -> Option<FleetBattle> {
+    fleet_battle_n(s, z, p, 1)
+}
+
+/// `fleet_battle` with `extra` fleets of ours sailing in (a group's fleets).
+fn fleet_battle_n(s: &GameState, z: SeaId, p: PlayerId, extra: u32) -> Option<FleetBattle> {
     let fleets = |q: PlayerId| s.ships.iter().filter(|sh| sh.zone == z && sh.owner == q && sh.kind == ShipKind::Fleet).count() as u32;
     let enemies: Vec<u32> = (0..s.num_players).filter(|&q| q != p).map(fleets).filter(|&d| d > 0).collect();
     if enemies.is_empty() {
         return None;
     }
-    let a0 = fleets(p) + 1;
+    let a0 = fleets(p) + extra;
+    if a0 == 0 {
+        return None;
+    }
     let hit = (7.0 - s.rules.naval.fleet_hit as f64).clamp(0.0, 6.0) / 6.0;
     // dist[k] = P(k of our fleets left) before the next enemy.
     let mut dist = vec![0.0; a0 as usize + 1];
@@ -439,6 +515,56 @@ fn build_info(s: &GameState, p: PlayerId) -> Option<BuildInfo> {
     })
 }
 
+/// The seat's ship groups with their `move_group` / `unload_group` targets.
+fn group_infos(s: &GameState, p: PlayerId) -> Vec<GroupInfo> {
+    let mut out: Vec<GroupInfo> = Vec::new();
+    for sh in s.ships.iter().filter(|sh| sh.owner == p) {
+        if out.iter().any(|g| g.zone == sh.zone && g.group == sh.group) {
+            continue;
+        }
+        let ships = s.group_of(sh.id);
+        let members: Vec<&engine::naval::Ship> = ships.iter().filter_map(|&i| s.ship(i)).collect();
+        let fleets = members.iter().filter(|x| x.kind == ShipKind::Fleet).count() as u32;
+        let mut marshals: Vec<MarshalId> = members.iter().filter_map(|x| x.marshal).collect();
+        marshals.dedup();
+        // Every group's targets (single ships too; the legal-action list only names groups of
+        // two or more): a whole-group move and a whole-group landing, as the engine checks them.
+        let rep = sh.id;
+        let mut moves = Vec::new();
+        for &to in s.map.sea_neighbours(sh.zone) {
+            if s.check(&Action::MoveGroup { ship: rep, to }).is_ok() {
+                let battle = if fleets > 0 { fleet_battle_n(s, to, p, fleets) } else { None };
+                let sinks = if fleets > 0 { enemy_transports(s, to, p) } else { 0 };
+                moves.push(ShipMove { to, battle, sinks });
+            }
+        }
+        let mut unload = Vec::new();
+        for &to in s.map.sea_coasts(sh.zone) {
+            if s.check(&Action::UnloadGroup { ship: rep, to }).is_ok() {
+                let party = members.iter().filter(|x| x.loaded_turn != s.turn).fold([0; 3], |mut k, x| {
+                    engine::units::add(&mut k, &x.units);
+                    k
+                });
+                let landing = (s.owner[to as usize] != p).then(|| landing_odds(s, party, to));
+                unload.push(UnloadTo { to, landing });
+            }
+        }
+        out.push(GroupInfo {
+            group: sh.group,
+            zone: sh.zone,
+            fleets,
+            transports: members.len() as u32 - fleets,
+            cargo: members.iter().map(|x| x.cargo).sum(),
+            marshals,
+            moves_left: s.group_moves(sh.id),
+            ships,
+            moves,
+            unload,
+        });
+    }
+    out
+}
+
 /// The seat's ships; with `options`, what each can do now (mirrors `GameState::check`).
 fn ship_infos(s: &GameState, p: PlayerId, options: bool) -> Vec<ShipInfo> {
     let cap = s.rules.naval.transport_capacity;
@@ -451,6 +577,9 @@ fn ship_infos(s: &GameState, p: PlayerId, options: bool) -> Vec<ShipInfo> {
                 ship: sh.id,
                 kind: sh.kind,
                 zone: sh.zone,
+                group: sh.group,
+                marshal: sh.marshal,
+                units: s.units_on().then_some(sh.units),
                 cargo: sh.cargo,
                 capacity: if transport { cap } else { 0 },
                 moves_left: sh.moves_left,
@@ -476,21 +605,24 @@ fn ship_infos(s: &GameState, p: PlayerId, options: bool) -> Vec<ShipInfo> {
                     if s.check(&Action::Unload { ship: sh.id, to: t }).is_err() {
                         continue;
                     }
-                    let landing = (s.owner[t as usize] != p).then(|| {
-                        let d = s.armies[t as usize];
-                        let o = battle_odds();
-                        Landing {
-                            attackers: sh.cargo,
-                            defenders: d,
-                            p_win: r4(o.p_win(sh.cargo, d)),
-                            expected_left: r4(o.expected_survivors(sh.cargo, d).0),
-                        }
-                    });
+                    // An army's transport lands the whole army.
+                    let party = match sh.marshal {
+                        Some(m) => s.ships.iter().filter(|x| x.marshal == Some(m)).fold([0; 3], |mut k, x| {
+                            engine::units::add(&mut k, &x.units);
+                            k
+                        }),
+                        None => sh.units,
+                    };
+                    let landing = (s.owner[t as usize] != p).then(|| landing_odds(s, party, t));
                     info.unload.push(UnloadTo { to: t, landing });
                 }
             }
             if sh.moves_left > 0 {
                 for &z in s.map.sea_neighbours(sh.zone) {
+                    // An army's transports move only as a group (`move_group`).
+                    if s.check(&Action::MoveShip { ship: sh.id, to: z }).is_err() {
+                        continue;
+                    }
                     if transport {
                         if !s.enemy_fleets_in(z, p) {
                             info.moves.push(ShipMove { to: z, battle: None, sinks: 0 });
@@ -556,6 +688,8 @@ pub struct AttackFrom {
     pub to: Vec<TerritoryId>,
     /// Dice for a single roll: 1 to `max_dice`.
     pub max_dice: u8,
+    /// Units that attack (all but one; with marshals, the free garrison).
+    pub units: u32,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -564,6 +698,10 @@ pub struct OccupyInfo {
     pub to: TerritoryId,
     pub min: u32,
     pub max: u32,
+    /// Unit types: the units that may move in, by type (`occupy_units` picks a mix of
+    /// `min..=max` of them).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<engine::Kinds>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -572,6 +710,12 @@ pub struct FortifyFrom {
     pub to: Vec<TerritoryId>,
     /// Any count from 1 to `max`.
     pub max: u32,
+    /// With marshals: the most per destination (garrison room), parallel to `to`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub maxes: Vec<u32>,
+    /// Unit types: the units that may move, by type (`fortify_units`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<engine::Kinds>,
 }
 
 /// Armies a set of hand cards would give, and the territory that would get the card bonus.
@@ -622,7 +766,10 @@ impl Prompt {
             build: None,
             ships: Vec::new(),
             can_end: None,
+            nap: crate::napoleonic::build(s, p),
             more: Vec::new(),
+            groups: Vec::new(),
+            treasury: s.rules.treasury.enabled.then(|| s.treasury.get(p as usize).copied().unwrap_or(0)),
             diplomacy: diplomacy_info(s, seat),
         };
         if s.current == p && s.phase != Phase::Respond {
@@ -646,9 +793,12 @@ impl Prompt {
         if s.phase != Phase::SetupPlace && s.phase != Phase::GameOver {
             out.ships = ship_infos(s, p, s.phase == Phase::Attack);
         }
+        if s.phase == Phase::Attack && s.current == p {
+            out.groups = group_infos(s, p);
+        }
         let owned: Vec<TerritoryId> = s.owned_by(p).collect();
         match s.phase {
-            // Battle: the marshal rulesets aren't offered in human play yet (parse_rules rejects them).
+            // Battles: `nap.battle` carries the choices; an offer: `diplomacy.respond`.
             Phase::GameOver | Phase::Battle | Phase::Join | Phase::Respond => {}
             Phase::SetupPlace => {
                 out.place = Some(PlaceInfo { territories: owned, max: s.setup_pool[p as usize], away: Vec::new(), away_factor: 1 });
@@ -682,20 +832,44 @@ impl Prompt {
             }
             Phase::Attack => {
                 for &from in &owned {
-                    let a = s.armies[from as usize];
-                    if a < 2 {
+                    let a = s.attack_units(from);
+                    if a == 0 {
                         continue;
                     }
                     let to: Vec<TerritoryId> =
                         s.map.neighbours(from).iter().copied().filter(|&t| s.owner[t as usize] != p && !s.at_peace(p, s.owner[t as usize])).collect();
                     if !to.is_empty() {
-                        out.attack.push(AttackFrom { from, to, max_dice: (a - 1).min(3) as u8 });
+                        out.attack.push(AttackFrom { from, to, max_dice: a.min(3) as u8, units: a });
                     }
                 }
                 out.can_end = Some("end_attack");
             }
             Phase::Occupy { from, to, min } => {
-                out.occupy = Some(OccupyInfo { from, to, min, max: s.armies[from as usize] - 1 });
+                let max = s.occupy_max(from);
+                let kinds = s.units_on().then(|| s.movable_kinds(from));
+                out.occupy = Some(OccupyInfo { from, to, min: min.min(max), max, kinds });
+            }
+            Phase::Fortify if s.marshals_on() => {
+                // Garrisons fortify one step, up to the destination's garrison room.
+                for &from in &owned {
+                    let mut to = Vec::new();
+                    let mut maxes = Vec::new();
+                    for &t in s.map.neighbours(from) {
+                        if s.owner[t as usize] == p {
+                            let m = s.fortify_max(from, t);
+                            if m > 0 {
+                                to.push(t);
+                                maxes.push(m);
+                            }
+                        }
+                    }
+                    if !to.is_empty() {
+                        let max = *maxes.iter().max().unwrap();
+                        let kinds = s.units_on().then(|| s.attack_kinds(from));
+                        out.fortify.push(FortifyFrom { from, to, max, maxes, kinds });
+                    }
+                }
+                out.can_end = Some("end_turn");
             }
             Phase::Fortify => {
                 let comp = match s.rules.fortify {
@@ -712,7 +886,7 @@ impl Prompt {
                         Some(c) => owned.iter().copied().filter(|&t| t != from && c[t as usize] == c[from as usize]).collect(),
                     };
                     if !to.is_empty() {
-                        out.fortify.push(FortifyFrom { from, to, max: a - 1 });
+                        out.fortify.push(FortifyFrom { from, to, max: a - 1, maxes: Vec::new(), kinds: None });
                     }
                 }
                 out.can_end = Some("end_turn");
@@ -779,12 +953,24 @@ impl Prompt {
         }
         if let Some(o) = &self.occupy {
             v.extend((o.min..=o.max).map(|count| Action::Occupy { count }));
-        }
-        for f in &self.fortify {
-            for &to in &f.to {
-                v.extend((1..=f.max).map(|count| Action::Fortify { from: f.from, to, count }));
+            if let Some(k) = &o.kinds {
+                for n in o.min.max(1)..=o.max {
+                    v.extend(crate::napoleonic::mixes(k, n).into_iter().map(|units| Action::OccupyUnits { units }));
+                }
             }
         }
+        for f in &self.fortify {
+            for (i, &to) in f.to.iter().enumerate() {
+                let max = f.maxes.get(i).copied().unwrap_or(f.max);
+                v.extend((1..=max).map(|count| Action::Fortify { from: f.from, to, count }));
+                if let Some(k) = &f.kinds {
+                    for n in 1..=max {
+                        v.extend(crate::napoleonic::mixes(k, n).into_iter().map(|units| Action::FortifyUnits { from: f.from, to, units }));
+                    }
+                }
+            }
+        }
+        v.extend(self.nap.all_actions(self.pool));
         match self.can_end {
             Some("end_attack") => v.push(Action::EndAttack),
             Some("end_turn") => v.push(Action::EndTurn),
@@ -811,6 +997,252 @@ mod tests {
     }
 
     /// Our chained-battle DP agrees with the engine's `NavalOdds` for one enemy.
+    /// Napoleonic rules (marshals, army battles, unit types, forage) and the Europe scenario:
+    /// every action the prompt offers is legal, and every legal action is offered.
+    #[test]
+    fn napoleonic_prompt_matches_rules() {
+        let mut seen = HashSet::new();
+        let mut cases: Vec<(Arc<Map>, RulesConfig, u8)> = Vec::new();
+        let twin = load("twin-seas.json");
+        let mut r = RulesConfig::default();
+        r.marshals.enabled = true;
+        r.battles.enabled = true;
+        r.units.enabled = true;
+        r.forage.enabled = true;
+        cases.push((twin.clone(), r, 3));
+        let europe = load("europe-naval.json");
+        let er = RulesConfig::preset("napoleonic-europe").unwrap();
+        let seats = europe.scenario(er.scenario.as_deref()).unwrap().seats() as u8;
+        cases.push((europe, er, seats));
+        for (map, rules, n) in cases {
+            let rules = Arc::new(rules);
+            for seed in 0..3u64 {
+                let mut s = GameState::new(map.clone(), rules.clone(), n, seed * 31 + 7);
+                let mut dice = RngDice::for_game(seed);
+                let mut rng = engine::Rng::new(seed + 500);
+                let mut steps = 0;
+                while !s.is_over() && steps < 2500 {
+                    let p = Prompt::new(&s, s.actor());
+                    let all = p.all_actions();
+                    assert!(!all.is_empty(), "no actions in {:?}", s.phase);
+                    let set: HashSet<Action> = all.iter().copied().collect();
+                    for a in &all {
+                        s.check(a).unwrap_or_else(|e| panic!("prompt offered illegal {a:?} in {:?}: {e}", s.phase));
+                    }
+                    for a in s.legal_actions() {
+                        assert!(set.contains(&a), "legal {a:?} missing from the prompt in {:?}", s.phase);
+                    }
+                    let nap = &p.nap;
+                    if !nap.marches.is_empty() {
+                        seen.insert("march");
+                    }
+                    if nap.marches.iter().any(|m| m.to.iter().any(|t| t.odds.is_some())) {
+                        seen.insert("march_attack");
+                    }
+                    if nap.battle.is_some() {
+                        seen.insert(if s.phase == Phase::Join { "join" } else { "battle" });
+                    }
+                    if !nap.level_ups.is_empty() {
+                        seen.insert("level_up");
+                    }
+                    if nap.raise.is_some() {
+                        seen.insert("raise");
+                    }
+                    if p.occupy.as_ref().is_some_and(|o| o.kinds.is_some()) {
+                        seen.insert("occupy_units");
+                    }
+                    if nap.reform.is_some() {
+                        seen.insert("reform");
+                    }
+                    if nap.appease.is_some() {
+                        seen.insert("appease");
+                    }
+                    if !nap.subsidies.is_empty() {
+                        seen.insert("subsidy");
+                    }
+                    if let Some(b) = &nap.battle {
+                        assert!((0.0..=1.0).contains(&b.p_win));
+                        // Walls standing are part of the defenders (fortresses).
+                        assert!(b.defender_kinds[0] >= b.walls);
+                    }
+                    for m in &nap.marches {
+                        for t in m.to.iter().filter_map(|t| t.odds.as_ref().map(|o| (t.to, o))) {
+                            assert_eq!(t.1.walls, s.walls(t.0));
+                            assert!(t.1.defenders[0] >= t.1.walls);
+                            if t.1.walls > 0 {
+                                seen.insert("walls");
+                            }
+                        }
+                    }
+                    // Prefer the interesting choices so games reach battles.
+                    let marches: Vec<Action> = all.iter().copied().filter(|a| matches!(a, Action::MarchArmy { .. })).collect();
+                    let pick = if !marches.is_empty() && rng.below(10) < 5 {
+                        marches[rng.below(marches.len() as u32) as usize]
+                    } else if s.phase == Phase::Join && rng.below(2) == 0 {
+                        Action::ContinueBattle
+                    } else {
+                        all[rng.below(all.len() as u32) as usize]
+                    };
+                    s.apply(pick, &mut dice, &mut ()).unwrap();
+                    steps += 1;
+                }
+            }
+        }
+        for k in ["march", "march_attack", "battle", "level_up", "raise", "occupy_units"] {
+            assert!(seen.contains(k), "never saw {k}: {seen:?}");
+        }
+        eprintln!("napoleonic prompt features seen: {seen:?}");
+    }
+
+    /// Phase 4 on the Europe scenario: the group fields only offer legal `move_group` /
+    /// `unload_group` targets, every group action in `more` is covered by a group, the
+    /// treasury shows, and random play that prefers naval actions reaches embarking, group
+    /// moves and landings fought as army battles (with `battle.landing` set and no retreat).
+    #[test]
+    fn phase4_group_fields_match_rules() {
+        let europe = load("europe-naval.json");
+        let rules = Arc::new(RulesConfig::preset("napoleonic-europe").unwrap());
+        let seats = europe.scenario(rules.scenario.as_deref()).unwrap().seats() as u8;
+        let mut seen = HashSet::new();
+        for seed in 0..6u64 {
+            let mut s = GameState::new(europe.clone(), rules.clone(), seats, seed * 13 + 1);
+            let mut dice = RngDice::for_game(seed);
+            let mut rng = engine::Rng::new(seed + 77);
+            let mut steps = 0;
+            while !s.is_over() && steps < 4000 {
+                let p = Prompt::new(&s, s.actor());
+                assert!(p.treasury.is_some());
+                for g in &p.groups {
+                    for m in &g.moves {
+                        s.check(&Action::MoveGroup { ship: g.ships[0], to: m.to }).unwrap();
+                    }
+                    for u in &g.unload {
+                        s.check(&Action::UnloadGroup { ship: g.ships[0], to: u.to }).unwrap();
+                        if let Some(l) = &u.landing {
+                            assert!((0.0..=1.0).contains(&l.p_win));
+                            seen.insert("landing_odds");
+                        }
+                    }
+                }
+                for a in &p.more {
+                    match *a {
+                        Action::MoveGroup { ship, to } => {
+                            assert!(p.groups.iter().any(|g| g.ships.contains(&ship) && g.moves.iter().any(|m| m.to == to)));
+                            seen.insert("move_group");
+                        }
+                        Action::UnloadGroup { ship, to } => {
+                            assert!(p.groups.iter().any(|g| g.ships.contains(&ship) && g.unload.iter().any(|u| u.to == to)));
+                        }
+                        Action::Embark { marshal, ship } => {
+                            let g = s.group_of(ship);
+                            assert!(p.nap.marches.iter().any(|m| m.marshal == marshal && m.embark.iter().any(|x| g.contains(x))),
+                                "embark {marshal} onto {ship} not in the marches");
+                            seen.insert("embark");
+                        }
+                        Action::Bank => {
+                            seen.insert("bank");
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(b) = &p.nap.battle {
+                    if b.landing.is_some() {
+                        assert!(!b.can_retreat);
+                        seen.insert("landing_battle");
+                    }
+                }
+                for m in &p.nap.marches {
+                    for &ship in &m.embark {
+                        s.check(&Action::Embark { marshal: m.marshal, ship }).unwrap();
+                    }
+                }
+                if p.groups.iter().any(|g| !g.marshals.is_empty()) {
+                    seen.insert("army_at_sea");
+                }
+                let all = p.all_actions();
+                let pref = |f: &dyn Fn(&Action) -> bool| -> Vec<Action> { all.iter().copied().filter(|a| f(a)).collect() };
+                let unloads = pref(&|a| matches!(a, Action::UnloadGroup { .. } | Action::Unload { .. }));
+                let embarks = pref(&|a| matches!(a, Action::Embark { .. }));
+                let sails = pref(&|a| matches!(a, Action::MoveGroup { .. }));
+                let builds = pref(&|a| matches!(a, Action::Build { ship_kind: ShipKind::Transport, .. }));
+                let pick = if !unloads.is_empty() && rng.below(10) < 8 {
+                    unloads[rng.below(unloads.len() as u32) as usize]
+                } else if !embarks.is_empty() && rng.below(10) < 8 {
+                    embarks[rng.below(embarks.len() as u32) as usize]
+                } else if !sails.is_empty() && rng.below(10) < 6 {
+                    sails[rng.below(sails.len() as u32) as usize]
+                } else if !builds.is_empty() && rng.below(10) < 6 {
+                    builds[rng.below(builds.len() as u32) as usize]
+                } else if s.phase == Phase::Join {
+                    Action::ContinueBattle
+                } else {
+                    all[rng.below(all.len() as u32) as usize]
+                };
+                s.apply(pick, &mut dice, &mut ()).unwrap();
+                steps += 1;
+            }
+        }
+        eprintln!("phase 4 prompt features seen: {seen:?}");
+        for k in ["move_group", "embark", "bank", "landing_odds", "landing_battle", "army_at_sea"] {
+            assert!(seen.contains(k), "never saw {k}: {seen:?}");
+        }
+    }
+
+    /// Playtest report: "joined with a marshal from another territory, nothing happened". On
+    /// the Europe scenario, every join the prompt offers commits the army: an `army_joined`
+    /// event with the units the prompt promised, the army among the attackers, its marches
+    /// spent, and the battle started at once when it was the last candidate.
+    #[test]
+    fn offered_joins_commit_the_army() {
+        let europe = load("europe-naval.json");
+        let rules = Arc::new(RulesConfig::preset("napoleonic-europe").unwrap());
+        let seats = europe.scenario(rules.scenario.as_deref()).unwrap().seats() as u8;
+        let (mut joins, mut last) = (0, 0);
+        for seed in 0..4u64 {
+            let mut s = GameState::new(europe.clone(), rules.clone(), seats, seed * 17 + 3);
+            let mut dice = RngDice::for_game(seed);
+            let mut rng = engine::Rng::new(seed + 900);
+            let mut steps = 0;
+            while !s.is_over() && steps < 3000 {
+                let p = Prompt::new(&s, s.actor());
+                if let Some(b) = p.nap.battle.as_ref().filter(|_| s.phase == Phase::Join) {
+                    for j in &b.join {
+                        let mut c = s.clone();
+                        let mut ev = Vec::new();
+                        let rounds = c.battle.as_ref().unwrap().rounds;
+                        c.apply(Action::JoinBattle { marshal: j.marshal }, &mut RngDice::for_game(steps), &mut ev).unwrap();
+                        assert!(
+                            ev.contains(&engine::Event::ArmyJoined { player: s.current, marshal: j.marshal, from: j.territory, to: b.to, count: j.units }),
+                            "no army_joined for {j:?}: {ev:?}"
+                        );
+                        assert_eq!(c.marshals[j.marshal as usize].moves_left, 0);
+                        if b.join.len() == 1 {
+                            // The last candidate: the fight began (a round fought, or decided).
+                            assert!(c.phase != Phase::Join);
+                            assert!(c.battle.as_ref().is_none_or(|bt| bt.rounds > rounds && bt.attackers.iter().any(|x| x.0 == j.marshal)));
+                            last += 1;
+                        } else {
+                            assert_eq!(c.phase, Phase::Join);
+                            assert!(c.battle.as_ref().unwrap().attackers.iter().any(|x| x.0 == j.marshal));
+                        }
+                        joins += 1;
+                    }
+                }
+                let all = p.all_actions();
+                let marches: Vec<Action> = all.iter().copied().filter(|a| matches!(a, Action::MarchArmy { .. })).collect();
+                let pick = if !marches.is_empty() && rng.below(10) < 6 {
+                    marches[rng.below(marches.len() as u32) as usize]
+                } else {
+                    all[rng.below(all.len() as u32) as usize]
+                };
+                s.apply(pick, &mut dice, &mut ()).unwrap();
+                steps += 1;
+            }
+        }
+        assert!(joins > 0 && last > 0, "no joins offered ({joins}, last {last})");
+        eprintln!("checked {joins} offered joins ({last} as the last candidate)");
+    }
+
     #[test]
     fn fleet_odds_match_engine() {
         let o = engine::NavalOdds::new(12, 0.5);
@@ -895,7 +1327,7 @@ mod tests {
                 let mut rng = engine::Rng::new(seed + 100);
                 let mut steps = 0;
                 while !s.is_over() && steps < 4000 {
-                    let p = Prompt::new(&s, s.current);
+                    let p = Prompt::new(&s, s.actor());
                     let all = p.all_actions();
                     assert!(!all.is_empty(), "no actions in {:?}", s.phase);
                     let set: HashSet<Action> = all.iter().copied().collect();
@@ -990,7 +1422,7 @@ mod tests {
                 let mut rng = engine::Rng::new(seed);
                 let mut steps = 0;
                 while !s.is_over() && steps < 3000 {
-                    let p = Prompt::new(&s, s.current);
+                    let p = Prompt::new(&s, s.actor());
                     let all = p.all_actions();
                     assert!(!all.is_empty(), "no actions in {:?}", s.phase);
                     let set: HashSet<Action> = all.iter().copied().collect();

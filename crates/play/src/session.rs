@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,124 @@ pub struct NewGame {
     /// Difficulty and AI personalities (`attitudes.rs`).
     #[serde(flatten)]
     pub attitudes: crate::attitudes::AttitudeOptions,
+    /// Retry from a replay position: the first `actions` actions of `log` are replayed (same
+    /// seed, so the same dice) before anyone is asked to move. Built by [`fork_request`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<Fork>,
+}
+
+/// Where a forked game comes from (`NewGame::fork`, header field `forked_from`).
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub struct Fork {
+    /// The log file (absolute, or relative to the repository root).
+    pub log: String,
+    /// Actions replayed from it.
+    pub actions: usize,
+}
+
+/// A new-game request that replays `log` up to `actions` actions and then hands `seat` to a
+/// human called `name`: the log's map, rules, seed and seats (agent specs from the seat names,
+/// personalities and difficulty from the configs). Other human seats of the log become
+/// `greedy`. Works for logs the current engine can re-simulate; the game thread reports an
+/// illegal action otherwise.
+pub fn fork_request(root: &Path, log: &Path, actions: usize, seat: usize, name: &str) -> Result<NewGame, String> {
+    let text = arena::read_log(log).map_err(|e| format!("{}: {e}", log.display()))?;
+    let header: Value = text.lines().next().and_then(|l| serde_json::from_str(l).ok()).ok_or("the log has no header")?;
+    let seed = header["seed"].as_u64().ok_or("the log has no seed")?;
+    let map = header["map_file"].as_str().ok_or("the log has no map_file")?.to_string();
+    let players = header["players"].as_array().ok_or("the log has no players")?;
+    if seat >= players.len() {
+        return Err(format!("no seat {seat} in the log"));
+    }
+    let n_actions = text.lines().filter(|l| l.contains("\"type\":\"action\"")).count();
+    if actions > n_actions {
+        return Err(format!("the log has {n_actions} actions, not {actions}"));
+    }
+    let mut seats = Vec::new();
+    let mut personalities = Vec::new();
+    let mut difficulty: Option<String> = None;
+    for (i, p) in players.iter().enumerate() {
+        let att = &p["config"]["attitude"];
+        if let Some(d) = att["difficulty"].as_str() {
+            difficulty = Some(d.to_string());
+        }
+        personalities.push(att["personality"]["name"].as_str().map(str::to_string));
+        if i == seat {
+            seats.push(SeatSpec::Human { name: Some(name.to_string()) });
+        } else if p["agent"] == "human" {
+            seats.push(SeatSpec::Ai { spec: "greedy".into() });
+        } else {
+            let full = p["name"].as_str().unwrap_or("");
+            let label = full.rsplit_once('#').map_or(full, |x| x.0);
+            seats.push(SeatSpec::Ai { spec: if label.is_empty() { p["agent"].as_str().unwrap_or("greedy").to_string() } else { label.to_string() } });
+        }
+    }
+    let log_str = match log.strip_prefix(root) {
+        Ok(r) => r.to_string_lossy().into_owned(),
+        Err(_) => log.to_string_lossy().into_owned(),
+    };
+    Ok(NewGame {
+        map,
+        seats,
+        seed: Some(seed),
+        rules: header.get("rules").cloned(),
+        attitudes: crate::attitudes::AttitudeOptions { difficulty, personalities },
+        fork: Some(Fork { log: log_str, actions }),
+    })
+}
+
+/// The first `k` logged actions of a log file.
+fn log_actions(path: &Path, k: usize) -> Result<Vec<Action>, String> {
+    let text = arena::read_log(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = Vec::new();
+    for l in text.lines() {
+        if out.len() >= k {
+            break;
+        }
+        let v: Value = serde_json::from_str(l).map_err(|e| format!("bad log line: {e}"))?;
+        if v["type"] == "action" {
+            out.push(serde_json::from_value(v["action"].clone()).map_err(|e| format!("bad action in the log: {e}"))?);
+        }
+    }
+    if out.len() < k {
+        return Err(format!("the log has only {} actions", out.len()));
+    }
+    Ok(out)
+}
+
+/// Plays the shared queue of logged actions (a fork's prefix) before its inner agent decides.
+/// Events still reach the inner agent, so attitude trackers and the like resume as if they had
+/// played the prefix themselves.
+struct Prefix {
+    inner: Box<dyn Agent>,
+    queue: Arc<Mutex<std::collections::VecDeque<Action>>>,
+}
+
+impl Agent for Prefix {
+    fn kind(&self) -> &'static str {
+        self.inner.kind()
+    }
+    fn config(&self) -> Value {
+        self.inner.config()
+    }
+    fn new_game(&mut self, seat: PlayerId, state: &GameState, seed: u64) {
+        self.inner.new_game(seat, state, seed)
+    }
+    fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
+        if let Some(a) = self.queue.lock().unwrap().pop_front() {
+            return Decision::new(a);
+        }
+        self.inner.act(obs, legal, ctx)
+    }
+    fn notify(&mut self, events: &[engine::Event]) {
+        self.inner.notify(events)
+    }
+    fn end_game(&mut self, result: &engine::GameResult) {
+        self.inner.end_game(result)
+    }
+    fn attitude_role(&self) -> Option<&ai::attitudes::Role> {
+        self.inner.attitude_role()
+    }
 }
 
 /// A problem with a new-game request, pointing at the offending field where possible.
@@ -90,6 +209,12 @@ pub fn parse_rules(v: Option<&Value>) -> Result<RulesConfig, String> {
     // Scenario options on top of a preset: the game length, unrest and the other options.
     known["scenario_rules"] = json!({});
     known["scenario"] = json!(null);
+    // Sections serialised only when not default (the Napoleonic rules, nation mechanics).
+    for k in ["marshals", "battles", "units", "forage", "nations"] {
+        if known.get(k).is_none() {
+            known[k] = json!({});
+        }
+    }
     for k in obj.keys() {
         if known.get(k).is_none() {
             return Err(format!("unknown rules field '{k}'"));
@@ -120,6 +245,9 @@ struct Shared {
 struct Hub {
     shared: Mutex<Shared>,
     cond: Condvar,
+    /// Set by `Session::abandon` (or dropping the session): the game thread stops at its next
+    /// log line or human prompt.
+    abandoned: AtomicBool,
 }
 
 impl Hub {
@@ -212,18 +340,30 @@ struct Tee {
     hub: Arc<Hub>,
     file: Option<io::BufWriter<std::fs::File>>,
     buf: Vec<u8>,
+    /// Fields added to the header line (a fork's `forked_from`).
+    header_extra: Option<Value>,
 }
 
 impl Write for Tee {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.hub.abandoned.load(Ordering::Relaxed) {
+            return Err(io::Error::other("abandoned"));
+        }
         self.buf.extend_from_slice(data);
         while let Some(i) = self.buf.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.buf.drain(..=i).collect();
+            let mut line: Vec<u8> = self.buf.drain(..=i).collect();
+            let mut v: Value = serde_json::from_slice(&line).map_err(io::Error::other)?;
+            if v["type"] == "header" {
+                if let (Some(extra), Some(o)) = (self.header_extra.take(), v.as_object_mut()) {
+                    o.insert("forked_from".into(), extra);
+                    line = serde_json::to_vec(&v).map_err(io::Error::other)?;
+                    line.push(b'\n');
+                }
+            }
             if let Some(f) = &mut self.file {
                 f.write_all(&line)?;
                 f.flush()?;
             }
-            let v: Value = serde_json::from_slice(&line).map_err(io::Error::other)?;
             let ui = redact(&v);
             self.hub.update(|s| {
                 s.lines.push(v);
@@ -262,8 +402,8 @@ impl Snapshot {
 pub struct Session {
     pub id: String,
     hub: Arc<Hub>,
-    /// Action channel per human seat.
-    humans: HashMap<PlayerId, Sender<Submit>>,
+    /// Action channel per human seat (emptied by `abandon`, which unblocks waiting seats).
+    humans: Mutex<HashMap<PlayerId, Sender<Submit>>>,
     /// Display name per seat (human name or AI label).
     pub names: Vec<String>,
     pub human_seats: Vec<PlayerId>,
@@ -302,7 +442,9 @@ impl Session {
             }
         }
         let n = req_seats.len();
-        if !(2..=16).contains(&n) {
+        // Scenarios bring their own seats (major and minor powers, rebels).
+        let max = if rules.setup == engine::rules::SetupMode::Scenario { engine::game::MAX_PLAYERS } else { 16 };
+        if !(2..=max).contains(&n) {
             return Err(SetupError::new(Some("seats".into()), "2 to 8 players are supported"));
         }
         if n > map.num_territories() {
@@ -313,7 +455,7 @@ impl Session {
             engine::rng::mix(t.as_nanos() as u64, 0x9E37) % 1_000_000_000
         });
         req.attitudes.difficulty().map_err(|e| SetupError::new(Some("difficulty".into()), e))?;
-        let hub = Arc::new(Hub { shared: Mutex::new(Shared::default()), cond: Condvar::new() });
+        let hub = Arc::new(Hub { shared: Mutex::new(Shared::default()), cond: Condvar::new(), abandoned: AtomicBool::new(false) });
         let mut agents: Vec<Box<dyn Agent>> = Vec::new();
         let mut labels = Vec::new();
         let mut humans = HashMap::new();
@@ -343,6 +485,13 @@ impl Session {
                 }
             }
         }
+        // A fork replays its log's first actions before anyone decides.
+        if let Some(f) = &req.fork {
+            let lp = if Path::new(&f.log).is_absolute() { PathBuf::from(&f.log) } else { root.join(&f.log) };
+            let prefix = log_actions(&lp, f.actions).map_err(|e| SetupError::new(Some("fork".into()), e))?;
+            let queue = Arc::new(Mutex::new(prefix.into_iter().collect::<std::collections::VecDeque<Action>>()));
+            agents = agents.into_iter().map(|inner| Box::new(Prefix { inner, queue: queue.clone() }) as Box<dyn Agent>).collect();
+        }
         let file = match &log_path {
             Some(p) => {
                 if let Some(d) = p.parent() {
@@ -360,18 +509,21 @@ impl Session {
         });
         let spec = MatchSpec { map: Arc::new(map), map_file: Some(map_file.clone()), rules: Arc::new(rules), seed };
         let mut human_seats: Vec<PlayerId> = humans.keys().copied().collect();
+        let humans = Mutex::new(humans);
         human_seats.sort_unstable();
         let names = labels.clone();
         let thread_hub = hub.clone();
+        let header_extra = req.fork.as_ref().map(|f| json!({"log": f.log, "action_index": f.actions}));
         std::thread::Builder::new()
             .name(format!("game-{id}"))
             .spawn(move || {
-                let mut tee = Tee { hub: thread_hub.clone(), file, buf: Vec::new() };
+                let mut tee = Tee { hub: thread_hub.clone(), file, buf: Vec::new(), header_extra };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     play_match(&spec, &mut agents, &labels, Some(&mut tee), true)
                 }));
                 let error = match result {
                     Ok(Ok(_)) => None,
+                    Ok(Err(_)) if thread_hub.abandoned.load(Ordering::Relaxed) => Some("abandoned".to_string()),
                     Ok(Err(e)) => Some(e.to_string()),
                     Err(p) if p.is::<Abandoned>() => Some("abandoned".to_string()),
                     Err(p) => Some(format!(
@@ -408,7 +560,7 @@ impl Session {
         if prompt_id.is_some_and(|x| x != cur_id) {
             return Err("that prompt is out of date".into());
         }
-        let tx = self.humans.get(&cur_seat).ok_or("not a human seat")?;
+        let tx = self.humans.lock().unwrap().get(&cur_seat).cloned().ok_or("not a human seat")?;
         let (rtx, rrx) = channel();
         tx.send(Submit { action, reply: rtx }).map_err(|_| "the game has stopped".to_string())?;
         rrx.recv().map_err(|_| "the game has stopped".to_string())?
@@ -446,6 +598,23 @@ impl Session {
 
     pub fn is_finished(&self) -> bool {
         self.hub.shared.lock().unwrap().finished
+    }
+
+    /// Stop the game: the game thread ends at its next log line or human prompt (an AI that is
+    /// thinking finishes its move first). Idempotent; dropping the session does the same.
+    pub fn abandon(&self) {
+        self.hub.abandoned.store(true, Ordering::Relaxed);
+        self.humans.lock().unwrap().clear();
+    }
+
+    pub fn is_abandoned(&self) -> bool {
+        self.hub.abandoned.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.abandon();
     }
 }
 

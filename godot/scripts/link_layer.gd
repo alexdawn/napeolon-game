@@ -63,20 +63,33 @@ func _draw() -> void:
 		for e in data.sea_lanes():
 			draw_dashed_line(data.territory_label_point(e.x), data.territory_label_point(e.y), SEA, 1.6 * px, 5.0 * px)
 
-	# Seas: sea-to-sea lanes (broad, faint), coast links (dashed), then the markers.
-	var lane := SEA
-	lane.a = 0.35
-	for e in data.sea_adjacency():
-		draw_line(data.sea_position(e.x), data.sea_position(e.y), lane, 3.0 * px, true)
-	var coast := SEA
-	coast.a = 0.7
-	for e in data.coasts():
-		draw_dashed_line(data.territory_label_point(e.x), data.sea_position(e.y), coast, 1.3 * px, 3.5 * px)
-	for z in data.sea_count():
-		var p := data.sea_position(z)
-		draw_circle(p, sr, Color("#dbe9f5"))
-		draw_arc(p, sr, 0, TAU, 32, SEA, 1.5 * px, true)
-		_wave(p, sr * 0.54, 1.5 * px)
+	if data.has_sea_cells():
+		# Seas with shapes: no graph, only hints for links the shapes don't show (cells that
+		# don't touch, coasts that don't reach their sea's cell), and a small anchor dot.
+		var hint := SEA
+		hint.a = 0.45
+		for e in data.sea_hint_links():
+			draw_dashed_line(data.sea_position(e.x), data.sea_position(e.y), hint, 1.4 * px, 6.0 * px)
+		for e in data.coast_hint_links():
+			draw_dashed_line(data.territory_label_point(e.x), data.sea_position(e.y), hint, 1.2 * px, 4.0 * px)
+		for z in data.sea_count():
+			var p := data.sea_position(z)
+			draw_circle(p, 3.0 * px, SEA)
+	else:
+		# Seas: sea-to-sea lanes (broad, faint), coast links (dashed), then the markers.
+		var lane := SEA
+		lane.a = 0.35
+		for e in data.sea_adjacency():
+			draw_line(data.sea_position(e.x), data.sea_position(e.y), lane, 3.0 * px, true)
+		var coast := SEA
+		coast.a = 0.7
+		for e in data.coasts():
+			draw_dashed_line(data.territory_label_point(e.x), data.sea_position(e.y), coast, 1.3 * px, 3.5 * px)
+		for z in data.sea_count():
+			var p := data.sea_position(z)
+			draw_circle(p, sr, Color("#dbe9f5"))
+			draw_arc(p, sr, 0, TAU, 32, SEA, 1.5 * px, true)
+			_wave(p, sr * 0.54, 1.5 * px)
 
 	if not shaped:
 		for t in data.territory_count():

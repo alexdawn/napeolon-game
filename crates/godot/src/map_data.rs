@@ -339,6 +339,37 @@ impl MapData {
     fn coasts(&self) -> Array<Vector2i> {
         self.map.as_ref().map(|m| pairs(&m.def.coasts)).unwrap_or_default()
     }
+    /// Sea zone shape (maps with shapes and seas): the sea's Voronoi cell, convex; land is
+    /// drawn over it. Empty without one.
+    #[func]
+    fn sea_cell(&self, z: i32) -> PackedVector2Array {
+        let Some(z) = self.sid(z) else { return PackedVector2Array::new() };
+        self.geom
+            .as_ref()
+            .and_then(|g| g.sea_cells.get(z as usize))
+            .map(|c| c.iter().map(|&p| v2(p)).collect())
+            .unwrap_or_default()
+    }
+    /// Do the seas have shapes (cells)?
+    #[func]
+    fn has_sea_cells(&self) -> bool {
+        self.geom.as_ref().is_some_and(|g| !g.sea_cells.is_empty())
+    }
+    /// Sea links `[sea, sea]` whose cells don't touch (drawn as hints).
+    #[func]
+    fn sea_hint_links(&self) -> Array<Vector2i> {
+        self.geom.as_ref().map(|g| pairs(&g.sea_hints)).unwrap_or_default()
+    }
+    /// Coast links `[territory, sea]` whose territory doesn't reach the sea's cell.
+    #[func]
+    fn coast_hint_links(&self) -> Array<Vector2i> {
+        self.geom.as_ref().map(|g| pairs(&g.coast_hints)).unwrap_or_default()
+    }
+    /// The sea whose shape holds a map position (water only), or -1.
+    #[func]
+    fn sea_cell_at(&self, pos: Vector2) -> i32 {
+        self.geom.as_ref().and_then(|g| g.sea_cell_at([pos.x, pos.y])).map_or(-1, |z| z as i32)
+    }
     /// Sea-to-sea links `[sea, sea]`.
     #[func]
     fn sea_adjacency(&self) -> Array<Vector2i> {

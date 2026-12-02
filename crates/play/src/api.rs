@@ -147,6 +147,14 @@ impl App {
             ("POST", "/api/new") => {
                 let v = json_body()?;
                 let req: NewGame = serde_json::from_value(v).map_err(|e| bad(400, format!("bad request: {e}")))?;
+                // The web page is frozen at the classic and naval rules (docs/godot-plan.md,
+                // section 6): the Napoleonic rules are played in the Godot client.
+                if parse_rules(req.rules.as_ref()).is_ok_and(|r| r.marshals.enabled) {
+                    return Ok(Reply {
+                        status: 422,
+                        body: json!({"error": "the Napoleonic rules are played in the Godot client (godot/README.md)", "field": "rules"}),
+                    });
+                }
                 let id = format!("{}-{}", timestamp(), self.counter.fetch_add(1, Ordering::Relaxed));
                 let log = self.new_log_path();
                 let s = match Session::start(id, &self.root, &req, Some(log)) {

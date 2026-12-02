@@ -174,7 +174,7 @@ fn run_game_on(map_file: &str, name: &str, seats: Vec<SeatSpec>, rules: Value, s
     let root = root();
     let dir = tmp_dir(name);
     let log = dir.join("game.jsonl");
-    let req = NewGame { map: map_file.into(), seats: seats.clone(), seed: Some(seed), rules: Some(rules.clone()), attitudes: Default::default() };
+    let req = NewGame { map: map_file.into(), seats: seats.clone(), seed: Some(seed), rules: Some(rules.clone()), attitudes: Default::default(), fork: None };
     let s = Session::start(name.into(), &root, &req, Some(log.clone())).unwrap();
     let map = Arc::new(Map::load(&root.join(map_file)).unwrap());
     let rules = RulesConfig::from_json_standard(&rules).unwrap();
@@ -264,15 +264,19 @@ fn naval_hot_seat_archipelago() {
 fn setup_errors() {
     let root = root();
     let start = |map: &str, seats: Vec<SeatSpec>, rules: Option<Value>| {
-        Session::start("x".into(), &root, &NewGame { map: map.into(), seats, seed: Some(1), rules, attitudes: Default::default() }, None).map(|_| ())
+        Session::start("x".into(), &root, &NewGame { map: map.into(), seats, seed: Some(1), rules, attitudes: Default::default(), fork: None }, None).map(|_| ())
     };
-    // Naval maps are playable; the marshal, forage and battle rulesets are not offered.
+    // Naval maps are playable; so are the Napoleonic rules (the prompt carries their fields,
+    // for the Godot client) and the Europe scenario with all its seats.
     start("maps/twin-seas-naval.json", vec![human("a"), ai("greedy")], None).unwrap();
     start("maps/twin-seas-naval.json", vec![human("a"), ai("greedy")], Some(json!({"naval": {"fleet_cost": 4}}))).unwrap();
-    for key in ["marshals", "forage", "battles"] {
-        let e = start("maps/gen-1-42.json", vec![human("a"), ai("greedy")], Some(json!({key: {}}))).unwrap_err();
-        assert_eq!(e.field.as_deref(), Some("rules"), "{key}: {e}");
+    for key in ["marshals", "forage", "battles", "units"] {
+        start("maps/gen-1-42.json", vec![human("a"), ai("greedy")], Some(json!({key: {"enabled": true}}))).unwrap();
     }
+    start("maps/europe-naval.json", vec![human("a"), ai("greedy"), ai("greedy"), ai("greedy"), ai("greedy"), ai("greedy"), ai("greedy")],
+        Some(json!({"preset": "napoleonic-europe"}))).unwrap();
+    let e = start("maps/gen-1-42.json", vec![human("a"), ai("greedy")], Some(json!({"marshal": {}}))).unwrap_err();
+    assert_eq!(e.field.as_deref(), Some("rules"), "{e}");
     let e = start("maps/gen-1-42.json", vec![human("a"), ai("greedy:bogus=1")], None).unwrap_err();
     assert_eq!(e.field.as_deref(), Some("seat 2"));
     let e = start("maps/gen-1-42.json", vec![human("a"), ai("nope")], None).unwrap_err();
@@ -405,4 +409,79 @@ fn scenario_rules_on_top_of_a_preset() {
     assert_eq!(r.scenario_rules.length, Some(GameLength::Total));
     assert!(r.scenario_rules.unrest);
     assert!(play::session::parse_rules(Some(&json!({"preset": "napoleonic-europe", "scenario_rules": {"lenght": "total"}}))).is_err());
+}
+
+/// Abandoning stops the game thread: at a human prompt at once, and in an AI-only stretch at
+/// the next log line. The session then reports "abandoned" and takes no actions.
+#[test]
+fn abandon_stops_the_game() {
+    let root = root();
+    // Waiting on a human prompt.
+    let req = NewGame { map: "maps/gen-1-42.json".into(), seats: vec![human("Ann"), ai("greedy")], seed: Some(5), rules: None, attitudes: Default::default(), fork: None };
+    let s = Session::start("ab1".into(), &root, &req, None).unwrap();
+    let snap = s.snapshot(0, Some(Duration::from_secs(20)));
+    assert!(snap.prompt.is_some());
+    s.abandon();
+    let t0 = std::time::Instant::now();
+    while !s.is_finished() && t0.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let snap = s.snapshot(0, None);
+    assert!(snap.finished && snap.error.as_deref() == Some("abandoned"), "{:?}", snap.error);
+    assert!(s.submit(Action::EndTurn, None, None).is_err());
+    // AIs only: the thread stops at its next line instead of playing on.
+    let req = NewGame { map: "maps/gen-1-42.json".into(), seats: vec![ai("greedy"), ai("greedy"), ai("greedy")], seed: Some(6), rules: Some(json!({"max_rounds": 400})), attitudes: Default::default(), fork: None };
+    let s = Session::start("ab2".into(), &root, &req, None).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    s.abandon();
+    let t0 = std::time::Instant::now();
+    while !s.is_finished() && t0.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let snap = s.snapshot(0, None);
+    assert!(snap.finished, "the AI game stopped");
+    let n = snap.total;
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(s.snapshot(0, None).total, n, "no lines after abandoning");
+}
+
+/// Retry from a replay position: a fork replays the log's first k actions with the same dice
+/// (identical events), records `forked_from`, then asks the new human seat to move.
+#[test]
+fn fork_replays_the_prefix() {
+    let root = root();
+    let dir = tmp_dir("fork");
+    let orig = dir.join("orig.jsonl");
+    let req = NewGame { map: "maps/twin-seas.json".into(), seats: vec![ai("greedy"), ai("wolf"), ai("random")], seed: Some(17),
+        rules: Some(json!({"max_rounds": 30})), attitudes: Default::default(), fork: None };
+    let s = Session::start("orig".into(), &root, &req, Some(orig.clone())).unwrap();
+    let t0 = std::time::Instant::now();
+    while !s.is_finished() && t0.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let lines: Vec<Value> = std::fs::read_to_string(&orig).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let actions: Vec<&Value> = lines.iter().filter(|l| l["type"] == "action").collect();
+    // Fork just before seat 1 (wolf) moves, some way in.
+    let k = (40..actions.len()).find(|&i| actions[i]["player"] == 1).unwrap();
+    let freq = play::session::fork_request(&root, &orig, k, 1, "Ann").unwrap();
+    assert_eq!(freq.seed, Some(17));
+    assert!(matches!(&freq.seats[1], SeatSpec::Human { .. }) && freq.seats[0] == ai("greedy") && freq.seats[2] == ai("random"));
+    let flog = dir.join("fork.jsonl");
+    let f = Session::start("fork".into(), &root, &freq, Some(flog.clone())).unwrap();
+    let snap = f.snapshot(0, Some(Duration::from_secs(20)));
+    let p = snap.prompt.expect("the human is prompted after the prefix");
+    assert_eq!(p.seat, 1);
+    let flines: Vec<Value> = std::fs::read_to_string(&flog).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(flines[0]["forked_from"]["action_index"], json!(k));
+    let factions: Vec<&Value> = flines.iter().filter(|l| l["type"] == "action").collect();
+    assert_eq!(factions.len(), k);
+    for i in 0..k {
+        assert_eq!(factions[i]["action"], actions[i]["action"], "action {i}");
+        assert_eq!(factions[i]["events"], actions[i]["events"], "events of action {i}");
+    }
+    // Out-of-range requests are errors.
+    assert!(play::session::fork_request(&root, &orig, actions.len() + 1, 0, "x").is_err());
+    assert!(play::session::fork_request(&root, &orig, 3, 9, "x").is_err());
+    f.abandon();
+    let _ = std::fs::remove_dir_all(dir);
 }
