@@ -49,7 +49,7 @@ pub fn desperate(s: &GameState, p: PlayerId) -> bool {
 }
 
 /// A power's strength for diplomacy: income plus two per VP.
-fn strength(s: &GameState, p: PlayerId) -> f64 {
+pub fn strength(s: &GameState, p: PlayerId) -> f64 {
     s.reinforcement(p) as f64 + 2.0 * s.vp(p) as f64
 }
 

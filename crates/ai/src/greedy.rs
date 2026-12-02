@@ -1104,6 +1104,16 @@ impl GreedyAgent {
             if mine < 2 * theirs.max(1) {
                 continue;
             }
+            // Only a clearly stronger power breaks, and never with a power fighting the leader
+            // (unless it is the leader itself): coalitions hold.
+            if crate::diplomacy::strength(s, me) < 1.3 * crate::diplomacy::strength(s, with) {
+                continue;
+            }
+            if let Some(l) = s.leader() {
+                if l != me && l != with && s.fighting(with, l) {
+                    continue;
+                }
+            }
             // A treaty about to end is waited out.
             let ends = s.treaties_between(me, with).map(|t| t.until).max().unwrap_or(0);
             if ends <= s.round + 1 {
