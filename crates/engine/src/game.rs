@@ -750,7 +750,15 @@ impl GameState {
     /// Armies `p` has on its territories and aboard its transports.
     pub fn army_total(&self, p: PlayerId) -> u32 {
         let land: u32 = (0..self.owner.len()).filter(|&t| self.owner[t] == p).map(|t| self.armies[t]).sum();
-        land + self.ships.iter().filter(|s| s.owner == p).map(|s| s.cargo).sum::<u32>()
+        // Standing access: guests count for their own nation, not their host.
+        let (hosted, abroad) = if self.rules.nations.access_stay {
+            let hosted: u32 = (0..self.owner.len()).filter(|&t| self.owner[t] == p).map(|t| self.guest_units_at(t as TerritoryId)).sum();
+            let abroad: u32 = self.marshals.iter().filter(|m| m.owner == p && self.is_guest(m)).map(|m| m.units).sum();
+            (hosted, abroad)
+        } else {
+            (0, 0)
+        };
+        land - hosted + abroad + self.ships.iter().filter(|s| s.owner == p).map(|s| s.cargo).sum::<u32>()
     }
 
     pub fn ship(&self, id: ShipId) -> Option<&Ship> {
@@ -884,7 +892,7 @@ impl GameState {
                         continue;
                     }
                     for &to in self.map.neighbours(from) {
-                        if self.owner[to as usize] != p && !self.at_peace(p, self.owner[to as usize]) {
+                        if self.owner[to as usize] != p && !self.attack_blocked(p, to) {
                             out.push(Action::Attack { from, to, dice: a.min(3) as u8 });
                             out.push(Action::Blitz { from, to });
                         }
@@ -907,7 +915,7 @@ impl GameState {
                         continue;
                     }
                     for &to in self.map.neighbours(from) {
-                        if self.owner[to as usize] != p && !self.at_peace(p, self.owner[to as usize]) {
+                        if self.owner[to as usize] != p && !self.attack_blocked(p, to) {
                             out.push(Action::Attack { from, to, dice: (a - 1).min(3) as u8 });
                             out.push(Action::Blitz { from, to });
                         }
@@ -1055,7 +1063,8 @@ impl GameState {
             let Some(from) = m.territory else { continue };
             for &to in self.map.neighbours(from) {
                 let o = self.owner[to as usize];
-                if o == self.current || (self.march_attackers(m.id) > 0 && !self.at_peace(self.current, o)) {
+                let stay = self.can_stay(self.current, to);
+                if o == self.current || (self.march_attackers(m.id) > 0 && (stay || !self.attack_blocked(self.current, to))) {
                     out.push(Action::MarchArmy { marshal: m.id, to });
                 }
             }
@@ -1276,7 +1285,7 @@ impl GameState {
                 if !self.map.adjacent(from, to) {
                     return err("not adjacent");
                 }
-                if self.at_peace(p, self.owner[to as usize]) {
+                if self.attack_blocked(p, to) {
                     return err("at peace with its owner (a treaty)");
                 }
                 let a = self.attack_units(from);
@@ -1385,7 +1394,7 @@ impl GameState {
                     err("can't unload in the turn of loading")
                 } else if !valid_t(to) || !self.map.is_coast(to, sh.zone) {
                     err("not a coast of the transport's sea")
-                } else if self.at_peace(p, self.owner[to as usize]) {
+                } else if self.attack_blocked(p, to) {
                     err("at peace with its owner (a treaty)")
                 } else {
                     Ok(())
@@ -1456,8 +1465,10 @@ impl GameState {
                     err("not adjacent")
                 } else if !own(to) && self.march_attackers(marshal) == 0 {
                     err("army has no units to attack with (one stays behind to hold its territory)")
-                } else if self.at_peace(p, self.owner[to as usize]) {
-                    err("at peace with its owner (a treaty)")
+                } else if self.can_stay(p, to) {
+                    Ok(())
+                } else if self.attack_blocked(p, to) {
+                    err("at peace with its owner or with an army there (a treaty)")
                 } else {
                     Ok(())
                 }
@@ -1967,9 +1978,9 @@ impl GameState {
         self.territory_count[p as usize] += 1;
         self.territory_count[prev as usize] -= 1;
         self.conquered_this_turn = true;
-        // Marshals of the previous owner caught on the territory are lost.
+        // Marshals of the previous owner (and its guests) caught on the territory are lost.
         let caught: Vec<MarshalId> =
-            self.marshals.iter().filter(|m| m.owner == prev && m.territory == Some(to)).map(|m| m.id).collect();
+            self.marshals.iter().filter(|m| m.owner != p && m.territory == Some(to)).map(|m| m.id).collect();
         for m in caught {
             self.lose_marshal(m, sink);
         }
@@ -1994,6 +2005,11 @@ impl GameState {
         }
         sink.emit(|| Event::Eliminated { player: prev, by, cards_taken: n });
         self.sink_ships(|sh| sh.owner == prev, sink);
+        // Standing access: its guest armies abroad disband.
+        let guests: Vec<MarshalId> = self.marshals.iter().filter(|m| m.owner == prev && self.is_guest(m)).map(|m| m.id).collect();
+        for id in guests {
+            self.expel(id, sink);
+        }
         for m in self.marshals.iter_mut().filter(|m| m.owner == prev) {
             m.territory = None;
             m.aboard = false;
@@ -2073,7 +2089,7 @@ impl GameState {
         sc.home[p as usize]
             .iter()
             .copied()
-            .filter(|&t| self.owner[t as usize] == p && !self.marshals.iter().any(|m| m.owner == p && m.territory == Some(t)))
+            .filter(|&t| self.owner[t as usize] == p && !self.marshals.iter().any(|m| m.territory == Some(t)))
             .collect()
     }
 
@@ -2189,6 +2205,8 @@ impl GameState {
             self.nations.offered = 0;
             let r = self.round.max(1);
             self.nations.treaties.retain(|t| t.until >= r);
+            // Standing access: guests whose access lapsed go home.
+            self.expel_guests(sink);
         }
         let drawn = std::mem::take(&mut self.treasury[p as usize]);
         self.pool = self.reinforcement(p) + drawn;
@@ -2304,6 +2322,8 @@ impl GameState {
             self.finish(EndReason::Conquest, sink);
             return;
         }
+        // Standing access: guests overstaying raise unrest (felt from the next turn).
+        self.guest_overstay(p, sink);
         let np = self.num_players;
         let next = (1..=np).map(|i| (p + i) % np).find(|&q| self.alive[q as usize]).unwrap();
         if next <= p {
@@ -2344,9 +2364,11 @@ impl GameState {
         self.armies[t as usize] - self.army_units_at(t)
     }
 
-    /// Does an army with at least one unit stand on `t` (and so hold it without a garrison)?
+    /// Does an army of its holder with at least one unit stand on `t` (and so hold it without a
+    /// garrison)? Guests don't hold it.
     fn has_army_at(&self, t: TerritoryId) -> bool {
-        self.marshals.iter().any(|m| m.territory == Some(t) && m.units > 0)
+        let o = self.owner[t as usize];
+        self.marshals.iter().any(|m| m.territory == Some(t) && m.owner == o && m.units > 0)
     }
 
     /// Units that can attack out of `t` with `Attack`/`Blitz` (or fortify from it): all but one
@@ -2382,8 +2404,9 @@ impl GameState {
             return u32::MAX;
         }
         let cap = self.rules.marshals.army_cap;
+        let o = self.owner[t as usize];
         self.garrison_room(t)
-            + self.marshals.iter().filter(|m| m.territory == Some(t)).map(|m| cap.saturating_sub(m.units)).sum::<u32>()
+            + self.marshals.iter().filter(|m| m.territory == Some(t) && m.owner == o).map(|m| cap.saturating_sub(m.units)).sum::<u32>()
     }
 
     /// Garrison units that may fortify from `from` to `to` (marshal ruleset).
@@ -2494,19 +2517,32 @@ impl GameState {
         self.marshals[id as usize].set_kinds(&mk);
     }
 
-    /// Losses `k` on territory `t`: each type out of the garrison first, then out of the
-    /// armies there (lowest id first).
+    /// Losses `k` on territory `t`: each type out of any guest armies first (standing access),
+    /// then the garrison, then the holder's armies there (lowest id first).
     fn take_home_losses(&mut self, t: TerritoryId, k: &Kinds) {
         let g = self.garrison_kinds(t);
         self.remove_kinds(t, k);
+        let mut left = *k;
+        let o = self.owner[t as usize];
+        let guests: Vec<MarshalId> = self.marshals.iter().filter(|m| m.territory == Some(t) && m.owner != o).map(|m| m.id).collect();
+        for id in guests {
+            let mk = self.army_kinds(id);
+            let mut cut = [0u32; 3];
+            for i in 0..3 {
+                cut[i] = left[i].min(mk[i]);
+                left[i] -= cut[i];
+            }
+            self.army_remove(id, &cut);
+        }
         let mut excess = [0u32; 3];
         for i in 0..3 {
-            excess[i] = k[i].saturating_sub(g[i]);
+            excess[i] = left[i].saturating_sub(g[i]);
         }
         if units::total(&excess) == 0 {
+            self.keep_host_unit(t);
             return;
         }
-        let ids: Vec<MarshalId> = self.marshals.iter().filter(|m| m.territory == Some(t)).map(|m| m.id).collect();
+        let ids: Vec<MarshalId> = self.marshals.iter().filter(|m| m.territory == Some(t) && m.owner == o).map(|m| m.id).collect();
         for id in ids {
             let mk = self.army_kinds(id);
             let mut cut = [0u32; 3];
@@ -2516,16 +2552,50 @@ impl GameState {
             }
             self.army_remove(id, &cut);
         }
+        self.keep_host_unit(t);
+    }
+
+    /// Standing access: a territory whose holder has no unit of its own left there while guests
+    /// stand on it keeps one guest unit as its garrison (the cheapest type of the largest guest
+    /// army), so the holder always holds it with a unit of its own.
+    fn keep_host_unit(&mut self, t: TerritoryId) {
+        if !self.rules.nations.access_stay || self.armies[t as usize] == 0 || self.own_units_at(t) > 0 {
+            return;
+        }
+        let o = self.owner[t as usize];
+        let Some(id) = self.marshals.iter().filter(|m| m.territory == Some(t) && m.owner != o && m.units > 0).max_by_key(|m| (m.units, std::cmp::Reverse(m.id))).map(|m| m.id)
+        else {
+            return;
+        };
+        let mk = self.army_kinds(id);
+        let i = (0..3).find(|&i| mk[i] > 0).expect("units");
+        let mut one = [0u32; 3];
+        one[i] = 1;
+        self.army_remove(id, &one);
     }
 
     /// `n` losses on `t`, infantry first across the garrison and the armies there (from the
-    /// largest holder of each type). Returns the losses by type.
+    /// largest holder of each type); guest armies (standing access) lose first. Returns the
+    /// losses by type.
     fn take_losses_infantry_first(&mut self, t: TerritoryId, n: u32) -> Kinds {
-        let ids: Vec<MarshalId> = self.marshals.iter().filter(|m| m.territory == Some(t)).map(|m| m.id).collect();
-        let mut parts = vec![self.garrison_kinds(t)];
+        let o = self.owner[t as usize];
+        let guests: Vec<MarshalId> = self.marshals.iter().filter(|m| m.territory == Some(t) && m.owner != o).map(|m| m.id).collect();
+        let mut all = [0u32; 3];
+        let mut n = n;
+        if !guests.is_empty() {
+            let parts: Vec<Kinds> = guests.iter().map(|&id| self.army_kinds(id)).collect();
+            let g: u32 = parts.iter().map(units::total).sum();
+            let loss = units::allocate(&parts, n.min(g));
+            for (i, l) in loss.iter().enumerate() {
+                units::add(&mut all, l);
+                self.army_remove(guests[i], l);
+                n -= units::total(l);
+            }
+        }
+        let ids: Vec<MarshalId> = self.marshals.iter().filter(|m| m.territory == Some(t) && m.owner == o).map(|m| m.id).collect();
+        let mut parts = vec![self.garrison_kinds_excluding(t, &all)];
         parts.extend(ids.iter().map(|&id| self.army_kinds(id)));
         let loss = units::allocate(&parts, n);
-        let mut all = [0u32; 3];
         for (i, l) in loss.iter().enumerate() {
             units::add(&mut all, l);
             if i > 0 {
@@ -2533,7 +2603,16 @@ impl GameState {
             }
         }
         self.remove_kinds(t, &all);
+        self.keep_host_unit(t);
         all
+    }
+
+    /// `garrison_kinds(t)` while `taken` units (already off the guest armies) are still counted
+    /// on the territory.
+    fn garrison_kinds_excluding(&self, t: TerritoryId, taken: &Kinds) -> Kinds {
+        let mut g = self.garrison_kinds(t);
+        units::sub(&mut g, taken);
+        g
     }
 
     /// After an untyped change to `armies[t]` (naval loads and landings): keep the types
@@ -2633,7 +2712,8 @@ impl GameState {
     pub fn march_attackers(&self, id: MarshalId) -> u32 {
         let m = &self.marshals[id as usize];
         let Some(from) = m.territory else { return 0 };
-        let detach = (self.armies[from as usize] == m.units) as u32;
+        // The last unit of its holder stays to hold the territory (a guest leaves whole).
+        let detach = (self.owner[from as usize] == m.owner && self.own_units_at(from) == m.units) as u32;
         m.units.saturating_sub(detach)
     }
 
@@ -2678,8 +2758,9 @@ impl GameState {
         if !self.marshals_on() {
             return u32::MAX;
         }
+        let o = self.owner[t as usize];
         self.garrison_room(t)
-            + self.marshals.iter().filter(|m| m.territory == Some(t)).map(|m| self.army_room(m, kind)).sum::<u32>()
+            + self.marshals.iter().filter(|m| m.territory == Some(t) && m.owner == o).map(|m| self.army_room(m, kind)).sum::<u32>()
     }
 
     /// Add `count` new units of type `kind` for the current player on `t`: infantry fills the
@@ -2724,10 +2805,10 @@ impl GameState {
             // Infantry fills the garrison first; cavalry and artillery fill the armies' rows
             // first (they are raised for the armies), the garrison with what is left.
             let army_room: u32 =
-                self.marshals.iter().filter(|m| m.territory == Some(u)).map(|m| self.army_room(m, kind)).sum();
+                self.marshals.iter().filter(|m| m.territory == Some(u) && m.owner == p).map(|m| self.army_room(m, kind)).sum();
             let mut to_armies = if kind == INF { put - put.min(self.garrison_room(u)) } else { put.min(army_room) };
             for i in 0..self.marshals.len() {
-                if self.marshals[i].territory != Some(u) {
+                if self.marshals[i].territory != Some(u) || self.marshals[i].owner != p {
                     continue;
                 }
                 let add = to_armies.min(self.army_room(&self.marshals[i], kind));
@@ -2862,7 +2943,7 @@ impl GameState {
         let p = self.current;
         let from = self.marshals[id as usize].territory.expect("checked");
         let movers = self.march_attackers(id);
-        if self.owner[to as usize] == p {
+        if self.owner[to as usize] == p || self.can_stay(p, to) {
             let k = self.commit_kinds(id, movers);
             self.move_kinds(from, to, &k);
             let m = &mut self.marshals[id as usize];
@@ -2964,14 +3045,19 @@ impl GameState {
     pub fn spare_units(&self, id: MarshalId) -> u32 {
         let m = &self.marshals[id as usize];
         let Some(t) = m.territory else { return 0 };
+        if self.owner[t as usize] != m.owner {
+            // A guest: all of its army (its host holds the territory).
+            return m.units;
+        }
+        let mine = |id: MarshalId| self.marshals[id as usize].owner == m.owner;
         let committed: u32 = self
             .battle
             .iter()
             .flat_map(|b| b.attackers.iter().chain(b.defenders.iter()))
-            .filter(|x| x.1 == t)
+            .filter(|x| x.1 == t && mine(x.0))
             .map(|x| x.2)
             .sum();
-        m.units.min(self.armies[t as usize].saturating_sub(1).saturating_sub(committed))
+        m.units.min(self.own_units_at(t).saturating_sub(1).saturating_sub(committed))
     }
 
     /// The attacker's armies that may still join the declared battle (`join` phase): marches

@@ -435,6 +435,34 @@ pub enum Event {
     /// Breakable treaties: `player` broke its treaties with `with` (`kinds`). Its unrest rose
     /// by `unrest` to `level`; every other major power's friendliness toward it falls.
     TreatyBroken { player: PlayerId, with: PlayerId, kinds: Vec<TreatyKind>, unrest: u32, level: u32 },
+    /// Standing access: guest army `marshal` of `player` had to leave `from` (access over, or
+    /// its nation eliminated) and went to `to`, the nearest territory of its own, with `count`
+    /// units (`armies[from] -= count; armies[to] += count`); with `to` absent the army is
+    /// disbanded (`armies[from] -= count`; a `marshal_lost` follows unless the nation is out).
+    ArmyExpelled {
+        player: PlayerId,
+        marshal: MarshalId,
+        from: TerritoryId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<TerritoryId>,
+        count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        units: Option<Kinds>,
+    },
+    /// Standing access, at the end of `player`'s turn: its guest army `marshal` overstays in
+    /// `territory` of `host` (at or over the forage limit, no enemy near). `player`'s unrest rose
+    /// by `unrest` to `level`; `beta` is the friendliness `host` lost toward it (0 when the
+    /// army is just at the limit). Nothing changes on the board.
+    Overstay {
+        player: PlayerId,
+        host: PlayerId,
+        marshal: MarshalId,
+        territory: TerritoryId,
+        unrest: u32,
+        level: u32,
+        #[serde(default, skip_serializing_if = "is_zero_f")]
+        beta: f64,
+    },
     /// Treasury: `player` ended placement keeping `amount` (its treasury is now `treasury`;
     /// `lost` points above the cap are gone).
     Banked {
@@ -444,6 +472,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "is_zero")]
         lost: u32,
     },
+}
+
+fn is_zero_f(x: &f64) -> bool {
+    *x == 0.0
 }
 
 fn is_zero(x: &u32) -> bool {

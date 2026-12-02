@@ -39,6 +39,9 @@ pub struct NationState {
     /// Per seat: its last turn was passive while its rival led (the rise comes at its next
     /// turn start).
     pub passive_due: Vec<bool>,
+    /// Standing access: friendliness each host lost toward each guest for overstaying
+    /// (`seats * seats`, `[host * seats + guest]`).
+    pub grievance: Vec<f64>,
 }
 
 impl NationState {
@@ -59,6 +62,7 @@ impl NationState {
             betrayals: vec![0; seats],
             opposed: false,
             passive_due: vec![false; seats],
+            grievance: vec![0.0; seats * seats],
         }
     }
 }
@@ -75,6 +79,14 @@ impl GameState {
     pub fn at_peace(&self, p: PlayerId, q: PlayerId) -> bool {
         let r = self.round.max(1);
         self.nations.treaties.iter().any(|t| t.until >= r && t.between(p, q))
+    }
+
+    /// Is `p` safe from `q` until after its next turn: a treaty between them holds through the
+    /// next round too (so `q` can't attack before `p` moves again without breaking it)? For
+    /// agents: such a neighbour is no threat and no target.
+    pub fn safe_from(&self, p: PlayerId, q: PlayerId) -> bool {
+        let r = self.round.max(1);
+        p != q && self.nations.treaties.iter().any(|t| t.until > r && t.between(p, q))
     }
 
     /// The treaties in force between `p` and `q`.
@@ -233,6 +245,8 @@ impl GameState {
         self.nations.betrayals[p as usize] += 1;
         let level = self.unrest[p as usize];
         sink.emit(|| Event::TreatyBroken { player: p, with, kinds, unrest, level });
+        // Standing access: guests of either side in the other's land leave at once.
+        self.expel_guests(sink);
     }
 
     // ------------------------------------------------------------------ offers
@@ -367,12 +381,178 @@ impl GameState {
             Err("march from the army's territory through a neighbour to one of its neighbours")
         } else if !self.has_access(p, self.owner[via as usize]) {
             Err("no military access through that territory")
-        } else if self.owner[to as usize] != p && (self.march_attackers(marshal) == 0 || self.at_peace(p, self.owner[to as usize])) {
+        } else if self.can_stay(p, to) {
+            if self.march_attackers(marshal) == 0 {
+                Err("no units to march with")
+            } else {
+                Ok(())
+            }
+        } else if self.owner[to as usize] != p && (self.march_attackers(marshal) == 0 || self.attack_blocked(p, to)) {
             Err("the march can't attack there (no units to spare, or at peace with its owner)")
         } else if self.owner[to as usize] != p && self.has_access(p, self.owner[to as usize]) {
             Err("can't end a march through in access territory")
         } else {
             Ok(())
+        }
+    }
+
+    // ------------------------------------------------------------------ standing access
+
+    /// Standing access is on (`nations.access_stay`, with offers, marshals and unit types).
+    pub fn stay_on(&self) -> bool {
+        self.rules.nations.access_stay && self.diplomacy_on() && self.units_on()
+    }
+
+    /// May `p`'s armies end a march on `t` as guests (land of a power granting `p` access)?
+    pub fn can_stay(&self, p: PlayerId, t: TerritoryId) -> bool {
+        self.stay_on() && self.owner[t as usize] != p && self.has_access(p, self.owner[t as usize])
+    }
+
+    /// Is army `m` a guest: standing on territory another power holds?
+    pub fn is_guest(&self, m: &crate::marshal::Marshal) -> bool {
+        m.territory.is_some_and(|t| self.owner[t as usize] != m.owner)
+    }
+
+    /// Guest armies on `t`.
+    pub fn guests_at(&self, t: TerritoryId) -> impl Iterator<Item = &crate::marshal::Marshal> + '_ {
+        let o = self.owner[t as usize];
+        self.marshals.iter().filter(move |m| m.territory == Some(t) && m.owner != o)
+    }
+
+    /// Units of guest armies on `t` (part of `armies[t]`).
+    pub fn guest_units_at(&self, t: TerritoryId) -> u32 {
+        if !self.rules.nations.access_stay {
+            return 0;
+        }
+        self.guests_at(t).map(|m| m.units).sum()
+    }
+
+    /// Units on `t` of its holder (garrison and its own armies; `armies[t]` less the guests).
+    pub fn own_units_at(&self, t: TerritoryId) -> u32 {
+        self.armies[t as usize] - self.guest_units_at(t)
+    }
+
+    /// May `p` not attack (or march or land on) `t`: at peace with its holder, or with the
+    /// nation of a guest army standing there (the treaty protects that army)?
+    pub fn attack_blocked(&self, p: PlayerId, t: TerritoryId) -> bool {
+        let o = self.owner[t as usize];
+        o != p && (self.at_peace(p, o) || (self.rules.nations.access_stay && self.guests_at(t).any(|m| m.owner != p && self.at_peace(p, m.owner))))
+    }
+
+    /// Is `t` under threat for a guest of `guest` there: a living major power other than the
+    /// host and the guest, at war with either (no treaty), holds a neighbour of `t`? Then the
+    /// guest may stay without unrest or ill will.
+    pub fn guest_threatened(&self, t: TerritoryId, guest: PlayerId) -> bool {
+        let host = self.owner[t as usize];
+        self.map.neighbours(t).iter().any(|&u| {
+            let q = self.owner[u as usize];
+            q != host && q != guest && self.alive[q as usize] && !self.is_minor(q) && (!self.at_peace(q, host) || !self.at_peace(q, guest))
+        })
+    }
+
+    /// Friendliness `host` lost toward `guest` for overstaying (standing access).
+    pub fn grievance(&self, host: PlayerId, guest: PlayerId) -> f64 {
+        let n = self.num_players as usize;
+        self.nations.grievance.get(host as usize * n + guest as usize).copied().unwrap_or(0.0)
+    }
+
+    /// Would guest army `m` overstay where it stands now: (at or over the forage limit,
+    /// over it), both false when the territory is threatened (`guest_threatened`).
+    pub fn overstay(&self, m: &crate::marshal::Marshal) -> (bool, bool) {
+        let Some(t) = m.territory else { return (false, false) };
+        if !self.is_guest(m) || self.guest_threatened(t, m.owner) {
+            return (false, false);
+        }
+        let (a, limit) = (self.armies[t as usize], self.forage_limit(t));
+        (a >= limit, a > limit)
+    }
+
+    /// Send every guest army that no longer has access to the nearest territory of its own
+    /// (start of every turn, and right after a treaty is broken).
+    pub(super) fn expel_guests<S: EventSink>(&mut self, sink: &mut S) {
+        if !self.rules.nations.access_stay {
+            return;
+        }
+        let ids: Vec<MarshalId> = self
+            .marshals
+            .iter()
+            .filter(|m| m.territory.is_some_and(|t| self.owner[t as usize] != m.owner && !self.has_access(m.owner, self.owner[t as usize])))
+            .map(|m| m.id)
+            .collect();
+        for id in ids {
+            self.expel(id, sink);
+        }
+    }
+
+    /// Guest army `id` leaves its territory for the nearest own territory (breadth first over
+    /// land, lowest id on ties), or is disbanded if its nation holds no land it can reach.
+    pub(super) fn expel<S: EventSink>(&mut self, id: MarshalId, sink: &mut S) {
+        let m = &self.marshals[id as usize];
+        let (p, Some(from)) = (m.owner, m.territory) else { return };
+        let k = m.kinds();
+        let count = m.units;
+        let n = self.map.num_territories();
+        let mut seen = vec![false; n];
+        seen[from as usize] = true;
+        let mut frontier = vec![from];
+        let mut to = None;
+        while !frontier.is_empty() && to.is_none() {
+            let mut next = Vec::new();
+            for &t in &frontier {
+                for &u in self.map.neighbours(t) {
+                    if !seen[u as usize] {
+                        seen[u as usize] = true;
+                        next.push(u);
+                    }
+                }
+            }
+            next.sort_unstable();
+            to = next.iter().copied().find(|&u| self.owner[u as usize] == p);
+            frontier = next;
+        }
+        let units = self.units_on().then_some(k);
+        match to {
+            Some(t) => {
+                self.move_kinds(from, t, &k);
+                self.marshals[id as usize].territory = Some(t);
+                sink.emit(|| Event::ArmyExpelled { player: p, marshal: id, from, to: Some(t), count, units });
+            }
+            None => {
+                self.remove_kinds(from, &k);
+                sink.emit(|| Event::ArmyExpelled { player: p, marshal: id, from, to: None, count, units });
+                if self.alive[p as usize] {
+                    self.lose_marshal(id, sink);
+                } else {
+                    let m = &mut self.marshals[id as usize];
+                    m.territory = None;
+                    m.set_kinds(&[0; 3]);
+                }
+            }
+        }
+    }
+
+    /// End of `p`'s turn: each guest army of `p` that overstays (`overstay`) raises `p`'s unrest
+    /// by `guest_unrest` (with an unrest track), and over the limit costs `guest_beta` of the
+    /// host's friendliness toward `p`.
+    pub(super) fn guest_overstay<S: EventSink>(&mut self, p: PlayerId, sink: &mut S) {
+        if !self.stay_on() {
+            return;
+        }
+        let n = self.num_players as usize;
+        let ids: Vec<MarshalId> = self.marshals.iter().filter(|m| m.owner == p && self.is_guest(m)).map(|m| m.id).collect();
+        for id in ids {
+            let (at, over) = self.overstay(&self.marshals[id as usize]);
+            if !at {
+                continue;
+            }
+            let t = self.marshals[id as usize].territory.expect("guest");
+            let host = self.owner[t as usize];
+            let unrest = if self.unrest_rule(p).is_some() { self.rules.nations.guest_unrest } else { 0 };
+            self.unrest[p as usize] += unrest;
+            let beta = if over { self.rules.nations.guest_beta } else { 0.0 };
+            self.nations.grievance[host as usize * n + p as usize] += beta;
+            let level = self.unrest[p as usize];
+            sink.emit(|| Event::Overstay { player: p, host, marshal: id, territory: t, unrest, level, beta });
         }
     }
 
@@ -633,7 +813,8 @@ impl GameState {
         let sc = self.scenario.as_ref().unwrap();
         let Some(r) = &sc.politics.resistance[t as usize] else { return 0.0 };
         let o = self.owner[t as usize];
-        if o == r.sympathy || sc.rebels[o as usize] || self.marshals.iter().any(|m| m.owner == o && m.territory == Some(t)) {
+        // An army keeps order where it stands (a guest's too).
+        if o == r.sympathy || sc.rebels[o as usize] || self.marshals.iter().any(|m| m.territory == Some(t)) {
             return 0.0;
         }
         let f = if self.sympathy_near(r.sympathy, t) { self.rules.nations.near_factor } else { 1.0 };
