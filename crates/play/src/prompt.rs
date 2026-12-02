@@ -687,7 +687,7 @@ impl Prompt {
                         continue;
                     }
                     let to: Vec<TerritoryId> =
-                        s.map.neighbours(from).iter().copied().filter(|&t| s.owner[t as usize] != p).collect();
+                        s.map.neighbours(from).iter().copied().filter(|&t| s.owner[t as usize] != p && !s.at_peace(p, s.owner[t as usize])).collect();
                     if !to.is_empty() {
                         out.attack.push(AttackFrom { from, to, max_dice: (a - 1).min(3) as u8 });
                     }
@@ -826,6 +826,59 @@ mod tests {
     }
 
     /// Naval maps: random games that favour ship actions; the prompt equals the rules there too.
+    /// Europe with the diplomacy options: the prompt of the acting seat offers exactly the
+    /// legal actions, and in the `respond` phase it names the responder and the offer.
+    #[test]
+    fn diplomacy_prompt_names_the_responder() {
+        let map = load("europe-naval.json");
+        let n = map.scenario(Some("1805")).unwrap().seats() as u8;
+        let mut r = RulesConfig::preset("napoleonic-europe").unwrap();
+        r.nations.diplomacy = true;
+        r.nations.breakable = true;
+        r.nations.subsidies_general = true;
+        let rules = Arc::new(r);
+        let mut s = GameState::new(map, rules, n, 3);
+        let mut dice = RngDice::for_game(3);
+        let mut rng = engine::Rng::new(7);
+        let (mut responds, mut steps) = (0, 0);
+        while !s.is_over() && s.round < 4 && steps < 3000 {
+            let seat = s.actor();
+            let p = Prompt::new(&s, seat);
+            let d = p.diplomacy.as_ref().expect("diplomacy info");
+            // The diplomacy actions (the classic parts of the prompt don't cover Europe's
+            // typed raises, marshals and battles).
+            let dip = |a: &Action| {
+                matches!(a, Action::Offer { .. } | Action::Respond { .. } | Action::BreakTreaty { .. } | Action::MarchThrough { .. } | Action::Subsidy { .. })
+            };
+            let all: Vec<Action> = p.all_actions().into_iter().filter(|a| dip(a)).collect();
+            let set: HashSet<Action> = all.iter().copied().collect();
+            for a in &all {
+                s.check(a).unwrap_or_else(|e| panic!("prompt offered illegal {a:?}: {e}"));
+            }
+            let legal = s.legal_actions();
+            for a in legal.iter().filter(|a| dip(a)) {
+                assert!(set.contains(a), "legal {a:?} missing from prompt in {:?}", s.phase);
+            }
+            if s.phase == Phase::Respond {
+                let o = d.respond.as_ref().expect("the offer to answer");
+                assert_eq!((p.seat, p.current, o.to, o.from), (seat, s.current, seat, s.current));
+                assert_ne!(seat, s.current);
+                responds += 1;
+            } else {
+                assert!(d.respond.is_none());
+            }
+            // Mostly offers and answers, else anything legal.
+            let offer = legal.iter().copied().find(|a| matches!(a, Action::Offer { .. }));
+            let a = match offer {
+                Some(o) if rng.below(3) == 0 => o,
+                _ => legal[rng.below(legal.len() as u32) as usize],
+            };
+            s.apply(a, &mut dice, &mut ()).unwrap();
+            steps += 1;
+        }
+        assert!(responds > 0);
+    }
+
     #[test]
     fn naval_prompt_matches_rules() {
         let mut seen = HashSet::new();

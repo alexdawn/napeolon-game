@@ -176,12 +176,18 @@ pub fn propose_action(s: &GameState, legal: &[Action], att: Option<&AttitudeView
 }
 
 /// Is `p` exposed to `l` without a land front: a sea with coasts of both, and no land border
-/// (so money is its way to fight `l`), or `l` is its rival by `nations.passive_unrest`?
+/// (so money is its way to fight `l`) and no land front with any other major, or `l` is its
+/// rival by `nations.passive_unrest`?
 pub fn exposed_by_sea(s: &GameState, p: PlayerId, l: PlayerId) -> bool {
     if s.passive_rule(p).is_some_and(|(r, _)| r == l) {
         return true;
     }
     if border_pairs(s, p, l) > 0 {
+        return false;
+    }
+    // A power with a land war of its own keeps its money for it.
+    let at_war = (0..s.num_players).any(|q| q != p && !s.is_minor(q) && s.alive[q as usize] && !s.at_peace(p, q) && border_pairs(s, p, q) > 0);
+    if at_war {
         return false;
     }
     (0..s.map.num_seas() as engine::SeaId).any(|z| {
