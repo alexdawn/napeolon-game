@@ -24,7 +24,7 @@ Spec: plan.md, "Diplomacy round (user, 2026-12-01)". Runs: `runs/diplomacy/run.s
 - [x] measurements (runs/diplomacy, docs/notes.md "Europe 1805: diplomacy round")
 - [x] preset: all four options, trade_income 0
 - [x] docs (europe.md "Diplomacy", notes.md, plan.md)
-- [ ] final test suites, report
+- [x] final test suites (overflow workspace, viewer 78 pass, strategy-godot) all pass
 
 ## Results (preset: all four, no trade)
 | run | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
