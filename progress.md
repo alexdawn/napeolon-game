@@ -345,6 +345,19 @@ transports). Shown now (details in `docs/godot-plan.md`, "Balance-round merge"):
   `strategy.gdextension`, a Windows preset.
 - Animation tweens; dice animation in the battle panel; defender prompts (engine gap).
 
+## Check status (2026-12-02, after the balance-round merge)
+
+- `cargo test --release -p strategy-godot`: 20 pass (new: `balance_round_fields`; the Europe
+  preset fixture in `fresh_games_match_the_engine`).
+- `cargo test --release -p play`: all pass (fixed: treaty attack targets, army transports'
+  single-ship moves; new: walls in march odds and battles).
+- `tools/godot_check.sh` (at 5cde5e6): 240 + 213 + 103 checks pass (new: the Europe preset
+  fixture; result window centred with rounds; a full Europe game, France and Britain human in
+  hot seat against greedy, with fortress, treaty, income-line and points-layer checks). The
+  play check now takes about 6 minutes; its timeout is 1200 s.
+- `node --test viewer/test/`: 78 pass, 3 skipped.
+- `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true cargo test --release --workspace`: passes.
+
 ## Check status (2026-12-01, after the phase 4 merge and playtest 2)
 
 - `cargo test --release -p strategy-godot`: 19 pass (new: Voronoi cells, Europe sea cells).
