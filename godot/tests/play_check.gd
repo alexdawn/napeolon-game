@@ -704,8 +704,10 @@ func _initialize() -> void:
 		if str(hp.phase) == "reinforce" and hs.income_text == "":
 			hs.income_text = scene.income_label.text if scene.income_label.visible else ""
 			# The carry it announces is the engine's (the board's latest carry).
-			check(hs.income_text.ends_with("%d carried to next turn." % int(scene.state.income_carry[seat])),
-				"income line carry matches the board: '%s' vs %d" % [hs.income_text, int(scene.state.income_carry[seat])])
+			var ic: PackedInt32Array = scene.state.get("income_carry", PackedInt32Array())
+			var want_c: int = ic[seat] if seat < ic.size() else int(scene.state.points[seat]) % int(hd3.income_scale)
+			check(hs.income_text.ends_with("%d carried to next turn." % want_c),
+				"income line carry matches the engine: '%s' vs %d" % [hs.income_text, want_c])
 		if not hs.points_layer:
 			scene.set_income(true)
 			var hv: PackedInt32Array = scene._income

@@ -124,8 +124,8 @@ static func income_text(hd: Dictionary, state: Dictionary, seat: int) -> String:
 	if seat >= pts.size():
 		return ""
 	var scale := int(hd.income_scale)
-	var now: int = carry[seat] if seat < carry.size() else 0
-	var before := posmod(now - pts[seat], scale)
+	# No turn_end yet: the game's first turns, nothing carried before.
+	var before := posmod(int(carry[seat]) - pts[seat], scale) if seat < carry.size() else 0
 	var total: int = pts[seat] + before
 	var s := "Provinces: %d pts" % pts[seat]
 	if before > 0:
