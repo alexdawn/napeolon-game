@@ -94,8 +94,9 @@ func _initialize() -> void:
 		check(ts.size() > 1 and ts[0] == 0, "%s turn starts (%d)" % [name, ts.size()])
 		# Friendly labels, the full spec for tooltips, pacing classes.
 		var labels_ok := true
+		var scen := not (r.header().nations as Array).is_empty()
 		for pl in r.header().players:
-			labels_ok = labels_ok and str(pl.label).begins_with("Player %d — " % (int(pl.seat) + 1)) \
+			labels_ok = labels_ok and (scen or str(pl.label).begins_with("Player %d — " % (int(pl.seat) + 1))) \
 				and str(pl.spec).begins_with(str(pl.name)) and not texts[0].contains("#")
 		check(labels_ok, "%s player labels %s" % [name, r.header().players.map(func(x): return x.label)])
 		var paces := r.line_paces()

@@ -99,6 +99,8 @@ pub fn board_view(r: &Replay, pos: usize, b: &Board) -> VarDictionary {
     put(&mut d, "vp", ints(&b.vp(&r.victory_cities)).to_variant());
     put(&mut d, "income", ints(&b.income).to_variant());
     put(&mut d, "trade", ints(&b.trade).to_variant());
+    put(&mut d, "income_carry", ints(&b.income_carry).to_variant());
+    put(&mut d, "points", ints(&r.seat_points(b)).to_variant());
     let mut reformed = VarArray::new();
     for &x in &b.reformed {
         reformed.push(&x.to_variant());
@@ -171,7 +173,10 @@ impl ReplayLog {
     /// `{version, ruleset, map_id, map_file, players: [{seat, name, agent, label, short, spec,
     /// personality, difficulty, minor}], nations: [{name, colour, minor}] (empty without a
     /// scenario), marshal_names, scenario (name or ""), victory_cities: [{territory, city}],
-    /// victory_vp (0: none), trade_zones: [{zone, amount}], rules, result (null while
+    /// victory_vp (0: none), trade_zones: [{zone, amount}], fortresses: [{territory, name,
+    /// walls, home_only, home}], treaties: [{players, rounds, name}], income_scale (0: off),
+    /// home_points, province_points (per territory; empty: off), home_of (per territory, the
+    /// seat it starts with), rules, result (null while
     /// unfinished)}`. `label` is the players-table name ("France (vengeful)", "Player 2 — greedy"),
     /// `short` the action-text name, `spec` the full agent spec for a tooltip. The seed is
     /// deliberately left out.
@@ -223,7 +228,8 @@ impl ReplayLog {
     /// current, turn, round, alive, territories, army_totals, cards (per seat: counts only),
     /// vp (victory cities owned; zeros without them), income (per seat from the latest
     /// turn_end, empty before it), trade (trade income at the seat's latest turn start),
-    /// reformed (per seat), game_over}`.
+    /// reformed (per seat), income_carry and points (scaled province income: points carried
+    /// from the latest turn_end, and province points held now; empty when off), game_over}`.
     #[func]
     fn state(&self, pos: i64) -> VarDictionary {
         let Some(r) = self.r() else { return VarDictionary::new() };
@@ -387,6 +393,30 @@ pub fn header_dict(r: &Replay) -> VarDictionary {
         zones.push(&x.to_variant());
     }
     put(&mut d, "trade_zones", zones.to_variant());
+    let mut forts = VarArray::new();
+    for f in &r.fortresses {
+        let mut x = VarDictionary::new();
+        put(&mut x, "territory", (f.territory as i64).to_variant());
+        put(&mut x, "name", gs(&f.name));
+        put(&mut x, "walls", (f.walls as i64).to_variant());
+        put(&mut x, "home_only", f.home_only.to_variant());
+        put(&mut x, "home", (r.home_of.get(f.territory as usize).copied().unwrap_or(0) as i64).to_variant());
+        forts.push(&x.to_variant());
+    }
+    put(&mut d, "fortresses", forts.to_variant());
+    let mut treaties = VarArray::new();
+    for t in &r.treaties {
+        let mut x = VarDictionary::new();
+        put(&mut x, "players", ints(&t.players).to_variant());
+        put(&mut x, "rounds", (t.rounds as i64).to_variant());
+        put(&mut x, "name", gs(&t.name));
+        treaties.push(&x.to_variant());
+    }
+    put(&mut d, "treaties", treaties.to_variant());
+    put(&mut d, "income_scale", (r.income_scale as i64).to_variant());
+    put(&mut d, "home_points", (r.home_points as i64).to_variant());
+    put(&mut d, "province_points", ints(&r.province_points).to_variant());
+    put(&mut d, "home_of", ints(&r.home_of).to_variant());
     put(&mut d, "rules", json_to_variant(&r.rules));
     put(&mut d, "result", r.result.as_ref().map(json_to_variant).unwrap_or_default());
     d

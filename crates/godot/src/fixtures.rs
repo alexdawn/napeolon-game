@@ -49,6 +49,16 @@ pub const FIXTURES: &[Fixture] = &[
         seed: 5,
         gzip: true,
     },
+    // The Europe 1805 preset (balance round: fortresses, treaties, scaled income, nation
+    // mechanics; phase 4 naval), short game; minors and rebels get their own agents.
+    Fixture {
+        name: "europe-preset",
+        map_file: "maps/europe-naval.json",
+        rules: r#"{"preset":"napoleonic-europe","scenario_rules":{"length":"short"}}"#,
+        agents: &["greedy", "greedy", "greedy", "greedy", "greedy", "greedy", "greedy"],
+        seed: 2,
+        gzip: true,
+    },
 ];
 
 impl Fixture {
@@ -59,8 +69,20 @@ impl Fixture {
     /// Play the game (maps resolved under `root`) and return the log text.
     pub fn play(&self, root: &Path) -> Result<String, String> {
         let map = Arc::new(Map::load(&root.join(self.map_file)).map_err(|e| format!("{}: {e}", self.map_file))?);
-        let rules: RulesConfig = serde_json::from_str(self.rules).map_err(|e| format!("rules: {e}"))?;
-        let specs: Vec<ai::AgentSpec> = self.agents.iter().map(|a| ai::AgentSpec::parse(a)).collect::<Result<_, _>>()?;
+        let rules: RulesConfig = if self.rules.contains("\"preset\"") {
+            RulesConfig::parse_arg(self.rules).map_err(|e| format!("rules: {e}"))?
+        } else {
+            serde_json::from_str(self.rules).map_err(|e| format!("rules: {e}"))?
+        };
+        let mut specs: Vec<ai::AgentSpec> = self.agents.iter().map(|a| ai::AgentSpec::parse(a)).collect::<Result<_, _>>()?;
+        // A scenario's minor and rebel seats get `minor` agents, as the arena does.
+        if rules.setup == engine::rules::SetupMode::Scenario {
+            if let Some(sc) = map.scenario(rules.scenario.as_deref()) {
+                if specs.len() == sc.majors() {
+                    specs.extend((sc.majors()..sc.seats()).map(|_| ai::AgentSpec::parse("minor").unwrap()));
+                }
+            }
+        }
         let mut agents: Vec<Box<dyn ai::Agent>> = specs.iter().map(ai::build_agent).collect::<Result<_, _>>()?;
         let labels: Vec<String> = specs.iter().map(|s| s.label.clone()).collect();
         let spec = MatchSpec { map, map_file: Some(self.map_file.to_string()), rules: Arc::new(rules), seed: self.seed };

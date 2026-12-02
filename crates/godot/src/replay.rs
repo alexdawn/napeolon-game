@@ -141,6 +141,8 @@ pub struct Board {
     pub trade: Vec<u32>,
     /// Income per seat from the latest `turn_end` (empty before the first, or in old logs).
     pub income: Vec<u32>,
+    /// Scaled province income: points carried per seat, from the latest `turn_end`.
+    pub income_carry: Vec<u32>,
     pub current: u8,
     pub turn: u32,
     pub round: u32,
@@ -163,6 +165,7 @@ pub struct TurnEnd {
     pub cards: Option<Vec<u32>>,
     pub marshals: Option<Vec<Value>>,
     pub income: Option<Vec<u32>>,
+    pub income_carry: Option<Vec<u32>>,
     /// The optional `attitudes` block (`beta`, `p_win`, `incidents`), as logged.
     pub attitudes: Option<Value>,
 }
@@ -236,6 +239,23 @@ pub fn pace_of(action: &Value, events: &[Value], owner_changed: bool) -> Pace {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fortress {
+    pub territory: u16,
+    pub name: String,
+    pub walls: u32,
+    /// The walls count only while the territory's home nation holds it.
+    pub home_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Treaty {
+    pub players: [u8; 2],
+    /// The last round the treaty holds.
+    pub rounds: u32,
+    pub name: String,
+}
+
 pub struct Replay {
     pub version: u32,
     pub ruleset: String,
@@ -255,6 +275,17 @@ pub struct Replay {
     pub victory_cities: Vec<(u16, String)>,
     pub victory_vp: u32,
     pub trade_zones: Vec<(u16, u32)>,
+    /// Balance-round rules (`docs/europe.md`, "Balance round"), from the setup line: fortress
+    /// walls (`scenario_rules.fortresses`), treaties (`nations.treaties`, named from the map's
+    /// scenario), scaled province income (`income_scale` above 1: points per territory and
+    /// per home province held). Empty / 0 when off.
+    pub fortresses: Vec<Fortress>,
+    pub treaties: Vec<Treaty>,
+    pub income_scale: u32,
+    pub home_points: u32,
+    pub province_points: Vec<u32>,
+    /// Per territory: the seat it belongs to at the start (its home nation in a scenario).
+    pub home_of: Vec<u8>,
     pub steps: Vec<Step>,
     pub result: Option<Value>,
     pub warnings: Vec<String>,
@@ -346,6 +377,7 @@ impl Board {
             reformed: vec![false; np],
             trade: vec![0; np],
             income: Vec::new(),
+            income_carry: Vec::new(),
             current: u(setup, "current").unwrap_or(0) as u8,
             turn: 1,
             round: 1,
@@ -664,6 +696,9 @@ impl Board {
         if let Some(i) = &te.income {
             self.income = i.clone();
         }
+        if let Some(c) = &te.income_carry {
+            self.income_carry = c.clone();
+        }
     }
 
     /// Each marshal's territory, by marshal id (-1 while lost), as [`Snapshot::marshals`].
@@ -792,6 +827,57 @@ impl Replay {
         let trade_zones: Vec<(u16, u32)> =
             pairs("trade_zones", "zone", "amount").into_iter().map(|(z, a)| (z as u16, a.as_u64().unwrap_or(0) as u32)).collect();
         let scenario_name = setup.get("scenario").map(|x| s(x, "name").to_string()).unwrap_or_default();
+        let fortresses: Vec<Fortress> = setup
+            .get("fortresses")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|f| {
+                Some(Fortress {
+                    territory: u(f, "territory").filter(|&t| (t as usize) < n)? as u16,
+                    name: s(f, "name").to_string(),
+                    walls: u(f, "walls").unwrap_or(0) as u32,
+                    home_only: f.get("home_only").and_then(Value::as_bool).unwrap_or(false),
+                })
+            })
+            .collect();
+        let nation_name = |p: u8| nations.get(p as usize).map(|x| x.name.as_str()).unwrap_or("");
+        let treaties: Vec<Treaty> = setup
+            .get("politics")
+            .and_then(|x| x.get("treaties"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|t| {
+                let ps = vec_u32(t, "players")?;
+                let (a, b) = (*ps.first()? as u8, *ps.get(1)? as u8);
+                let pair = [nation_name(a), nation_name(b)];
+                // Logs carry no treaty names; the map's scenario has them.
+                let name = map
+                    .def
+                    .scenarios
+                    .values()
+                    .filter_map(|sc| sc.politics.as_ref())
+                    .flat_map(|pol| pol.treaties.iter())
+                    .find(|d| {
+                        (d.nations[0] == pair[0] && d.nations[1] == pair[1]) || (d.nations[0] == pair[1] && d.nations[1] == pair[0])
+                    })
+                    .map(|d| d.name.clone())
+                    .unwrap_or_default();
+                Some(Treaty { players: [a, b], rounds: u(t, "rounds").unwrap_or(0) as u32, name })
+            })
+            .collect();
+        let income_scale = u(setup, "income_scale").unwrap_or(0) as u32;
+        let mut province_points = Vec::new();
+        if income_scale > 1 {
+            province_points = vec![setup.get("province_points_default").and_then(Value::as_u64).unwrap_or(1) as u32; n];
+            for (t, pts) in pairs("province_points", "territory", "points") {
+                if (t as usize) < n {
+                    province_points[t as usize] = pts.as_u64().unwrap_or(0) as u32;
+                }
+            }
+        }
+        let home_of = board.owner.clone();
         let marshal_names = setup
             .get("marshal_names")
             .and_then(Value::as_array)
@@ -813,6 +899,12 @@ impl Replay {
             victory_cities,
             victory_vp: u(setup, "victory_vp").unwrap_or(0) as u32,
             trade_zones,
+            fortresses,
+            treaties,
+            income_scale,
+            home_points: if income_scale > 1 { u(setup, "home_points").unwrap_or(0) as u32 } else { 0 },
+            province_points,
+            home_of,
             steps: Vec::new(),
             result: None,
             warnings,
@@ -874,6 +966,15 @@ impl Replay {
                         pace: Pace::Other,
                     };
                     st.text = crate::describe::describe(&st, r);
+                    let prev_round = r.steps.last().map_or(0, |x| x.round);
+                    if st.round > prev_round && prev_round > 0 {
+                        let ended: Vec<String> =
+                            r.treaties_ended(prev_round, st.round).into_iter().map(|t| crate::describe::treaty_text(t, r)).collect();
+                        if !ended.is_empty() {
+                            let (head, rest) = st.text.split_once(" · ").unwrap_or(("", st.text.as_str()));
+                            st.text = format!("{head} · ⚖ {} ended: {} · {rest}", if ended.len() == 1 { "Treaty" } else { "Treaties" }, ended.join(", "));
+                        }
+                    }
                     let before = (r.cur.owner.clone(), r.cur.armies.clone());
                     r.cur.apply_step(&st);
                     st.changed = (0..n)
@@ -895,6 +996,7 @@ impl Replay {
                         cards: vec_u32(&v, "cards"),
                         marshals: v.get("marshals").and_then(Value::as_array).cloned(),
                         income: vec_u32(&v, "income"),
+                        income_carry: vec_u32(&v, "income_carry"),
                         attitudes: v.get("attitudes").cloned(),
                     };
                     let Some(last) = r.steps.len().checked_sub(1) else {
@@ -993,6 +1095,31 @@ impl Replay {
     }
 
     /// The short name used in the action text ("France", "Player 2 (greedy)").
+    /// Scaled province income: each seat's province points on board `b` (the points of the
+    /// territories it holds plus `home_points` per home province held), before the carry.
+    /// Empty without scaled income.
+    pub fn seat_points(&self, b: &Board) -> Vec<u32> {
+        if self.province_points.is_empty() {
+            return Vec::new();
+        }
+        let mut out = vec![0; self.players.len()];
+        for (t, &o) in b.owner.iter().enumerate() {
+            if let Some(x) = out.get_mut(o as usize) {
+                *x += self.province_points.get(t).copied().unwrap_or(0);
+                if self.home_of.get(t) == Some(&o) {
+                    *x += self.home_points;
+                }
+            }
+        }
+        out
+    }
+
+    /// Treaties that ended between rounds `prev` and `round` (held through a round in
+    /// `prev..round`): the round after their last one has begun.
+    pub fn treaties_ended(&self, prev: u32, round: u32) -> Vec<&Treaty> {
+        self.treaties.iter().filter(|t| t.rounds >= prev && t.rounds < round).collect()
+    }
+
     pub fn player_name(&self, p: u64) -> String {
         self.players.get(p as usize).map(|x| x.short.clone()).unwrap_or_else(|| format!("Seat {p}"))
     }
@@ -1264,6 +1391,59 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// The balance-round fields of a Europe preset log: fortresses, named treaties and their
+    /// end in the text, and scaled province points and carry against the engine's own state.
+    #[test]
+    fn balance_round_fields() {
+        let f = crate::fixtures::FIXTURES.iter().find(|f| f.name == "europe-preset").unwrap();
+        let text = f.play(&root()).unwrap();
+        let dir = std::env::temp_dir().join(format!("replay-balance-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = f.write(&text, &dir).unwrap();
+        let r = Replay::open(&path, None, Some(&root())).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(r.fortresses.len() >= 5, "{:?}", r.fortresses);
+        let alps = r.fortresses.iter().find(|x| x.name == "the Alps").expect("the Alps");
+        assert!(!alps.home_only && alps.walls > 0);
+        assert!(r.fortresses.iter().filter(|x| x.home_only).count() >= 4);
+        assert!(r.treaties.len() >= 4 && r.treaties.iter().all(|t| !t.name.is_empty() && t.rounds > 0), "{:?}", r.treaties);
+        assert_eq!(r.income_scale, 5);
+        // Each treaty's end is announced once, on the first line of the round after its last.
+        for t in &r.treaties {
+            let last = r.steps.iter().filter(|st| st.round > 0).map(|st| st.round).max().unwrap();
+            let n = r.steps.iter().filter(|st| st.text.contains(&crate::describe::treaty_text(t, &r))).count();
+            assert_eq!(n, usize::from(last > t.rounds), "{}", t.name);
+        }
+        // Points and carry against the engine at each turn end.
+        let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let rules = Arc::new(engine::RulesConfig::parse_arg(f.rules).unwrap());
+        let mut checked = 0;
+        let mut actions = 0;
+        for (i, l) in lines.iter().enumerate() {
+            if l["type"] == "action" {
+                actions += 1;
+            }
+            if l["type"] != "turn_end" || actions % 9 != 0 {
+                continue;
+            }
+            let g = play::session::replay_state(r.map.clone(), rules.clone(), &lines[..=i]).unwrap();
+            let b = r.board_at(actions);
+            let pts = r.seat_points(&b);
+            for p in 0..7u8 {
+                assert_eq!(pts[p as usize], g.province_points(p), "points of seat {p} at {actions}");
+                assert_eq!(b.income_carry[p as usize], g.income_carry[p as usize], "carry of seat {p} at {actions}");
+            }
+            checked += 1;
+        }
+        assert!(checked > 3);
+        // The texts of the nation mechanics read as sentences, not raw action names.
+        for st in &r.steps {
+            for raw in [" subsidy", " join group", " move group", " embark", " bank", " appease", " unload group"] {
+                assert!(!st.text.ends_with(raw), "raw text: {}", st.text);
+            }
+        }
+    }
+
     #[test]
     fn turn_starts_and_changes() {
         let p = root().join("viewer/samples/sample-game.jsonl");
@@ -1304,3 +1484,4 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+

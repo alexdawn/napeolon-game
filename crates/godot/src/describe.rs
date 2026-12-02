@@ -104,6 +104,16 @@ pub fn event_text(e: &Value, r: &Replay) -> String {
     format!("{}: {}", kind.replace('_', " "), parts.join(", "))
 }
 
+/// "the Peace of Basel (France–Prussia)", or "the treaty France–Prussia" without a name.
+pub fn treaty_text(t: &crate::replay::Treaty, r: &Replay) -> String {
+    let pair = format!("{}–{}", r.player_name(t.players[0] as u64), r.player_name(t.players[1] as u64));
+    if t.name.is_empty() {
+        format!("the treaty {pair}")
+    } else {
+        format!("{} ({pair})", t.name)
+    }
+}
+
 pub fn describe(st: &Step, r: &Replay) -> String {
     let nm = Namer(r);
     // The game round (a full rotation of the seats), not the per-seat turn counter: with 15
@@ -120,9 +130,19 @@ pub fn describe(st: &Step, r: &Replay) -> String {
     let body = body(&st.action, evs, st.player, r);
     let mut extras: Vec<String> = Vec::new();
     let mut sunk = 0u64;
+    let mut battle_done = false;
     for e in evs {
         match e.get("kind").and_then(Value::as_str).unwrap_or("") {
-            "battle" => extras.push(format!("lost {}, killed {}", num(e, "attacker_losses").unwrap_or(0), num(e, "defender_losses").unwrap_or(0))),
+            // Several rounds in one line (a landing): one total.
+            "battle" if !battle_done => {
+                battle_done = true;
+                let (mut al, mut dl) = (0, 0);
+                for b in evs.iter().filter(|b| b.get("kind").and_then(Value::as_str) == Some("battle")) {
+                    al += num(b, "attacker_losses").unwrap_or(0);
+                    dl += num(b, "defender_losses").unwrap_or(0);
+                }
+                extras.push(format!("lost {al}, killed {dl}"))
+            }
             "conquered" => {
                 if !matches!(kind, "occupy" | "occupy_units") {
                     extras.push("conquered".into());
@@ -132,6 +152,30 @@ pub fn describe(st: &Step, r: &Replay) -> String {
                 }
             }
             "reformed" if e.get("failed").and_then(Value::as_bool) == Some(true) => extras.push("the reform failed".into()),
+            "reformed" if kind != "reform" => extras.push(format!("{} reforms", nm.player(e, "player"))),
+            "uprising" => {
+                let (who, at) = (nm.player(e, "rebels"), nm.terr(e, "territory"));
+                if e.get("taken").and_then(Value::as_bool) == Some(true) {
+                    extras.push(format!("uprising: {who} take {at} from {} ({} partisans)", nm.player(e, "player"), n_or_q(e, "armies")))
+                } else {
+                    extras.push(format!("uprising in {at} put down ({} lost)", n_or_q(e, "losses")))
+                }
+            }
+            "liberated" => extras.push(format!(
+                "{} liberated by {} ({} join)",
+                nm.terr(e, "territory"),
+                nm.player(e, "player"),
+                n_or_q(e, "joined")
+            )),
+            "subsidy_received" => extras.push(format!("{} receives a subsidy of {}", nm.player(e, "player"), n_or_q(e, "amount"))),
+            "reform_unlocked" => extras.push(format!(
+                "{} may reform after defeat ({})",
+                nm.player(e, "player"),
+                if e.get("reason").and_then(Value::as_str) == Some("capital") { "capital lost" } else { "army broken" }
+            )),
+            "unrest" if num(e, "level").unwrap_or(0) >= 3 => {
+                extras.push(format!("unrest in {} at {}", nm.player(e, "player"), n_or_q(e, "level")))
+            }
             "trade_income" => extras.push(format!(
                 "{} +{} trade from {}",
                 nm.player(e, "player"),
@@ -164,6 +208,10 @@ pub fn describe(st: &Step, r: &Replay) -> String {
                 } else {
                     extras.push(format!("repelled: lost {al}, killed {dl}"))
                 }
+            }
+            // A landing that wins also logs `conquered` (above).
+            "landing_ended" if e.get("conquered").and_then(Value::as_bool) != Some(true) => {
+                extras.push("the landing is thrown back".into())
             }
             "attrition" => extras.push(format!("{} lost {} to attrition on {}", nm.player(e, "player"), n_or_q(e, "count"), nm.terr(e, "territory"))),
             "retreat" => extras.push(format!("{} retreated", nm.player(e, "player"))),
@@ -223,8 +271,54 @@ fn body(a: &Value, evs: &[Value], player: u8, r: &Replay) -> String {
             Some(e) if e.get("failed").and_then(Value::as_bool) == Some(true) => {
                 format!("{who} attempts a reform ({} points)", n_or_q(e, "cost"))
             }
-            Some(e) => format!("{who} reforms ({} points)", n_or_q(e, "cost")),
+            Some(e) => match e.get("reform").and_then(Value::as_str) {
+                Some("decay") => format!("{who} reforms and ends its decay ({} points)", n_or_q(e, "cost")),
+                Some("defeat") => format!(
+                    "{who} reforms after defeat ({} points{})",
+                    n_or_q(e, "cost"),
+                    num(e, "militia").filter(|&m| m > 0).map(|m| format!(", +{m} militia")).unwrap_or_default()
+                ),
+                _ => format!("{who} reforms ({} points)", n_or_q(e, "cost")),
+            },
             None => format!("{who} reforms"),
+        },
+        "subsidy" => format!("{who} subsidises {} with {}", nm.player(a, "to"), plural(num(a, "amount").unwrap_or(0), "point", "points")),
+        "appease" => match find("appeased") {
+            Some(e) => format!("{who} spends {} on calming unrest (now {})", n_or_q(a, "amount"), n_or_q(e, "level")),
+            None => format!("{who} spends {} on calming unrest", n_or_q(a, "amount")),
+        },
+        "bank" => match find("banked") {
+            Some(e) => format!("{who} banks {} (treasury {})", n_or_q(e, "amount"), n_or_q(e, "treasury")),
+            None => format!("{who} banks the rest"),
+        },
+        "embark" => {
+            let n = find("embarked").and_then(|e| num(e, "count")).unwrap_or(0);
+            format!("{who}: {} embarks with {}", nm.marshal(a, "marshal"), plural(n, "unit", "units"))
+        }
+        "load_units" => format!(
+            "{who} loads {} from {} onto ship #{}",
+            kinds_text(a.get("units")),
+            nm.terr(a, "from"),
+            n_or_q(a, "ship")
+        ),
+        "move_group" => {
+            let moved: Vec<&Value> = evs.iter().filter(|e| e.get("kind").and_then(Value::as_str) == Some("ship_moved")).collect();
+            let from = moved.first().map(|e| format!("from {} ", nm.sea(e, "from"))).unwrap_or_default();
+            format!("{who} sails {} {from}to {}", plural(moved.len().max(1) as u64, "ship", "ships"), nm.sea(a, "to"))
+        }
+        "join_group" => format!("{who} groups ship #{} with #{}", n_or_q(a, "ship"), n_or_q(a, "into")),
+        "split_ship" => format!("{who} splits ship #{} off its group", n_or_q(a, "ship")),
+        "unload_group" => match (find("landing_started"), find("unloaded")) {
+            (Some(l), _) => format!("{who} lands {} on {}", plural(num(l, "count").unwrap_or(0), "unit", "units"), nm.terr(a, "to")),
+            (None, Some(_)) => {
+                let n: u64 = evs
+                    .iter()
+                    .filter(|e| e.get("kind").and_then(Value::as_str) == Some("unloaded"))
+                    .map(|e| num(e, "count").unwrap_or(0))
+                    .sum();
+                format!("{who} unloads {} onto {}", plural(n, "unit", "units"), nm.terr(a, "to"))
+            }
+            _ => format!("{who} unloads onto {}", nm.terr(a, "to")),
         },
         "end_turn" => format!("{who} ends turn"),
         "march_army" => {
@@ -261,6 +355,10 @@ fn body(a: &Value, evs: &[Value], player: u8, r: &Replay) -> String {
         "move_ship" => {
             let from = find("ship_moved").map(|e| format!("from {} ", nm.sea(e, "from"))).unwrap_or_default();
             format!("{who} sails ship #{} {from}to {}", n_or_q(a, "ship"), nm.sea(a, "to"))
+        }
+        "unload" if find("landing_started").is_some() => {
+            let l = find("landing_started").unwrap();
+            format!("{who} lands {} on {}", plural(num(l, "count").unwrap_or(0), "unit", "units"), nm.terr(a, "to"))
         }
         "unload" => match (find("landed"), find("unloaded")) {
             (Some(l), _) => format!(
