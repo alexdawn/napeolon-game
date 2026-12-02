@@ -87,9 +87,11 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 			scene.confirm()
 		return true
 	if phase == "respond":
+		# Diplomacy: the offer modal names who is asked.
 		var yes := rng.randf() < 0.5
-		var b := find_button(scene.prompt_box, "Accept" if yes else "Reject")
-		check(b != null, "a respond prompt has Accept / Reject")
+		var b := find_button(scene.respond_box, "Accept" if yes else "Reject")
+		check(b != null and scene.respond_layer.visible and str(scene.respond_title.text).begins_with(scene.nation_name(int(p.seat))),
+			"an offer to a human shows the modal naming the asked seat (%s)" % scene.respond_title.text)
 		if b == null:
 			return false
 		b.pressed.emit()
@@ -268,6 +270,255 @@ func drive(scene: Node, seed: int, max_frames := 200000) -> int:
 	return acted
 
 
+## Tick until the human may act (or the game ends, or a cover shows when `stop_at_cover`).
+func wait_act(scene: Node, stop_at_cover := false, max_frames := 60000) -> bool:
+	for i in max_frames:
+		tick(scene)
+		if scene.cover.visible:
+			if stop_at_cover:
+				return false
+			scene.start_turn()
+			continue
+		if scene.can_act():
+			return true
+		if scene.finished and scene.shown == scene.steps:
+			return false
+		OS.delay_msec(1)
+	return false
+
+
+## The log lines' texts from line `from` on.
+func texts_since(scene: Node, from: int) -> String:
+	var out := PackedStringArray()
+	for k in range(from, scene.steps + 1):
+		out.append(str(scene.session.line(k).text))
+	return "\n".join(out)
+
+
+## Diplomacy (the diplomacy screen and the offer modal) through the play scene.
+func diplomacy_checks(scene: Node, europe: Dictionary, runs_dir: String) -> void:
+	# D1. The human (France) proposes peace to an AI, with a payment as a sweetener.
+	var seats := [{"type": "human", "name": "Ann"}]
+	for i in int(europe.scenarios[0].majors) - 1:
+		seats.append({"type": "ai", "spec": "greedy"})
+	var err: String = scene.start({"map": europe.file, "seed": 41, "rules": {"preset": "napoleonic-europe"}, "seats": seats}, runs_dir)
+	check(err == "", "diplomacy game starts: %s" % err)
+	check(wait_act(scene), "France gets a prompt")
+	var d = scene.prompt.get("diplomacy")
+	check(d != null and scene.diplo_btn.visible, "the prompt has diplomacy and the Diplomacy button shows")
+	check(d != null and (d.powers as Array).size() == int(europe.scenarios[0].majors) - 1, "the screen lists the other majors (%s)" % str(d.powers if d != null else []))
+	var hd: Dictionary = scene.session.header()
+	var trade_off := int(hd.rules.get("nations", {}).get("trade_income", 0)) == 0
+	var q := -1
+	for o in d.get("offers", []):
+		check(not (trade_off and (o.deals as Array).has("trade")), "no trade offers when trade_income is 0")
+		if q < 0 and (o.deals as Array).has("peace"):
+			q = int(o.to)
+	check(q >= 0, "some power can be offered peace")
+	scene.toggle_diplomacy()
+	check(scene.diplo.visible and str(scene.diplo.title.text).contains("France"), "D opens the diplomacy screen (%s)" % scene.diplo.title.text)
+	var rows_text := ""
+	for c in scene.diplo.body.get_child(0).get_children():
+		if c is Label:
+			rows_text += (c as Label).text + "|"
+	check(rows_text.contains("Peace of Basel") and rows_text.contains("round"), "the screen shows the starting treaty by name with rounds left: %s" % rows_text)
+	var pb: Button = scene.diplo.find_child("Propose%d" % q, true, false)
+	check(pb != null, "a Propose button for %s" % scene.nation_name(q))
+	pb.pressed.emit()
+	var deal: OptionButton = scene.diplo.editor.find_child("Deal", true, false)
+	var pay: SpinBox = scene.diplo.editor.find_child("Payment", true, false)
+	var rounds: SpinBox = scene.diplo.editor.find_child("Rounds", true, false)
+	check(deal != null and pay != null and rounds != null, "the offer editor has deal, rounds and payment")
+	for i in deal.item_count:
+		check(str(deal.get_item_metadata(i)) != "trade" or not trade_off, "trade is hidden in the deal list")
+		if str(deal.get_item_metadata(i)) == "peace":
+			deal.select(i)
+	rounds.value = 4
+	pay.value = pay.max_value
+	var before: int = scene.steps
+	(scene.diplo.editor.find_child("SendOffer", true, false) as Button).pressed.emit()
+	check(wait_act(scene), "France's turn goes on after the answer")
+	var t1 := texts_since(scene, before + 1)
+	var qn: String = scene.nation_name(q)
+	check(t1.contains("offers %s" % qn) or t1.contains("offers " + str(scene.names[q])), "the log has the offer: %s" % t1)
+	var accepted := t1.contains("accepts")
+	check(accepted or t1.contains("rejects"), "the log has the answer: %s" % t1)
+	var in_state := false
+	for tr in scene.state.get("treaties", []):
+		var pl: PackedInt32Array = tr.players
+		if pl.has(0) and pl.has(q) and str(tr.kind) == "peace" and int(tr.rounds) >= int(scene.state.round):
+			in_state = true
+	if accepted:
+		check(in_state and scene.treaty_label.text.contains(qn), "an accepted treaty shows in the treaty panel: %s" % scene.treaty_label.text)
+		check(scene.diplo.visible and DiplomacyView.treaties_text(scene.prompt.diplomacy, q).contains("Peace"), "and in the diplomacy screen")
+	print("  (France's peace offer to %s: %s)" % [qn, "accepted" if accepted else "rejected"])
+	# D2. A subsidy.
+	var sub = scene.prompt.diplomacy.get("subsidy")
+	check(sub != null, "France may pay a subsidy in placement")
+	if sub != null:
+		var to := int(sub.targets[0])
+		var sbtn: Button = scene.diplo.find_child("Subsidy%d" % to, true, false)
+		check(sbtn != null, "a Subsidy button")
+		sbtn.pressed.emit()
+		var amt: SpinBox = scene.diplo.editor.find_child("Amount", true, false)
+		amt.value = 2
+		before = scene.steps
+		(scene.diplo.editor.find_child("PaySubsidy", true, false) as Button).pressed.emit()
+		check(wait_act(scene), "France's turn goes on after the subsidy")
+		var t2 := texts_since(scene, before + 1)
+		check(t2.contains("subsidises") and t2.contains("2 points"), "the subsidy is logged: %s" % t2)
+	scene.close_diplomacy()
+	check(not scene.diplo.visible, "the screen closes")
+	# D3. Breaking the Peace of Basel (France–Prussia) in the attack phase, with a confirmation.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	var att := {"m1": 99}
+	for i in 400:
+		if str(scene.prompt.phase) == "attack":
+			break
+		human_move(scene, rng, att)
+		if not wait_act(scene):
+			break
+	check(str(scene.prompt.phase) == "attack", "France reaches the attack phase")
+	var br: Array = scene.prompt.diplomacy.get("breakable", [])
+	var prussia := -1
+	for b in br:
+		if scene.nation_name(int(b.with)) == "Prussia":
+			prussia = int(b.with)
+	check(prussia >= 0, "the treaty with Prussia can be broken (%s)" % [br])
+	if prussia >= 0:
+		scene.toggle_diplomacy()
+		(scene.diplo.find_child("Break%d" % prussia, true, false) as Button).pressed.emit()
+		var cost: Label = scene.diplo.editor.find_child("BreakCost", true, false)
+		check(cost != null and cost.text.contains("unrest rises by 3") and cost.text.contains("like you less") and cost.text.contains("attacks on Prussia"),
+			"breaking shows its cost: %s" % (cost.text if cost != null else ""))
+		(scene.diplo.editor.find_child("Keep", true, false) as Button).pressed.emit()
+		check(scene.diplo.editor.find_child("ConfirmBreak", true, false) == null, "Keep it cancels")
+		(scene.diplo.find_child("Break%d" % prussia, true, false) as Button).pressed.emit()
+		before = scene.steps
+		(scene.diplo.editor.find_child("ConfirmBreak", true, false) as Button).pressed.emit()
+		check(wait_act(scene), "France's turn goes on after breaking")
+		var t3 := texts_since(scene, before + 1)
+		check(t3.contains("breaks its treaties with Prussia"), "the break is logged: %s" % t3)
+		check(not scene.treaty_label.text.contains("Basel"), "the Peace of Basel leaves the treaty panel: %s" % scene.treaty_label.text)
+		var att_prussia := false
+		for a in scene.prompt.get("attack", []):
+			for t in a.to:
+				if int(scene.state.owner[int(t)]) == prussia:
+					att_prussia = true
+		for m in scene.prompt.get("marches", []):
+			for t in m.to:
+				if int(scene.state.owner[int(t.to)]) == prussia:
+					att_prussia = true
+		print("  (attacks on Prussia offered after the break: %s)" % att_prussia)
+		scene.close_diplomacy()
+	scene.abandon()
+
+	# D4. Hot seat: France proposes peace to a human Austria. A cover hands the screen over,
+	# the modal names who is asked, then a cover hands it back.
+	seats = [{"type": "human", "name": "Ann"}]
+	for i in int(europe.scenarios[0].majors) - 1:
+		seats.append({"type": "human", "name": "Bob"} if i == 1 else {"type": "ai", "spec": "greedy"})
+	err = scene.start({"map": europe.file, "seed": 41, "rules": {"preset": "napoleonic-europe"}, "seats": seats}, runs_dir)
+	check(err == "", "hot-seat diplomacy game starts: %s" % err)
+	var ok := false
+	for tries in 50:
+		if not wait_act(scene):
+			break
+		if int(scene.prompt.seat) == 0 and str(scene.prompt.phase) in ["reinforce", "attack"]:
+			ok = true
+			break
+		human_move(scene, rng, att)
+	check(ok, "France (human) to move in the hot-seat game")
+	var aus := 2
+	var opt := {}
+	for o in scene.prompt.diplomacy.get("offers", []):
+		if int(o.to) == aus:
+			opt = o
+	check(not opt.is_empty() and (opt.deals as Array).has("peace"), "France may offer Austria peace")
+	scene.toggle_diplomacy()
+	(scene.diplo.find_child("Propose%d" % aus, true, false) as Button).pressed.emit()
+	(scene.diplo.editor.find_child("SendOffer", true, false) as Button).pressed.emit()
+	wait_act(scene, true)
+	check(scene.cover.visible and str(scene.cover_label.text) == "Pass to Austria" and str(scene.cover_btn.text).contains("Austria"),
+		"a hand-over cover for the responder: %s / %s" % [scene.cover_label.text, scene.cover_btn.text])
+	check(not scene.diplo.visible, "the diplomacy screen is closed for the responder")
+	scene.start_turn()
+	check(wait_act(scene, true) and str(scene.prompt.phase) == "respond" and int(scene.prompt.seat) == aus, "Austria is prompted to answer")
+	check(scene.respond_layer.visible and str(scene.respond_title.text) == "Austria is asked"
+		and str(scene.respond_label.text).begins_with("Austria: France offers you peace"), "the offer modal names who is asked: %s / %s" % [scene.respond_title.text, scene.respond_label.text])
+	(scene.respond_box.find_child("Accept", true, false) as Button).pressed.emit()
+	wait_act(scene, true)
+	check(scene.cover.visible and str(scene.cover_label.text) == "Back to France", "a cover hands the screen back to France: %s" % scene.cover_label.text)
+	scene.start_turn()
+	check(wait_act(scene, true) and int(scene.prompt.seat) == 0, "France's turn goes on")
+	check(scene.treaty_label.text.contains("Austria") and scene.treaty_label.text.contains("peace"), "the new treaty is in the panel: %s" % scene.treaty_label.text)
+	scene.abandon()
+
+	# D5. An AI's offer to a human (forked from a log where Austria offers Prussia military
+	# access): the modal names Prussia; then marching through access land.
+	var fx := OS.get_environment("REPLAY_FIXTURES")
+	var mj = JSON.parse_string(FileAccess.get_file_as_string(fx.path_join("march_through.json"))) if fx != "" else null
+	check(mj != null, "the march-through fixture exists")
+	if mj == null:
+		return
+	err = scene.start_fork(str(mj.file), int(mj.offer_index), int(mj.partner), "Ann", runs_dir)
+	check(err == "", "fork at the AI's offer: %s" % err)
+	check(wait_act(scene) and str(scene.prompt.phase) == "respond", "the human (%s) must answer" % scene.nation_name(int(mj.partner)))
+	var pn: String = scene.nation_name(int(mj.partner))
+	check(scene.respond_layer.visible and str(scene.respond_label.text).begins_with("%s: %s offers you military access" % [pn, scene.nation_name(int(mj.seat))]),
+		"the AI's offer shows in the modal: %s" % scene.respond_label.text)
+	before = scene.steps
+	(scene.respond_box.find_child("Reject", true, false) as Button).pressed.emit()
+	for i in 3000:
+		tick(scene, 0.0)
+		if scene.steps > before:
+			break
+		OS.delay_msec(1)
+	check(texts_since(scene, before + 1).contains("rejects"), "the answer is logged: %s" % texts_since(scene, before + 1))
+	scene.abandon()
+	err = scene.start_fork(str(mj.file), int(mj.action_index), int(mj.seat), "Ann", runs_dir)
+	check(err == "", "fork at the march-through position: %s" % err)
+	check(wait_act(scene) and str(scene.prompt.phase) == "attack", "the human (%s) is in the attack phase" % scene.nation_name(int(mj.seat)))
+	var mts: Array = scene.prompt.diplomacy.get("marches_through", [])
+	check(not mts.is_empty(), "march-through moves are offered")
+	if mts.is_empty():
+		return
+	# A target only reachable through access land (a plain march there would win the click).
+	var mt: Dictionary = mts[0]
+	for x in mts:
+		var plain := false
+		for tt in scene._march(int(x.marshal)).get("to", []):
+			plain = plain or int(tt.to) == int(x.to)
+		if not plain:
+			mt = x
+			break
+	scene.sel_army = int(mt.marshal)
+	scene._rebuild_prompt()
+	check(scene.view.badges.access.has(int(mt.via)), "access land is marked while an army is selected")
+	check(scene.view.badges.rings.has(int(mt.to)), "the march-through target is ringed")
+	var listed := false
+	for c in scene.prompt_box.get_children():
+		if c is Label and (c as Label).text.contains("through %s" % scene.data.territory_name(int(mt.via))):
+			listed = true
+	check(listed, "the army sheet lists the march through")
+	before = scene.steps
+	scene.click_territory(int(mt.to))
+	if scene.prompt != null and scene.sel_via >= 0:
+		scene.confirm()
+	for i in 3000:
+		tick(scene, 0.0)
+		if scene.steps > before:
+			break
+		OS.delay_msec(1)
+	var t5 := texts_since(scene, before + 1)
+	check(t5.contains("marches through %s" % scene.data.territory_name(int(mt.via))), "the march through is logged: %s" % t5)
+	scene.sel_army = -1
+	scene._rebuild_prompt()
+	check(scene.view.badges.access.is_empty(), "access marks go with the selection")
+	scene.abandon()
+
+
 func _initialize() -> void:
 	if not ClassDB.class_exists("GameSession"):
 		printerr("FAIL: GameSession class missing (tools/godot_build.sh)")
@@ -326,6 +577,14 @@ func _initialize() -> void:
 	root.add_child(scene)
 	await process_frame
 	scene.set_speed(scene.SPEEDS.size() - 1)
+	# PLAY_ONLY=diplomacy: only the diplomacy checks (quicker while working on them).
+	if OS.get_environment("PLAY_ONLY") == "diplomacy":
+		diplomacy_checks(scene, europe, runs_dir)
+		scene.queue_free()
+		await process_frame
+		print("%d checks, %d failures" % [checks, failures])
+		quit(1 if failures else 0)
+		return
 	var err: String = scene.start({"map": "maps/twin-seas.json", "seed": 11, "rules": {"max_rounds": 12},
 		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}, {"type": "ai", "spec": "mcts:time_ms=20"}]}, runs_dir)
 	check(err == "", "game starts: %s" % err)
@@ -756,6 +1015,10 @@ func _initialize() -> void:
 	# (Britain, the subsidiser, is human here; the subsidy text is checked in the Rust tests.)
 	print("  (walls in march odds seen: %s)" % hs.walls_odds)
 	scene.abandon()
+
+	# 3i. Diplomacy (the diplomacy round): the screen, offers both ways, hot seat, breaking,
+	# subsidies, marching through.
+	diplomacy_checks(scene, europe, runs_dir)
 
 	# 3f. Playtest quick wins: rules as BBCode, the points label, end-button labels, saves,
 	# loading, surrender (watch), drag to march, the battle modal.

@@ -107,7 +107,11 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
   attack, march or land on each other's land until the treaty ends (fleets at sea still
   fight). The panel under the score table lists the treaties in force, a click on a protected
   province says why, and the log notes when one ends.
-- **Subsidies:** Britain may pay points to other great powers (aimed at whoever leads).
+- **Subsidies:** any great power may pay any other great power points from its pool, in
+  placement (the Diplomacy screen); the receiver gets them at the start of its next turn.
+- **Britain's passivity:** while France leads in VP, a British turn without a subsidy to a
+  power fighting France, an attack on France, or an army on the continent raises Britain's
+  unrest.
 - **Uprisings:** occupied provinces with a national spirit (Spain and Portugal, Ireland, the
   Tyrol, Serbia and its neighbours) may rise at the end of their occupier's turn: partisans take the
   province, or fight the garrison. The power they side with **liberates** it by walking in.
@@ -122,7 +126,37 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
 - Losing a home province costs you its points and its home bonus; a conqueror gains only its
   base points.
 
+## Diplomacy
+
+Press **D** (or "Diplomacy" at the top) for the Diplomacy screen: every other great power with
+how friendly it is toward you (its historical relation, less 0.15 for every treaty you broke),
+your treaties with it and the rounds they have left (the starting ones by name), the military
+access you hold, and each power's unrest. Per power, what you may do now:
+- **Propose…** a treaty, in placement or the attack phase, one offer per power a turn:
+  **peace** (no attacks, marches or landings between you) or **military access** (peace, and
+  each side's armies may march through the other's land), for 1–12 rounds. You may add a
+  **payment** from your points as a sweetener; it is paid only if the offer is accepted.
+  (Trade treaties are off in the standard game and not offered.)
+- **Subsidy…:** pay any amount up to your points (placement).
+- **Break…** a treaty (attack phase): every treaty with that power ends at once and attacks on
+  it become legal. The screen shows the cost before you confirm: your **unrest rises by 3**
+  (a revolt if it reaches the threshold), and **every other power likes you less** for the
+  rest of the game. An attack never breaks a treaty by itself.
+
+**Answering offers.** An offer is answered at once, in the proposer's turn. When it is made to
+you, a window says who is asked and what ("Prussia: France offers you peace for 5 rounds +
+3 points") with **Accept** and **Reject**. In hot seat a cover first says "Pass to Prussia";
+after the answer another hands the screen back to the proposer. AI powers answer at once
+(they accept when the deal helps them and they are not hostile to you, or when desperate),
+and their offers to you arrive the same way during their turns. Offers, answers, subsidies and
+broken treaties are in the log, and the treaty panel follows them.
+
+**Marching through.** With military access, select an army: the access partner's land gets a
+dashed blue ring, and the provinces you can reach **through** it are ringed as moves (green to
+march, red to attack). Marching through takes **two marches** and the army never stops in the
+partner's land.
+
 ## Keys
 
 E finish the phase · Esc cancel · Enter confirm · S skip to your turn · G forage · I income ·
-T trail · H rules · M menu · F fit the map
+T trail · H rules · D diplomacy · M menu · F fit the map

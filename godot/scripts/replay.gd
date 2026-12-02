@@ -219,7 +219,7 @@ func seek(p: int) -> void:
 	view.trail.set_marks(replay.marks(p), seat_colours)
 	view.ships.set_ships(state.ships, seat_colours)
 	view.badges.set_fortresses(SI.fortress_marks(_hd, owner))
-	var tl := SI.treaty_lines(_hd, int(state.get("round", 0)), _names)
+	var tl := SI.treaty_lines(SI.tsrc(_hd, state), int(state.get("round", 0)), _names)
 	treaty_label.visible = not tl.is_empty()
 	treaty_label.text = "⚖ At peace (no attacks between them):\n  " + "\n  ".join(tl) if not tl.is_empty() else ""
 	chart_view.set_position_marker(p)

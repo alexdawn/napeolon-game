@@ -106,3 +106,128 @@ impl Fixture {
         Ok(path)
     }
 }
+
+/// A greedy seat with a diplomacy script for the march-through check: seat `a` offers military
+/// access to `b` (12 rounds) whenever it may and levels its marshals up in movement (marching
+/// through takes two marches); `b` accepts `a`'s offers. Everyone else plays greedy.
+struct AccessScript {
+    inner: Box<dyn ai::Agent>,
+    me: u8,
+    a: u8,
+    b: u8,
+}
+
+impl ai::Agent for AccessScript {
+    fn kind(&self) -> &'static str {
+        self.inner.kind()
+    }
+    fn config(&self) -> serde_json::Value {
+        self.inner.config()
+    }
+    fn new_game(&mut self, seat: engine::PlayerId, state: &engine::GameState, seed: u64) {
+        self.inner.new_game(seat, state, seed)
+    }
+    fn act(&mut self, obs: engine::Observation, legal: &[engine::Action], ctx: &ai::ActContext) -> ai::Decision {
+        use engine::politics::TreatyKind;
+        use engine::Action;
+        let pick = |f: &dyn Fn(&Action) -> bool| legal.iter().copied().find(|x| f(x));
+        if self.me == self.b {
+            if let Some(x) = pick(&|x| matches!(x, Action::Respond { from, accept: true } if *from == self.a)) {
+                return ai::Decision::new(x);
+            }
+        }
+        if self.me == self.a {
+            if pick(&|x| matches!(x, Action::Offer { to, deal: TreatyKind::Access, .. } if *to == self.b)).is_some() {
+                return ai::Decision::new(Action::Offer { to: self.b, deal: TreatyKind::Access, rounds: engine::politics::MAX_OFFER_ROUNDS, payment: 0 });
+            }
+            if let Some(x) = pick(&|x| matches!(x, Action::LevelUp { skill: engine::Skill::Movement, .. })) {
+                return ai::Decision::new(x);
+            }
+        }
+        self.inner.act(obs, legal, ctx)
+    }
+    fn notify(&mut self, events: &[engine::Event]) {
+        self.inner.notify(events)
+    }
+    fn end_game(&mut self, result: &engine::GameResult) {
+        self.inner.end_game(result)
+    }
+}
+
+/// Positions in [`march_through_game`]'s log for `GameSession.start_fork` (the number of
+/// actions replayed before the seat is handed to a human).
+pub struct MarchThroughGame {
+    pub log: String,
+    /// `seat` acts in an attack phase with a legal `march_through` to a territory no plain
+    /// march reaches.
+    pub march_index: usize,
+    pub seat: u8,
+    /// Right after `seat`'s first access offer to `partner`: `partner` must answer it.
+    pub offer_index: usize,
+    pub partner: u8,
+}
+
+/// The diplomacy check's positions (`godot/tests/play_check.gd`): a Europe preset game (short)
+/// where `a` offers military access to `b`, which accepts, and later marches through. Tries a
+/// few seeds and pairs; `None` if none has such a position.
+pub fn march_through_game(root: &Path) -> Option<MarchThroughGame> {
+    let map_file = "maps/europe-naval.json";
+    let map = Arc::new(Map::load(&root.join(map_file)).ok()?);
+    let rules = RulesConfig::parse_arg(r#"{"preset":"napoleonic-europe","scenario_rules":{"length":"short"}}"#).ok()?;
+    let sc = map.scenario(rules.scenario.as_deref())?;
+    let (majors, seats) = (sc.majors(), sc.seats());
+    for (seed, a, b) in [(1u64, 2u8, 3u8), (2, 3, 2), (3, 0, 3), (4, 4, 3), (5, 2, 6), (6, 4, 2)] {
+        let mut agents: Vec<Box<dyn ai::Agent>> = Vec::new();
+        let mut labels = Vec::new();
+        for i in 0..seats {
+            let spec = ai::AgentSpec::parse(if i < majors { "greedy" } else { "minor" }).ok()?;
+            let inner = ai::build_agent(&spec).ok()?;
+            labels.push(spec.label.clone());
+            agents.push(if i < majors { Box::new(AccessScript { inner, me: i as u8, a, b }) } else { inner });
+        }
+        let spec = MatchSpec { map: map.clone(), map_file: Some(map_file.to_string()), rules: Arc::new(rules.clone()), seed };
+        let mut out = Vec::new();
+        if play_match(&spec, &mut agents, &labels, Some(&mut out), false).is_err() {
+            continue;
+        }
+        let text = String::from_utf8(out).ok()?;
+        let mut s = engine::GameState::new(map.clone(), Arc::new(rules.clone()), seats as u8, seed);
+        let mut dice = engine::RngDice::for_game(seed);
+        let mut k = 0;
+        let mut offer_index = None;
+        for l in text.lines() {
+            let v: serde_json::Value = serde_json::from_str(l).ok()?;
+            if v["type"] != "action" {
+                continue;
+            }
+            // A march through to a territory the army can't reach by a plain march.
+            let legal = if s.actor() == a && s.phase == engine::Phase::Attack { s.legal_actions() } else { Vec::new() };
+            let only_through = legal.iter().any(|x| match *x {
+                engine::Action::MarchThrough { marshal, to, .. } => !legal.contains(&engine::Action::MarchArmy { marshal, to }),
+                _ => false,
+            });
+            if only_through {
+                let offer_index = offer_index?;
+                return Some(MarchThroughGame { log: text, march_index: k, seat: a, offer_index, partner: b });
+            }
+            let act: engine::Action = serde_json::from_value(v["action"].clone()).ok()?;
+            s.apply(act, &mut dice, &mut ()).ok()?;
+            k += 1;
+            if offer_index.is_none() && matches!(act, engine::Action::Offer { to, .. } if to == b) && s.actor() == b {
+                offer_index = Some(k);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn march_through_game_found() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let g = super::march_through_game(&root).expect("a march-through position");
+        assert!(g.offer_index < g.march_index);
+        eprintln!("march through: seat {} at action {}; offer to {} answered at {}", g.seat, g.march_index, g.partner, g.offer_index);
+    }
+}

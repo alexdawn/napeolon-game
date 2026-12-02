@@ -44,6 +44,10 @@ var income := PackedInt32Array()
 ## Balance round: fortresses, territory -> {walls, active}: a tower right of the badge with
 ## the wall count (greyed out while home-only walls are held by another nation).
 var fortresses := {}
+## Diplomacy: land of powers that granted military access (territory -> true), shown with a
+## dashed pale-blue ring while an army is selected.
+var access := {}
+const ACCESS := Color("#8fc3ea")
 var offset_px := Vector2.ZERO  # from the label point, in screen pixels
 var zoom := 1.0
 
@@ -107,6 +111,13 @@ func radius(t: int) -> float:
 
 func set_rings(r: Dictionary) -> void:
 	rings = r
+	queue_redraw()
+
+
+func set_access(a: Dictionary) -> void:
+	if a == access:
+		return
+	access = a
 	queue_redraw()
 
 
@@ -203,6 +214,10 @@ func _draw() -> void:
 				draw_circle(Vector2.ZERO, r + 9.0 - k * 2.5, Color(WARN, 0.18 + 0.12 * k))
 			draw_arc(Vector2.ZERO, r + 2.5, 0, TAU, 32, WARN, 2.5, true)
 		draw_circle(Vector2.ZERO, r, col)
+		if access.has(t) and not rings.has(t):
+			for k in 8:
+				var a0 := TAU * k / 8.0
+				draw_arc(Vector2.ZERO, r + 4.0, a0, a0 + TAU / 16.0, 6, ACCESS, 2.0, true)
 		if rings.has(t):
 			draw_arc(Vector2.ZERO, r + 4.0, 0, TAU, 32, rings[t], 3.0, true)
 		if changed.has(t):

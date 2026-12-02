@@ -215,6 +215,15 @@ pub fn parse_rules(v: Option<&Value>) -> Result<RulesConfig, String> {
             known[k] = json!({});
         }
     }
+    // Other fields left out when default (`region_bonuses`, `treasury`, …): a log header
+    // written with them set (the Europe preset) must load for Retry, Load and Surrender.
+    if let Ok(Value::Object(m)) = serde_json::to_value(&rules) {
+        for (k, v) in m {
+            if known.get(&k).is_none() {
+                known[k] = v;
+            }
+        }
+    }
     for k in obj.keys() {
         if known.get(k).is_none() {
             return Err(format!("unknown rules field '{k}'"));
