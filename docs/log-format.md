@@ -99,7 +99,7 @@ This is the state right after territories are dealt and before any decision.
   - `decay`: `[{player, penalty, cost}]` (`nations.decay`);
   - `defeat_reform`: `[{player, capital, army_drop, income, militia, cost}]` (`nations.defeat_reform`);
   - `treaties`: `[{players: [a, b], rounds}]`, pairs at peace through round `rounds` (`nations.treaties`, balance round: no attack, march or landing on each other's territory; no events).
-  - Diplomacy round: `subsidies_general` (true), `passive: [{player, against, rise}]` (`nations.passive_unrest`), `break_unrest` and `break_beta` (`nations.breakable`), `trade_income`, `trade_max` and `offer_rounds` (`nations.diplomacy`). With `nations.breakable` the `unrest` list above also has the quiet tracks (rise 0) of the majors without a track of their own.
+  - Diplomacy round: `subsidies_general` (true), `passive: [{player, against, rise}]` (`nations.passive_unrest`), `break_unrest` and `break_beta` (`nations.breakable`), `trade_income`, `trade_max` and `offer_rounds` (`nations.diplomacy`). Second diplomacy round: `access_stay` (true), `guest_unrest` and `guest_beta` (`nations.access_stay`, standing access). With `nations.breakable` the `unrest` list above also has the quiet tracks (rise 0) of the majors without a track of their own.
   Rebel seats of the politics block are marked `"rebels": true` in `nations` like the unrest rebels.
 
 The `result` line's `placements` leave minor powers out (major seats only), and a conquest means one major power is left. Logs without these fields are read as before.
@@ -136,7 +136,7 @@ Each line is one decision by one player, together with all of its consequences.
 | `occupy` | `count` | armies to move into a conquered territory |
 | `fortify` | `from`, `to`, `count` | one fortify move, which ends the turn |
 | `end_turn` | | end the turn without fortifying |
-| `march_army` | `marshal`, `to` | marshal ruleset: move an army to an adjacent territory, or attack it with the whole army |
+| `march_army` | `marshal`, `to` | marshal ruleset: move an army to an adjacent territory, or attack it with the whole army. With standing access (`nations.access_stay`) a march into the land of a power that granted access is a move too: the army stands there as a **guest** (`army_moved`; the territory keeps its owner, and its `armies` count includes the guest's units) |
 | `level_up` | `marshal`, `skill` | marshal ruleset: spend a level on `movement` or `supply` |
 | `join_battle` | `marshal` | battle ruleset, phase `join`: commit one of the attacker's armies within reach to the declared battle |
 | `continue_battle` | | battle ruleset: fight another round of the current army battle (phase `battle`); in phase `join`, start the battle |
@@ -151,7 +151,7 @@ Each line is one decision by one player, together with all of its consequences.
 | `offer` | `to`, `deal` (`peace`/`access`/`trade`), `rounds`, `payment` | diplomacy (`nations.diplomacy`; reinforce, place-after-trade or attack phase): offer the major power `to` a treaty for `rounds` rounds with `payment` points from the pool as a sweetener. The game enters phase `respond`, where `to` acts next |
 | `respond` | `from`, `accept` | phase `respond`, by the responder: accept or reject the offer of `from`; then the proposer's turn goes on in the phase it was in |
 | `break_treaty` | `with` | breakable treaties (`nations.breakable`, attack phase): end every treaty with `with` at once, at a cost in unrest and friendliness; attacks on `with` are legal afterwards |
-| `march_through` | `marshal`, `via`, `to` | military access (`nations.diplomacy`): march an army through `via` (land of a power that granted access) to `to`, a neighbour of `via`: a move into own land or an attack, as `march_army`; it uses two marches and never stops in `via` (`army_moved` goes straight from the army's territory to `to`) |
+| `march_through` | `marshal`, `via`, `to` | military access (`nations.diplomacy`): march an army through `via` (land of a power that granted access) to `to`, a neighbour of `via`: a move into own land or an attack, as `march_army`; it uses two marches and never stops in `via` (`army_moved` goes straight from the army's territory to `to`). With standing access `to` may also be access land (the army ends there as a guest) |
 
 #### Event kinds (`events[].kind`)
 
@@ -192,6 +192,8 @@ To rebuild the board, apply events in order, starting from `setup`. A viewer nee
 | `subsidy_received` | `player`, `amount` | none (right after `turn_started`, on top of its `reinforcements`; includes payments of accepted offers) |
 | `offer_made` | `player`, `to`, `deal`, `rounds`, `payment` | none (diplomacy: the phase is now `respond`, with `to` acting) |
 | `offer_answered` | `player` (the responder), `from`, `deal`, `accepted`, optional `until`, `payment` | none on the board. `accepted`: the treaty between `from` and `player` holds through round `until` (both at peace; with `access` each may march through the other's land; with `trade` each gains `trade_income` a turn), and `payment` left `from`'s pool for `player`, received at its next turn |
+| `army_expelled` | `player`, `marshal`, `from`, `to?`, `count`, `units?` | standing access: a guest army had to leave `from` (its access ended, or its nation is out): `armies[from] -= count`; with `to` (the nearest territory of its own) `armies[to] += count` and the marshal stands there; without `to` the army is disbanded (a `marshal_lost` follows unless its nation is eliminated). At a turn start, or in the action that broke the treaty |
+| `overstay` | `player`, `host`, `marshal`, `territory`, `unrest`, `level`, `beta?` | standing access, at the end of `player`'s turn (in its `end_turn`/`fortify` action): its guest army stands at or over the forage limit of `host`'s `territory` with no enemy of either nearby. `player`'s unrest becomes `level` (it rose by `unrest`); `beta` (over the limit): friendliness `host` lost toward `player` for good. Nothing changes on the board |
 | `treaty_broken` | `player`, `with`, `kinds`, `unrest`, `level` | the seat's unrest becomes `level` (it rose by `unrest`); every treaty between `player` and `with` (`kinds`) is over |
 | `reform_unlocked` | `player`, `reason` (`capital`/`defeat`) | none (`nations.defeat_reform`: at the start of `player`'s turn its reform after defeat became available: its capital is lost, or its armies fell to `army_drop` of their start) |
 | `attrition` | `player`, `territory`, `count` | `armies[territory] -= count` (forage ruleset). Where it appears depends on `rules.forage.attrition_timing`: `start_of_turn` (default) in the action that ended the previous turn, just before that player's `turn_started`; `end_of_turn` in the player's own `fortify`/`end_turn` action, before the card draw; `end_of_round` in the last seat's ending action, for every living player in seat order, before the next round's `turn_started` |
