@@ -649,6 +649,23 @@ impl Diplomacy {
             }
             self.rebuild_view();
         }
+        // Standing access: a host's friendliness toward a guest that overstays falls.
+        if after.nations.grievance != before.nations.grievance {
+            let n = self.n;
+            for h in 0..n {
+                for g in 0..n {
+                    let d = after.grievance(h as PlayerId, g as PlayerId) - before.grievance(h as PlayerId, g as PlayerId);
+                    if d <= 0.0 {
+                        continue;
+                    }
+                    if let Some((_, lo, hi, _, _)) = self.target_params(h, g) {
+                        let b = &mut self.beta[h * n + g];
+                        *b = (*b - d).clamp(lo, hi);
+                    }
+                }
+            }
+            self.rebuild_view();
+        }
         let actor = before.current;
         let n_terr = before.owner.len();
         let combat = (0..n_terr).any(|t| {

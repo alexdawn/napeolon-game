@@ -398,6 +398,12 @@ impl Board {
                 | Event::Uprising { territory, by_unit: Some(k), .. } => change(*territory, k, -1),
                 // Logs from 2026-11-28 on say which types boarded.
                 Event::Loaded { from, units: Some(k), .. } => change(*from, k, -1),
+                Event::ArmyExpelled { from, to, units: Some(k), .. } => {
+                    change(*from, k, -1);
+                    if let Some(t) = to {
+                        change(*t, k, 1);
+                    }
+                }
                 _ => {}
             }
         }
@@ -559,6 +565,24 @@ impl Board {
                         if m.get("cavalry").is_some() {
                             m["cavalry"] = Value::from(k[1]);
                             m["artillery"] = Value::from(k[2]);
+                        }
+                    }
+                }
+            }
+            // Standing access: a guest army sent home (or disbanded).
+            Event::ArmyExpelled { marshal, from, to, count, .. } if ok(*from) => {
+                sub(&mut self.armies[*from as usize], *count);
+                match to {
+                    Some(t) if ok(*t) => {
+                        self.armies[*t as usize] += count;
+                        if let Some(m) = self.marshal_mut(*marshal) {
+                            m["territory"] = Value::from(*t);
+                        }
+                    }
+                    _ => {
+                        if let Some(m) = self.marshal_mut(*marshal) {
+                            m["territory"] = Value::Null;
+                            m["units"] = Value::from(0);
                         }
                     }
                 }

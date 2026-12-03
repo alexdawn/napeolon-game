@@ -315,6 +315,15 @@ export function applyEvent(state, ev, warn = defaultWarn) {
       if (inRange(state, ev.to)) state.armies[ev.to] += num(ev.count);
       applyArmyEvent(state, ev);
       break;
+    // Standing access (second diplomacy round): a guest army sent home, or disbanded.
+    case 'army_expelled':
+      if (inRange(state, ev.from)) state.armies[ev.from] -= num(ev.count);
+      if (Number.isInteger(ev.to) && inRange(state, ev.to)) state.armies[ev.to] += num(ev.count);
+      applyArmyEvent(state, ev);
+      break;
+    case 'overstay':
+      if (ensureSeat(state, ev.player)) { state.unrest ||= []; state.unrest[ev.player] = num(ev.level); }
+      break;
     case 'army_battle': case 'marshal_victory': case 'marshal_level': case 'marshal_lost': case 'marshal_placed': case 'army_size':
     case 'embarked': case 'army_landed': case 'marshal_lost_at_sea':
       applyArmyEvent(state, ev);
@@ -643,6 +652,10 @@ export function describeAction(line, namer) {
       case 'subsidy_received': extras.push(`subsidy of ${e.amount ?? '?'} received`); break;
       case 'reform_unlocked': extras.push(`reform after defeat unlocked (${e.reason === 'capital' ? 'capital lost' : 'army broken'})`); break;
       case 'revolt': extras.push(`revolt in ${terr(e.territory)}: ${player(e.rebels)} take it (garrison of ${e.lost ?? '?'} lost)`); break;
+      case 'army_expelled': extras.push(Number.isInteger(e.to)
+        ? `${player(e.player)}'s army ${e.marshal ?? '?'} leaves ${terr(e.from)} for ${terr(e.to)} (access over)`
+        : `${player(e.player)}'s army ${e.marshal ?? '?'} in ${terr(e.from)} disbands (access over)`); break;
+      case 'overstay': extras.push(`${player(e.player)} overstays in ${terr(e.territory)}: unrest +${e.unrest ?? 0} to ${e.level ?? '?'}${e.beta ? `, ${player(e.host)} less friendly` : ''}`); break;
       case 'game_over': extras.push(`game over (${e.reason ?? '?'})`); break;
       default: break;
     }

@@ -266,6 +266,11 @@ fn politics_setup(state: &GameState, sc: &engine::scenario::Scenario) -> Value {
         v["trade_max"] = json!(rn.trade_max);
         v["offer_rounds"] = json!(rn.offer_rounds);
     }
+    if rn.access_stay && rn.diplomacy {
+        v["access_stay"] = json!(true);
+        v["guest_unrest"] = json!(rn.guest_unrest);
+        v["guest_beta"] = json!(rn.guest_beta);
+    }
     v
 }
 

@@ -216,7 +216,7 @@ pub fn friendliness(s: &GameState, p: PlayerId, q: PlayerId, att: Option<&crate:
         Some(pol) if s.rules.nations.relations == engine::politics::Relations::Historical => pol.relation(p, q),
         _ => 0.0,
     };
-    base - s.betrayal_penalty(q)
+    base - s.betrayal_penalty(q) - s.grievance(p, q)
 }
 
 /// Land borders between `p` and `q` (territory pairs).

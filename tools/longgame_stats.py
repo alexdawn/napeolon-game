@@ -38,7 +38,7 @@ def game(path, at):
          "major_turns": Counter(), "peace_num": Counter(), "peace_den": Counter(), "idle": Counter(),
          "idle_front": Counter(), "armies_end": Counter(), "brit_land": Counter(), "brit_won": Counter(),
          "transports": Counter(), "landings": Counter(), "landings_won": Counter(), "embark": Counter(),
-         "lost_at_sea": Counter(), "channel": Counter(), "deals": Counter(), "ag_idle": Counter(), "ag_front": Counter(),
+         "lost_at_sea": Counter(), "channel": Counter(), "deals": Counter(), "stay": Counter(), "ag_idle": Counter(), "ag_front": Counter(),
          "ag_armies": Counter(), "ag_targets": Counter(), "ag_turns": Counter(), "ag_late_targets": Counter(), "ag_late_turns": Counter(), "vp_at": None, "alive_at": None, "agents": []}
     ships = {}
     treaties = {}  # frozenset pair -> until round
@@ -78,6 +78,18 @@ def game(path, at):
                 cur_round = r
                 for e in v["events"]:
                     k = e["kind"]
+                    if k == "army_moved" and owner[e["to"]] != e["player"] and not any(x["kind"] == "conquered" for x in v["events"]):
+                        g["stay"]["stays"] += 1
+                        g["stay"][("stay_by", e["player"])] += 1
+                    elif k == "army_expelled":
+                        g["stay"]["expelled"] += 1
+                        if e.get("to") is None:
+                            g["stay"]["disbanded"] += 1
+                    elif k == "overstay":
+                        g["stay"]["overstay"] += 1
+                        g["stay"]["overstay_unrest"] += e.get("unrest", 0)
+                        if e.get("beta"):
+                            g["stay"]["over_limit"] += 1
                     if k == "conquered":
                         bi = bucket(r)
                         if bi is not None:
@@ -274,6 +286,13 @@ def main():
         dl.update(g["deals"])
     w("offers answered per game, counted per side (accepted/refused): VP leader " + f"{dl[('leader', True)] / G:.2f}/{dl[('leader', False)] / G:.2f}, "
       f"others {dl[('other', True)] / G:.2f}/{dl[('other', False)] / G:.2f}, a side with 7+ VP {dl[('vp7', True)] / G:.2f}/{dl[('vp7', False)] / G:.2f}")
+    st = Counter()
+    for g in games:
+        st.update(g["stay"])
+    if st["stays"] or st["expelled"]:
+        w(f"standing access per game: stays (marches ending as a guest) {st['stays'] / G:.2f} (" + ", ".join(
+            f"{names[q]} {st[('stay_by', q)] / G:.2f}" for q in majors) + f"), overstay turns {st['overstay'] / G:.2f} (over the limit {st['over_limit'] / G:.2f}, unrest {st['overstay_unrest'] / G:.2f}), "
+          f"expelled {st['expelled'] / G:.2f} (disbanded {st['disbanded'] / G:.2f})")
     agents = sorted({a for g in games for a in g["agents"][:len(major)]})
     if len(agents) > 1:
         sc = defaultdict(list)

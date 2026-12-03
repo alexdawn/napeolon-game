@@ -129,6 +129,12 @@ fn apply_typed(s: &mut GameState, e: &Event) {
             change(*from, k, -1);
             change(*to, k, 1);
         }
+        Event::ArmyExpelled { from, to, units: Some(k), .. } => {
+            change(*from, k, -1);
+            if let Some(t) = to {
+                change(*t, k, 1);
+            }
+        }
         Event::ArmyLosses { territory, by_unit: Some(k), .. }
         | Event::Pursuit { territory, by_unit: Some(k), .. }
         | Event::Attrition { territory, by_unit: Some(k), .. }
@@ -236,6 +242,14 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
         }
         // Offers change no board state (payments arrive as `subsidy_received`).
         Event::OfferMade { .. } | Event::OfferAnswered { .. } => {}
+        // Standing access: an expelled guest goes home (or disbands); overstaying raises unrest.
+        Event::ArmyExpelled { from, to, count, .. } => {
+            s.armies[*from as usize] -= count;
+            if let Some(t) = to {
+                s.armies[*t as usize] += count;
+            }
+        }
+        Event::Overstay { player, level, .. } => s.unrest[*player as usize] = *level,
         Event::Revolt { player, rebels, territory, armies, .. } => {
             let t = *territory as usize;
             s.owner[t] = *rebels;
