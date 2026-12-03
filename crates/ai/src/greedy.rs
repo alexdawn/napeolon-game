@@ -483,7 +483,7 @@ impl GreedyAgent {
             .neighbours(t)
             .iter()
             .filter(|&&n| s.owner[n as usize] != me)
-            .map(|&n| self.blitz_score(s, a - 1, n, None).0)
+            .map(|&n| self.blitz_score(s, a.saturating_sub(1), n, None).0)
             .fold(0.0, f64::max);
         let thr = self.total_threat(s, v, t);
         let mut pressure = (thr / (s.armies[t as usize] as f64 + 1.0)).min(3.0);
