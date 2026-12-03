@@ -96,19 +96,7 @@ fn peace_value(s: &GameState, me: PlayerId, q: PlayerId, rounds: u32) -> f64 {
     let others = (0..s.num_players)
         .filter(|&o| o != q && o != me && s.treaties_between(me, o).any(|t| t.kind != TreatyKind::Trade))
         .count() as f64;
-    let v = front - leader + busy - 2.0 * others;
-    // Late in the game peace is worth less (the last rounds decide the game): a positive value
-    // shrinks over the last `LATE_ROUNDS` rounds before the round limit.
-    if v > 0.0 { v * late_factor(s) } else { v }
-}
-
-/// Rounds before the limit over which peace loses its value.
-pub const LATE_ROUNDS: f64 = 10.0;
-
-/// 1 until `LATE_ROUNDS` before the round limit, then falling to 0.2.
-pub fn late_factor(s: &GameState) -> f64 {
-    let left = (s.rules.max_rounds + 1).saturating_sub(s.round) as f64;
-    (left / LATE_ROUNDS).clamp(0.2, 1.0)
+    front - leader + busy - 2.0 * others
 }
 
 /// Uses of military access through `q`'s land for `p`: `q`'s territories next to `p`'s that
