@@ -12,7 +12,7 @@ Spec: the user's brief (long games, AI offer risk, standing access). Runs: `runs
 - [x] Part 2: human seats (`Agent::is_human`, `ActContext::humans`), hopeful offers to AIs only — tested; made rarer (fix2: 1 turn in 4, margin 1, gain 2) after fix1 doubled the refused offers
 - [x] Part 3: engine, agents, prompt, logs, viewer, Godot text, tests; on in the preset (guest_unrest 1, guest_beta 0.05)
 - [x] docs/europe.md, log-format
-- [ ] final measurements (fix4 = final), notes.md, plan.md, test suites
+- [x] final measurements (fix4 = final), notes.md, plan.md, test suites (overflow workspace 26/26, node 78, godot 14)
 
 ## Design decisions
 - Guest units are counted in `armies[t]` of the host's territory (so the viewer's arithmetic and the
