@@ -256,6 +256,10 @@ export function eventText(e, namer) {
     case 'subsidy_received': return `${player(e.player)} received subsidies of ${e.amount}`;
     case 'offer_made': return `${player(e.player)} offered ${player(e.to)} a ${({ peace: 'non-aggression', access: 'military access', trade: 'trade' })[e.deal] ?? e.deal} treaty for ${e.rounds} rounds${e.payment ? ` with ${e.payment} points` : ''}`;
     case 'offer_answered': return `${player(e.player)} ${e.accepted ? 'accepted' : 'rejected'} ${player(e.from)}'s ${e.deal} offer${e.accepted ? ` (until round ${e.until}${e.payment ? `, ${e.payment} points paid` : ''})` : ''}`;
+    case 'army_expelled': return Number.isInteger(e.to)
+      ? `${player(e.player)}'s army ${e.marshal} (${e.count}) had to leave ${terr(e.from)} for ${terr(e.to)}: access over`
+      : `${player(e.player)}'s army ${e.marshal} (${e.count}) in ${terr(e.from)} disbanded: access over`;
+    case 'overstay': return `${player(e.player)}'s army ${e.marshal} overstays in ${player(e.host)}'s ${terr(e.territory)}: unrest +${e.unrest} to ${e.level}${e.beta ? `, ${player(e.host)}'s friendliness −${e.beta}` : ''}`;
     case 'treaty_broken': return `${player(e.player)} broke its treaties with ${player(e.with)} (${(e.kinds || []).join(', ')}); unrest +${e.unrest} to ${e.level}`;
     case 'reform_unlocked': return `${player(e.player)} may now reform after defeat (${e.reason === 'capital' ? 'its capital is lost' : 'its army is broken'})`;
     case 'reformed': return `${player(e.player)} ${e.failed ? 'failed to reform' : 'reformed'}${e.reform ? ` (${e.reform})` : ''} for ${e.cost}${e.militia ? `, +${e.militia} militia` : ''}`;

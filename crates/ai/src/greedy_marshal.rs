@@ -11,6 +11,12 @@
 //!   movement when the nearest target is beyond this turn's reach, otherwise movement until it
 //!   is maxed, then supply.
 //!
+//! - **Stays** (standing access, `nations.access_stay`: `MarchArmy` into a partner's land):
+//!   scored as a move, plus the defence of a partner territory under threat from a power at
+//!   war with us (half the enemy units there, up to the army, more for a victory city); minus
+//!   the overstay cost (`guest_cost`) where nothing threatens it. A guest that overstays gains
+//!   that cost back by leaving, so armies don't linger.
+//!
 //! All of this only runs with the marshal ruleset on.
 
 use crate::greedy::{GreedyAgent, IGNORED_SCORE};
@@ -23,6 +29,25 @@ const MARCH_DISCOUNT: f64 = 0.8;
 pub const LEVEL_SCORE: f64 = 1000.0;
 /// Marches searched for targets.
 const MAX_STEPS: u32 = 6;
+
+/// The cost to `me` of an army standing on `at` with `armies` units there against a forage
+/// limit of `limit` (standing access): nothing on its own land or where the territory is under
+/// threat; else the unrest of overstaying (at or over the limit, a point to appease each) and,
+/// over it, the host's friendliness lost (`guest_beta`, 20 points per 1.0 of friendliness).
+pub(crate) fn guest_cost(s: &GameState, me: engine::PlayerId, at: TerritoryId, armies: u32, limit: u32) -> f64 {
+    if !s.stay_on() || s.owner[at as usize] == me || s.guest_threatened(at, me) {
+        return 0.0;
+    }
+    let r = &s.rules.nations;
+    let mut c = 0.0;
+    if armies >= limit {
+        c += r.guest_unrest as f64;
+    }
+    if armies > limit {
+        c += 20.0 * r.guest_beta;
+    }
+    c
+}
 
 impl GreedyAgent {
     /// Best discounted target value for an army of `attackers` standing on `at`, and the steps
@@ -53,7 +78,8 @@ impl GreedyAgent {
         }
         let (mut best, mut nearest) = (0.0f64, u32::MAX);
         for e in 0..n {
-            if s.owner[e] == me {
+            // Not a target: own land, or a power at peace with us through the next round.
+            if s.owner[e] == me || s.safe_from(me, s.owner[e]) {
                 continue;
             }
             let steps = s.map.neighbours(e as TerritoryId).iter().map(|&m| dist[m as usize]).min().unwrap_or(u32::MAX);
@@ -75,6 +101,9 @@ impl GreedyAgent {
         let m = s.marshals.get(marshal as usize)?;
         let from = m.territory?;
         let attackers = s.march_attackers(marshal);
+        if s.can_stay(s.current, to) {
+            return self.stay_score(s, marshal, to);
+        }
         if s.owner[to as usize] != s.current {
             if s.battles_on() && self.cfg.retreat_odds {
                 // Battle ruleset: judge the battle greedy will actually fight, with the armies
@@ -96,7 +125,45 @@ impl GreedyAgent {
         let (there, _) = self.march_value(s, to, k);
         // Attrition at the destination (the army and its train arrive) against relief at the
         // origin: a starving army with nothing in reach still moves to fresh territory.
-        let gain = there - here - self.cfg.loss_cost * crate::marshal_util::march_attrition_delta(s, marshal, to) as f64;
+        let gain = there - here - self.cfg.loss_cost * crate::marshal_util::march_attrition_delta(s, marshal, to) as f64
+            + guest_cost(s, s.current, from, s.armies[from as usize], s.forage_limit(from));
+        (gain > 1e-9).then_some(gain)
+    }
+
+    /// Score of a stay (standing access): a move into a partner's territory `to`.
+    fn stay_score(&self, s: &GameState, marshal: MarshalId, to: TerritoryId) -> Option<f64> {
+        let m = s.marshals.get(marshal as usize)?;
+        let from = m.territory?;
+        let me = s.current;
+        let movers = s.march_attackers(marshal);
+        let k = s.commit_kinds(marshal, movers);
+        let (here, _) = self.march_value(s, from, k);
+        let (there, _) = self.march_value(s, to, k);
+        // Defence: a partner's territory next to a power at war with us, which outnumbers the
+        // host there.
+        let host = s.owner[to as usize];
+        let enemy: u32 = s
+            .map
+            .neighbours(to)
+            .iter()
+            .filter(|&&u| {
+                let q = s.owner[u as usize];
+                q != me && q != host && !s.is_minor(q) && !s.safe_from(me, q) && !s.safe_from(host, q)
+            })
+            .map(|&u| s.armies[u as usize])
+            .sum();
+        let held = s.own_units_at(to);
+        let defence = if enemy > held {
+            let vp = if s.vp_cities().contains(&to) { 1.5 } else { 1.0 };
+            0.5 * vp * (enemy - held).min(movers) as f64
+        } else {
+            0.0
+        };
+        let train = s.train(m);
+        let cost_there = guest_cost(s, me, to, s.armies[to as usize] + movers, s.forage_limit(to) + train);
+        let cost_here = guest_cost(s, me, from, s.armies[from as usize], s.forage_limit(from));
+        let gain = there - here + defence - cost_there + cost_here
+            - self.cfg.loss_cost * crate::marshal_util::march_attrition_delta(s, marshal, to) as f64;
         (gain > 1e-9).then_some(gain)
     }
 

@@ -90,11 +90,12 @@ pub struct WolfAgent {
     cfg: WolfConfig,
     /// Public attitudes, when this seat plays by them (see `blitz_value`).
     att: Option<std::sync::Arc<crate::attitudes::AttitudeView>>,
+    humans: u32,
 }
 
 impl WolfAgent {
     pub fn new(cfg: WolfConfig) -> Self {
-        WolfAgent { cfg, att: None }
+        WolfAgent { cfg, att: None, humans: 0 }
     }
 }
 
@@ -359,10 +360,11 @@ impl Agent for WolfAgent {
     fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
         let s = obs.state;
         self.att = ctx.attitudes.clone();
+        self.humans = ctx.humans;
         if let Some(t) = best_trade(s, legal) {
             return Decision::new(t);
         }
-        if let Some(r) = crate::util::scenario_action(s, legal, self.att.as_deref()).or_else(|| crate::util::liberate_action(s, legal)) {
+        if let Some(r) = crate::util::scenario_action(s, legal, self.att.as_deref(), self.humans).or_else(|| crate::util::liberate_action(s, legal)) {
             return Decision::new(r);
         }
         // Marshal ruleset (our extension): armies attack when they're likely to win, preferring

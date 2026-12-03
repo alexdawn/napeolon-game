@@ -589,7 +589,9 @@ impl RulesConfig {
     /// (+3). City-only recruiting stays an option (`docs/europe.md`, "Economy"). Since phase 4
     /// the treasury is on (no cap): an unspent pool can be banked for later turns. Since the
     /// balance round: fortresses, scaled province income (5 points a unit), and every nation
-    /// mechanic of phase 5b plus treaties (`docs/europe.md`, "Balance round").
+    /// mechanic of phase 5b plus treaties (`docs/europe.md`, "Balance round"); since the
+    /// diplomacy rounds offers, breakable treaties, general subsidies, passive unrest and
+    /// standing access (`docs/europe.md`, "Diplomacy", "Standing access").
     /// `napoleonic-europe-short`, `-middle` (the same as the plain name) and `-total` pick the
     /// game length (`GameLength`).
     pub fn preset(name: &str) -> Option<RulesConfig> {
@@ -638,6 +640,12 @@ impl RulesConfig {
                 breakable: true,
                 diplomacy: true,
                 trade_income: 0,
+                // Second diplomacy round: armies may stand in a partner's land (guests);
+                // overstaying unthreatened costs unrest 1 and 0.05 of the host's friendliness
+                // a turn (`docs/europe.md`, "Standing access").
+                access_stay: true,
+                guest_unrest: 1,
+                guest_beta: 0.05,
                 ..Default::default()
             },
             ..Default::default()

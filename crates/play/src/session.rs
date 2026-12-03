@@ -280,6 +280,9 @@ impl Agent for HumanAgent {
     fn kind(&self) -> &'static str {
         "human"
     }
+    fn is_human(&self) -> bool {
+        true
+    }
     fn config(&self) -> Value {
         json!({"name": self.name})
     }

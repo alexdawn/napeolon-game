@@ -8,7 +8,7 @@
 // snapshot (positions between turn ends come from events, unit counts may lag).
 
 export const ARMY_ICON = '⚔';
-export const ARMY_EVENT_KINDS = new Set(['army_moved', 'army_battle', 'marshal_victory', 'marshal_level', 'marshal_lost', 'marshal_placed', 'army_size', 'embarked', 'army_landed', 'marshal_lost_at_sea']);
+export const ARMY_EVENT_KINDS = new Set(['army_moved', 'army_battle', 'marshal_victory', 'marshal_level', 'marshal_lost', 'marshal_placed', 'army_size', 'embarked', 'army_landed', 'marshal_lost_at_sea', 'army_expelled']);
 
 function num(x) {
   const n = Number(x);
@@ -52,6 +52,13 @@ export function applyArmyEvent(state, ev) {
         // Unit types: the army's composition after the move; untyped logs keep infantry only.
         if (Array.isArray(ev.units)) { m.cavalry = num(ev.units[1]); m.artillery = num(ev.units[2]); }
         else { m.cavalry = Math.min(m.cavalry || 0, m.units); m.artillery = Math.min(m.artillery || 0, m.units - m.cavalry); }
+      }
+      break;
+    // Standing access: a guest army sent home (or disbanded, `to` absent).
+    case 'army_expelled':
+      if (m) {
+        if (Number.isInteger(ev.to)) m.territory = ev.to;
+        else { m.territory = null; m.units = 0; m.cavalry = 0; m.artillery = 0; }
       }
       break;
     case 'marshal_placed':

@@ -54,7 +54,10 @@ fn target_distance(s: &GameState, attackers: u32, rule: &dyn TargetRule) -> Vec<
     let mut queue = Vec::new();
     if attackers > 0 {
         for t in s.owned_by(me) {
-            let near = s.map.neighbours(t).iter().any(|&e| s.owner[e as usize] != me && rule(s, attackers, e).is_some());
+            // Not toward powers at peace with us through the next round (no target there).
+            let near = s.map.neighbours(t).iter().any(|&e| {
+                s.owner[e as usize] != me && !s.safe_from(me, s.owner[e as usize]) && rule(s, attackers, e).is_some()
+            });
             if near {
                 dist[t as usize] = 0;
                 queue.push(t);
@@ -88,7 +91,8 @@ pub fn army_action(s: &GameState, legal: &[Action], rule: impl TargetRule) -> Op
         let from = m.territory.unwrap();
         let attackers = s.march_attackers(m.id);
         for &to in s.map.neighbours(from) {
-            if s.owner[to as usize] == me {
+            // Own land, or land it may not attack (a march there would be a guest's stay).
+            if s.owner[to as usize] == me || s.attack_blocked(me, to) || s.can_stay(me, to) {
                 continue;
             }
             if let Some(score) = rule(s, attackers, to) {

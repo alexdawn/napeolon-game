@@ -447,6 +447,12 @@ impl Board {
                 | Event::Uprising { territory, by_unit: Some(k), .. } => change(*territory, k, -1),
                 // Logs from 2026-11-28 on say which types boarded.
                 Event::Loaded { from, units: Some(k), .. } => change(*from, k, -1),
+                Event::ArmyExpelled { from, to, units: Some(k), .. } => {
+                    change(*from, k, -1);
+                    if let Some(t) = to {
+                        change(*t, k, 1);
+                    }
+                }
                 _ => {}
             }
         }
@@ -622,6 +628,24 @@ impl Board {
                         if m.get("cavalry").is_some() {
                             m["cavalry"] = Value::from(k[1]);
                             m["artillery"] = Value::from(k[2]);
+                        }
+                    }
+                }
+            }
+            // Standing access: a guest army sent home (or disbanded).
+            Event::ArmyExpelled { marshal, from, to, count, .. } if ok(*from) => {
+                sub(&mut self.armies[*from as usize], *count);
+                match to {
+                    Some(t) if ok(*t) => {
+                        self.armies[*t as usize] += count;
+                        if let Some(m) = self.marshal_mut(*marshal) {
+                            m["territory"] = Value::from(*t);
+                        }
+                    }
+                    _ => {
+                        if let Some(m) = self.marshal_mut(*marshal) {
+                            m["territory"] = Value::Null;
+                            m["units"] = Value::from(0);
                         }
                     }
                 }
@@ -1315,6 +1339,46 @@ mod tests {
     /// A fresh Europe log with every phase 5b nation option on: the replay knows every event
     /// kind (uprisings, liberations, subsidies, reforms after defeat), its turn ends match, and
     /// the board follows the engine re-simulating the game.
+    /// Standing access (second diplomacy round, in the preset): guests marching into partner
+    /// land, overstays and expulsions replay like the engine, with descriptions.
+    #[test]
+    fn standing_access_log_replays() {
+        use arena::{job_paths, run_tournament, schedule, NamedMap, TournamentSpec};
+        let path = root().join("maps/europe-naval.json");
+        let map = Arc::new(Map::load(&path).unwrap());
+        let dir = std::env::temp_dir().join(format!("godot-stay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let spec = TournamentSpec {
+            maps: vec![NamedMap { file: path.to_string_lossy().into(), map }],
+            agents: vec![ai::AgentSpec::parse("greedy").unwrap()],
+            players: 7,
+            deals: 6,
+            seed: 11,
+            rules: Arc::new(RulesConfig::parse_arg(r#"{"preset": "napoleonic-europe", "max_rounds": 24}"#).unwrap()),
+            log_dir: Some(dir.clone()),
+            trace: false,
+            resume: false,
+        };
+        let jobs = schedule(&spec);
+        let mut expelled = 0;
+        for job in jobs.iter().take(6) {
+            run_tournament(&spec, std::slice::from_ref(job)).unwrap();
+            let (log, _) = job_paths(&spec, &dir, job);
+            let text = arena::read_log(&log).unwrap();
+            let r = Replay::open(&log, None, Some(&root())).unwrap();
+            assert!(r.warnings.iter().all(|w| !w.contains("not known")), "{:?}", r.warnings);
+            assert_eq!(r.turn_ends_mismatched, 0, "{:?}", r.warnings);
+            let sim = resimulate(&text, &r.map_path).unwrap();
+            assert_matches_engine(&r, &sim, "standing access log");
+            for st in r.steps.iter().filter(|st| st.parsed.iter().flatten().any(|e| matches!(e, engine::Event::ArmyExpelled { .. }))) {
+                expelled += 1;
+                assert!(crate::describe::describe(st, &r).contains("access over"));
+            }
+        }
+        assert!(expelled > 0, "no guest was expelled in six games");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn nation_mechanics_log_replays() {
         use arena::{job_paths, run_tournament, schedule, NamedMap, TournamentSpec};

@@ -46,6 +46,9 @@ pub struct ActContext {
     /// Public attitudes, given only to seats that play by them (`attitudes::Role::Ai`).
     /// `None` means play as without attitudes.
     pub attitudes: Option<std::sync::Arc<attitudes::AttitudeView>>,
+    /// Seats played by humans (bit per seat; `Agent::is_human`), set by the match driver.
+    /// AIs make only offers a human would find reasonable to these seats (`diplomacy`).
+    pub humans: u32,
 }
 
 pub struct Decision {
@@ -114,6 +117,12 @@ pub trait Agent: Send {
     /// The seat's attitude role (`attitudes::AttitudeAgent` sets it), if any.
     fn attitude_role(&self) -> Option<&attitudes::Role> {
         None
+    }
+    /// Is this seat a human (the play server's human seats), or an agent standing in for one
+    /// (an attitude role `human=...`)? The match driver passes the human seats to every agent
+    /// (`ActContext::humans`).
+    fn is_human(&self) -> bool {
+        matches!(self.attitude_role(), Some(attitudes::Role::Human(..)))
     }
 }
 

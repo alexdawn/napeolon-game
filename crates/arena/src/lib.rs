@@ -105,7 +105,10 @@ pub fn play_match(
         write_line(w, &setup)?;
     }
 
-    let ctx = ActContext { trace: trace && log.is_some(), ..Default::default() };
+    // Human seats (the play server's, or stand-ins with an attitude role `human=...`): AIs
+    // make them only reasonable offers.
+    let humans = agents.iter().enumerate().filter(|(_, a)| a.is_human()).fold(0u32, |m, (i, _)| m | (1u32 << i));
+    let ctx = ActContext { trace: trace && log.is_some(), humans, ..Default::default() };
     // Attitudes (docs/attitudes.md): a tracker only if some seat has a role, so default play
     // is unchanged.
     let roles: Vec<Option<ai::attitudes::Role>> = agents.iter().map(|a| a.attitude_role().cloned()).collect();
@@ -262,6 +265,11 @@ fn politics_setup(state: &GameState, sc: &engine::scenario::Scenario) -> Value {
         v["trade_income"] = json!(rn.trade_income);
         v["trade_max"] = json!(rn.trade_max);
         v["offer_rounds"] = json!(rn.offer_rounds);
+    }
+    if rn.access_stay && rn.diplomacy {
+        v["access_stay"] = json!(true);
+        v["guest_unrest"] = json!(rn.guest_unrest);
+        v["guest_beta"] = json!(rn.guest_beta);
     }
     v
 }

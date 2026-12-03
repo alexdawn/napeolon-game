@@ -232,6 +232,20 @@ impl Node {
 /// cost of losing one army, so on the same scale as its territory values).
 pub const ARMY_SCORE: f64 = 0.15;
 
+fn is_naval(a: &Action) -> bool {
+    matches!(
+        a,
+        Action::Build { .. }
+            | Action::Load { .. }
+            | Action::MoveShip { .. }
+            | Action::Unload { .. }
+            | Action::MoveGroup { .. }
+            | Action::UnloadGroup { .. }
+            | Action::Embark { .. }
+            | Action::JoinGroup { .. }
+    )
+}
+
 fn is_trade(a: &Action) -> bool {
     matches!(a, Action::TradeCards { .. })
 }
@@ -346,11 +360,21 @@ impl MctsAgent {
         // placing is allowed) is offered besides the full-pool placements.
         let garrison = if trade.is_none() { crate::util::uprising_garrison_action(s, scratch) } else { None };
         // Diplomacy: the heuristic's offer, subsidy and treaty break (or none of them).
-        let offer = if trade.is_none() { crate::diplomacy::propose_action(s, scratch, None) } else { None };
+        let offer = if trade.is_none() { crate::diplomacy::propose_action(s, scratch, None, self.greedy.humans) } else { None };
         let breaking = self.greedy.break_action(s, scratch);
         let subsidy = if trade.is_none() { crate::util::subsidy_action(s, scratch, None) } else { None };
         if let Some(a) = subsidy.filter(|a| !scratch.contains(a)) {
             out.push(a);
+        }
+        // Naval actions: those greedy's naval play and landing plans consider (they score above
+        // `IGNORED_SCORE`), group joins included. Unfiltered, the search bought transports it
+        // never used (15 a game) and sailed armies without escort.
+        let naval: Vec<Action> = scratch.iter().copied().filter(is_naval).collect();
+        let mut naval_keep: Vec<Action> = Vec::new();
+        if !naval.is_empty() {
+            let mut sc = Vec::new();
+            self.greedy.score_actions(s, &naval, &mut sc);
+            naval_keep.extend(sc.iter().filter(|x| x.1 > crate::greedy::IGNORED_SCORE).map(|x| x.0));
         }
         for &a in scratch.iter() {
             // Uprisings: liberating rebels who side with us is free, whatever the odds.
@@ -371,12 +395,17 @@ impl MctsAgent {
                     count == s.armies[from as usize] - 1 && !is_border(s, from) && is_border(s, to)
                 }
                 Action::EndAttack | Action::EndTurn | Action::Occupy { .. } => true,
-                // Naval actions are kept unfiltered for now.
-                Action::Build { .. } | Action::Load { .. } | Action::MoveShip { .. } | Action::Unload { .. } => true,
-                // Phase 4: group moves and landings, embarking (joins, splits and typed loads
-                // are left to the rollout policy).
-                Action::MoveGroup { .. } | Action::UnloadGroup { .. } | Action::Embark { .. } => true,
-                Action::LoadUnits { .. } | Action::JoinGroup { .. } | Action::SplitShip { .. } => false,
+                // Naval actions: greedy's choices (above); typed loads and splits are left to
+                // the rollout policy.
+                Action::Build { .. }
+                | Action::Load { .. }
+                | Action::MoveShip { .. }
+                | Action::Unload { .. }
+                | Action::MoveGroup { .. }
+                | Action::UnloadGroup { .. }
+                | Action::Embark { .. }
+                | Action::JoinGroup { .. } => naval_keep.contains(&a),
+                Action::LoadUnits { .. } | Action::SplitShip { .. } => false,
                 // Treasury: offered, so the search can decide when to save.
                 Action::Bank => true,
                 // Marshal actions: marches greedy finds useful (attacks it would make, steps
@@ -947,6 +976,7 @@ impl Agent for MctsAgent {
         self.reuse = None;
     }
     fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
+        self.greedy.humans = ctx.humans;
         // Offers: answered by the heuristic rule, without search.
         if obs.state.phase == Phase::Respond {
             if let Some(a) = crate::diplomacy::respond_action(obs.state, legal, ctx.attitudes.as_deref()) {
