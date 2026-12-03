@@ -357,6 +357,18 @@ transports). Shown now (details in `docs/godot-plan.md`, "Balance-round merge"):
   `strategy.gdextension`, a Windows preset.
 - Animation tweens; dice animation in the battle panel; defender prompts (engine gap).
 
+## Check status (2026-12-03, the diplomacy screen, at a23f6a7)
+
+- `cargo test --release -p strategy-godot`: 22 pass (new: board treaties against the engine in
+  `diplomacy_log_replays`, `march_through_game_found`).
+- `cargo test --release -p play`: all pass (new: `diplomacy.powers`, `parse_rules` on a preset's
+  full rules).
+- `tools/godot_check.sh`: 240 + 213 + 157 checks pass (new: the diplomacy section, 55 checks).
+  On master after the godot merge (e24c976): 240 + 213 + 102.
+- `node --test viewer/test/`: 78 pass, 3 skipped.
+- `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true cargo test --release --workspace`: passes (also on
+  master at e24c976).
+
 ## Check status (2026-12-02, after the balance-round merge)
 
 - `cargo test --release -p strategy-godot`: 20 pass (new: `balance_round_fields`; the Europe
