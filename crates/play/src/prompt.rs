@@ -952,6 +952,7 @@ mod tests {
         r.nations.diplomacy = true;
         r.nations.breakable = true;
         r.nations.subsidies_general = true;
+        r.nations.access_stay = true;
         let rules = Arc::new(r);
         let mut s = GameState::new(map, rules, n, 3);
         let mut dice = RngDice::for_game(3);
@@ -965,7 +966,13 @@ mod tests {
             // typed raises, marshals and battles).
             let dip = |a: &Action| {
                 matches!(a, Action::Offer { .. } | Action::Respond { .. } | Action::BreakTreaty { .. } | Action::MarchThrough { .. } | Action::Subsidy { .. })
+                    || matches!(a, Action::MarchArmy { to, .. } if s.can_stay(s.current, *to))
             };
+            // Standing access: every guest listed is a guest, of the right seat.
+            for g in d.guests.iter().chain(d.hosted.iter()) {
+                assert!(s.is_guest(&s.marshals[g.marshal as usize]));
+                assert!(g.owner == seat || g.host == seat);
+            }
             let all: Vec<Action> = p.all_actions().into_iter().filter(|a| dip(a)).collect();
             let set: HashSet<Action> = all.iter().copied().collect();
             for a in &all {

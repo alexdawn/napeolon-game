@@ -16,11 +16,11 @@ pub const TRADE_FRIENDLINESS: f64 = 0.1;
 pub const PROPOSE_MARGIN: f64 = 1.0;
 /// A hopeful offer to another AI (one it may refuse): the deal may be worth this much less
 /// than nothing to the responder by the proposer's reckoning.
-pub const HOPE_MARGIN: f64 = 1.5;
+pub const HOPE_MARGIN: f64 = 1.0;
 /// ... and the proposer must value it this much more than its best sure offer.
-pub const HOPE_GAIN: f64 = 1.0;
+pub const HOPE_GAIN: f64 = 2.0;
 /// Hopeful offers are tried on about one turn in this many where one is on the table.
-pub const HOPE_EVERY: u64 = 2;
+pub const HOPE_EVERY: u64 = 4;
 
 /// Units of `p` standing next to territory of `q` (garrisons and armies on `p`'s side of
 /// their common border).
@@ -177,7 +177,7 @@ pub fn respond_action(s: &GameState, legal: &[Action], att: Option<&AttitudeView
 /// The offer an agent makes this turn, if any (at most one a turn, in the reinforce phase):
 /// the deal of most value to it that the other side would accept (by the same rule, which is
 /// public), without a payment if possible, else with a quarter of the pool as a sweetener.
-/// To another AI it sometimes tries its luck instead (offer risk): on about every other turn,
+/// To another AI it sometimes tries its luck instead (offer risk): on about one turn in four,
 /// a deal worth `HOPE_GAIN` more to it than its best sure one that the responder might still
 /// take (`hopeful`), which may be refused. To a human seat (`humans`, bit per seat) only offers
 /// reasonable on their own merits (`reasonable_for_human`): never a risky or lopsided ask.
@@ -295,4 +295,53 @@ pub fn break_cost(s: &GameState, me: PlayerId, q: PlayerId) -> f64 {
     // The partner can hit back: its units on the common front.
     let counter = 0.3 * front_units(s, q, me) as f64;
     r.break_unrest as f64 + 20.0 * r.break_beta + trade + revolt + counter
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::greedy::{GreedyAgent, GreedyConfig};
+    use engine::{Map, RngDice, RulesConfig};
+    use std::sync::Arc;
+
+    /// Offer risk: to other AIs, greedy sometimes asks for more than the public rule grants (and
+    /// is refused); to human seats only offers good for them on their own merits.
+    #[test]
+    fn hopeful_offers_go_to_ais_only() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../maps/europe-naval.json");
+        let map = Arc::new(Map::load(std::path::Path::new(path)).unwrap());
+        let n = map.scenario(Some("1805")).unwrap().seats() as u8;
+        let rules = Arc::new(RulesConfig::preset("napoleonic-europe").unwrap());
+        let g = GreedyAgent::new(GreedyConfig::default());
+        let (mut hopeful, mut to_humans) = (0, 0);
+        for seed in 0..16u64 {
+            let mut s = GameState::new(map.clone(), rules.clone(), n, seed);
+            let mut dice = RngDice::for_game(seed);
+            while !s.is_over() && s.round < 30 {
+                let legal = s.legal_actions();
+                if s.phase == Phase::Reinforce && s.nations.offered == 0 {
+                    if let Some(Action::Offer { to, deal, rounds, payment }) = propose_action(&s, &legal, None, 0) {
+                        let o = Offer { from: s.current, to, deal, rounds, payment, round: s.round };
+                        if !accepts(&s, to, &o, None) {
+                            hopeful += 1;
+                            assert!(hopeful_ok(&s, &o), "a hopeful offer is a modest ask");
+                        }
+                    }
+                    if let Some(Action::Offer { to, deal, rounds, payment }) = propose_action(&s, &legal, None, u32::MAX) {
+                        let o = Offer { from: s.current, to, deal, rounds, payment, round: s.round };
+                        assert!(reasonable_for_human(&s, &o, None), "only reasonable offers to humans");
+                        to_humans += 1;
+                    }
+                }
+                let a = g.choose(&s, &legal);
+                s.apply(a, &mut dice, &mut ()).unwrap();
+            }
+        }
+        assert!(hopeful > 0, "no hopeful offers in 16 games ({to_humans} sure ones)");
+        assert!(to_humans > 0, "no offers to humans at all");
+    }
+
+    fn hopeful_ok(s: &GameState, o: &Offer) -> bool {
+        hopeful(s, o, None)
+    }
 }
