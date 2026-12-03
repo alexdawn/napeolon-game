@@ -947,7 +947,7 @@ impl Prompt {
                         continue;
                     }
                     let to: Vec<TerritoryId> =
-                        s.map.neighbours(from).iter().copied().filter(|&t| s.owner[t as usize] != p && !s.at_peace(p, s.owner[t as usize])).collect();
+                        s.map.neighbours(from).iter().copied().filter(|&t| s.owner[t as usize] != p && !s.attack_blocked(p, t)).collect();
                     if !to.is_empty() {
                         out.attack.push(AttackFrom { from, to, max_dice: a.min(3) as u8, units: a });
                     }
