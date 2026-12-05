@@ -200,6 +200,8 @@ func _ready() -> void:
 		var e := start_fork(f.log_path, int(f.action_index), int(f.seat), str(f.get("name", "You")))
 		if e != "":
 			status.text = "Could not retry: " + e
+		elif f.get("saved", false):
+			saved_steps = int(f.action_index)
 	var args := ReplayScript._args()
 	if args.has("screenshot") and session:
 		set_speed(SPEEDS.size() - 1)
@@ -4109,8 +4111,12 @@ func go_main_menu() -> void:
 
 
 func saves_dir() -> String:
+	return saves_dir_for(root_dir)
+
+
+static func saves_dir_for(root: String) -> String:
 	var d := OS.get_environment("STRATEGY_SAVES")
-	return d if d != "" else root_dir.path_join("runs/saves")
+	return d if d != "" else root.path_join("runs/saves")
 
 
 ## Save: a copy of the game's log so far (the session writes it as the game goes) and a line in
@@ -4168,9 +4174,13 @@ func _human_name(seat: int) -> String:
 
 ## Saves, newest first: [{key, path, actions, seat, name, label, when}] (missing files dropped).
 func list_saves() -> Array:
+	return list_saves_in(saves_dir())
+
+
+static func list_saves_in(dir: String) -> Array:
 	var cfg := ConfigFile.new()
 	var out := []
-	if cfg.load(saves_cfg()) != OK:
+	if cfg.load(dir.path_join("saves.cfg")) != OK:
 		return out
 	for key in cfg.get_sections():
 		var path := str(cfg.get_value(key, "path", ""))
