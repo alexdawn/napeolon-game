@@ -20,4 +20,4 @@ arena-main + europe-naval-main.json), batch1 (p4 + isolations, arena-p4).
 - [x] difficulty labels in naval_maps.py; play list_maps / session seats / godot options nation_info
 - [x] long games
 - [x] tests fixed (balance.rs, scenario.rs), new tests (rules3.rs, play scripted.rs); docs written
-- [ ] final suites: ovf workspace, viewer node tests, strategy-godot
+- [x] final suites: ovf workspace, viewer node tests (82 pass, 3 skipped), strategy-godot (standing_access_log_replays now plays up to 16 games to find an expulsion)

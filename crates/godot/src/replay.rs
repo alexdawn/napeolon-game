@@ -1378,7 +1378,7 @@ mod tests {
             maps: vec![NamedMap { file: path.to_string_lossy().into(), map }],
             agents: vec![ai::AgentSpec::parse("greedy").unwrap()],
             players: 7,
-            deals: 6,
+            deals: 16,
             seed: 11,
             rules: Arc::new(RulesConfig::parse_arg(r#"{"preset": "napoleonic-europe", "max_rounds": 24}"#).unwrap()),
             log_dir: Some(dir.clone()),
@@ -1387,7 +1387,12 @@ mod tests {
         };
         let jobs = schedule(&spec);
         let mut expelled = 0;
-        for job in jobs.iter().take(6) {
+        // Games until one has an expulsion (at most 16: with the preset round 4 battle values
+        // the first six seeds have none).
+        for job in jobs.iter().take(16) {
+            if expelled > 0 {
+                break;
+            }
             run_tournament(&spec, std::slice::from_ref(job)).unwrap();
             let (log, _) = job_paths(&spec, &dir, job);
             let text = arena::read_log(&log).unwrap();
@@ -1401,7 +1406,7 @@ mod tests {
                 assert!(crate::describe::describe(st, &r).contains("access over"));
             }
         }
-        assert!(expelled > 0, "no guest was expelled in six games");
+        assert!(expelled > 0, "no guest was expelled in 16 games");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
