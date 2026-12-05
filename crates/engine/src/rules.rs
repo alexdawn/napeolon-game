@@ -627,7 +627,8 @@ impl RulesConfig {
     /// balance round: fortresses, scaled province income (5 points a unit), and every nation
     /// mechanic of phase 5b plus treaties (`docs/europe.md`, "Balance round"); since the
     /// diplomacy rounds offers, breakable treaties, general subsidies, passive unrest and
-    /// standing access (`docs/europe.md`, "Diplomacy", "Standing access").
+    /// standing access (`docs/europe.md`, "Diplomacy", "Standing access"); since the battle
+    /// rules round garrison battles (`battles.garrison`, `docs/europe.md`, "Battle rules").
     /// `napoleonic-europe-short`, `-middle` (the same as the plain name) and `-total` pick the
     /// game length (`GameLength`).
     pub fn preset(name: &str) -> Option<RulesConfig> {
@@ -646,7 +647,9 @@ impl RulesConfig {
             naval: NavalRules { transport_capacity: 3, ..Default::default() },
             forage: ForageRules { enabled: true, ..Default::default() },
             marshals: MarshalRules { enabled: true, dead_stay_dead: true, ..Default::default() },
-            battles: BattleRules { enabled: true, ..Default::default() },
+            // Battle rules round: garrison attacks are army battles (`docs/europe.md`,
+            // "Battle rules").
+            battles: BattleRules { enabled: true, garrison: true, ..Default::default() },
             units: UnitRules { enabled: true, ..Default::default() },
             scenario_rules: ScenarioRules {
                 length: Some(length),
