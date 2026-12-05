@@ -255,11 +255,15 @@ export function eventText(e, namer) {
     case 'subsidy': return `${player(e.player)} paid a subsidy of ${e.amount} to ${player(e.to)}`;
     case 'subsidy_received': return `${player(e.player)} received subsidies of ${e.amount}`;
     case 'offer_made': return `${player(e.player)} offered ${player(e.to)} a ${({ peace: 'non-aggression', access: 'military access', trade: 'trade' })[e.deal] ?? e.deal} treaty for ${e.rounds} rounds${e.payment ? ` with ${e.payment} points` : ''}`;
-    case 'offer_answered': return `${player(e.player)} ${e.accepted ? 'accepted' : 'rejected'} ${player(e.from)}'s ${e.deal} offer${e.accepted ? ` (until round ${e.until}${e.payment ? `, ${e.payment} points paid` : ''})` : ''}`;
+    case 'offer_answered': return `${player(e.player)} ${e.accepted ? 'accepted' : 'rejected'} ${player(e.from)}'s ${e.deal} ${e.counter ? 'counter' : 'offer'}${e.accepted ? ` (until round ${e.until}${e.payment ? `, ${e.payment} points paid` : ''})` : ''}`;
     case 'army_expelled': return Number.isInteger(e.to)
       ? `${player(e.player)}'s army ${e.marshal} (${e.count}) had to leave ${terr(e.from)} for ${terr(e.to)}: access over`
       : `${player(e.player)}'s army ${e.marshal} (${e.count}) in ${terr(e.from)} disbanded: access over`;
-    case 'overstay': return `${player(e.player)}'s army ${e.marshal} overstays in ${player(e.host)}'s ${terr(e.territory)}: unrest +${e.unrest} to ${e.level}${e.beta ? `, ${player(e.host)}'s friendliness −${e.beta}` : ''}`;
+    case 'overstay': return `${player(e.player)}'s army ${e.marshal} overstays in ${player(e.host)}'s ${terr(e.territory)}: ${e.host_unrest ? `${player(e.host)}'s ` : ''}unrest +${e.unrest} to ${e.level}${e.beta ? `, ${player(e.host)}'s friendliness −${e.beta}` : ''}`;
+    case 'offer_countered': return `${player(e.player)} countered ${player(e.to)}'s offer: a ${({ peace: 'non-aggression', access: 'military access', trade: 'trade' })[e.deal] ?? e.deal} treaty for ${e.rounds} rounds${e.payment ? ` with ${e.payment} points from ${player(e.to)}` : ''}`;
+    case 'access_lost': return `${player(e.player)}'s access to ${player(e.host)} ended: army ${e.marshal} in ${terr(e.territory)} must leave or stay regardless`;
+    case 'stayed_regardless': return `${player(e.player)}'s army ${e.marshal} stayed in ${player(e.host)}'s ${terr(e.territory)} regardless: ${e.won ? 'took it' : 'destroyed'} (lost ${(e.attacker_losses || []).reduce((x, y) => x + y, 0)}, killed ${(e.defender_losses || []).reduce((x, y) => x + y, 0)})`;
+    case 'marshal_rookie': return `${e.name} takes command of ${player(e.player)}'s army ${e.marshal} (a rookie)`;
     case 'treaty_broken': return `${player(e.player)} broke its treaties with ${player(e.with)} (${(e.kinds || []).join(', ')}); unrest +${e.unrest} to ${e.level}`;
     case 'reform_unlocked': return `${player(e.player)} may now reform after defeat (${e.reason === 'capital' ? 'its capital is lost' : 'its army is broken'})`;
     case 'reformed': return `${player(e.player)} ${e.failed ? 'failed to reform' : 'reformed'}${e.reform ? ` (${e.reform})` : ''} for ${e.cost}${e.militia ? `, +${e.militia} militia` : ''}`;

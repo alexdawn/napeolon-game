@@ -3025,16 +3025,17 @@ impl GameState {
         let m = &mut self.marshals[id as usize];
         m.wins += 1;
         let room = (mmax - m.movement.min(mmax)) + (smax - m.supply.min(smax));
-        let level = m.wins % r.level_wins.max(1) == 0;
-        if level && ((m.pending + m.earned) as u32) < room as u32 {
+        let level = m.wins % r.level_wins.max(1) == 0 && ((m.pending + m.earned) as u32) < room as u32;
+        if level {
             if r.level_after_turn {
                 m.earned += 1;
             } else {
                 m.pending += 1;
             }
         }
+        let no_level = !level;
         let (player, marshal) = (m.owner, m.id);
-        sink.emit(|| Event::MarshalVictory { player, marshal });
+        sink.emit(|| Event::MarshalVictory { player, marshal, no_level });
     }
 
     /// `MarchArmy`: a move into an own territory, or an attack to the end into an enemy one.

@@ -204,8 +204,15 @@ pub enum Event {
     /// After a `battle` in which an army took part: the attacking and defending marshals (if
     /// any) and whether the attacker took the territory. Informational.
     ArmyBattle { attacker: Option<MarshalId>, defender: Option<MarshalId>, attacker_won: bool },
-    /// A marshal won a battle and gains a level to spend.
-    MarshalVictory { player: PlayerId, marshal: MarshalId },
+    /// A marshal won a battle and gains a level to spend (from the next turn with
+    /// `marshals.level_after_turn`), unless `no_level`: the victory gave none (fewer than
+    /// `marshals.level_wins` since the last, or every skill at its maximum).
+    MarshalVictory {
+        player: PlayerId,
+        marshal: MarshalId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_level: bool,
+    },
     /// A level spent on a skill (its new level).
     MarshalLevel { player: PlayerId, marshal: MarshalId, skill: Skill, level: u8 },
     /// A marshal was lost (army destroyed, or its territory taken); its units there are gone

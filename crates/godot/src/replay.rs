@@ -453,6 +453,10 @@ impl Board {
                         change(*t, k, 1);
                     }
                 }
+                Event::StayedRegardless { territory, attacker_losses, defender_losses, .. } => {
+                    change(*territory, attacker_losses, -1);
+                    change(*territory, defender_losses, -1);
+                }
                 _ => {}
             }
         }
@@ -630,6 +634,18 @@ impl Board {
                             m["artillery"] = Value::from(k[2]);
                         }
                     }
+                }
+            }
+            // Rules round 3: a guest staying regardless fights for its territory to the end.
+            Event::StayedRegardless { player, marshal, territory, attacker_losses, defender_losses, won, .. } if ok(*territory) => {
+                let (al, dl) = (engine::units::total(attacker_losses), engine::units::total(defender_losses));
+                sub(&mut self.armies[*territory as usize], al + dl);
+                if *won {
+                    self.owner[*territory as usize] = *player;
+                }
+                if let Some(m) = self.marshal_mut(*marshal) {
+                    let left = m.get("units").and_then(Value::as_u64).unwrap_or(0).saturating_sub(al as u64);
+                    m["units"] = Value::from(left);
                 }
             }
             // Standing access: a guest army sent home (or disbanded).
@@ -990,6 +1006,16 @@ impl Replay {
                         pace: Pace::Other,
                     };
                     st.text = crate::describe::describe(&st, r);
+                    // Rookie marshals: later steps name the new commander.
+                    for e in st.parsed.iter().flatten() {
+                        if let Event::MarshalRookie { marshal, name, .. } = e {
+                            let m = *marshal as usize;
+                            if r.marshal_names.len() <= m {
+                                r.marshal_names.resize(m + 1, String::new());
+                            }
+                            r.marshal_names[m] = name.clone();
+                        }
+                    }
                     let prev_round = r.steps.last().map_or(0, |x| x.round);
                     if st.round > prev_round && prev_round > 0 {
                         let ended: Vec<String> =
