@@ -1,5 +1,5 @@
-## Headless play check (M4): the new-game screen builds valid requests; a scripted human plays
-## whole games against AIs through the play scene's own click and button handlers; the board
+## Headless play check: the Europe 1805 new-game screen builds valid requests; a scripted
+## human plays Europe games against AIs through the play scene's own click and button handlers; the board
 ## the scene draws matches the session; nothing seed-like reaches GDScript; the log lands in the
 ## runs directory and opens in the replay viewer with the same final board; hot seat shows the
 ## cover before each human's turn and holds the AI moves until Start; abandoning stops the game.
@@ -139,7 +139,7 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 			scene.confirm()
 			nap_acts["press_on"] = nap_acts.get("press_on", 0) + 1
 		return true
-	if phase in ["reinforce", "place_after_trade"] and p.get("raise") != null and (p.get("trade") == null or not p.trade.get("forced", false)):
+	if phase == "reinforce" and p.get("raise") != null:
 		var sites: Array = p.raise.sites
 		var site: int = int(sites[rng.randi() % sites.size()].territory)
 		scene.click_territory(site)
@@ -193,9 +193,6 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 			return true
 		scene.by_type = false
 		scene._rebuild_prompt()
-	var tr = p.get("trade")
-	if tr != null and (tr.get("forced", false) or p.get("place") == null) and not (tr.sets as Array).is_empty():
-		return scene.act({"kind": "trade_cards", "cards": Array(tr.sets[0].cards)}) == ""
 	# Naval: build sometimes; in attacks, select a ship group and sail, load or unload.
 	if phase == "reinforce" and p.get("build") != null and not (p.build.zones as Array).is_empty() and rng.randf() < 0.3:
 		var bz: Dictionary = p.build.zones[rng.randi() % (p.build.zones as Array).size()]
@@ -232,7 +229,7 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 			return true
 		scene.cancel()
 	match phase:
-		"setup_place", "reinforce", "place_after_trade", "forced_trade":
+		"reinforce":
 			var pl = p.get("place")
 			if pl == null:
 				return false
@@ -249,14 +246,20 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 				return true
 			attacks[turn] = n + 1
 			var a: Dictionary = opts[rng.randi() % opts.size()]
+			# Start from no selection (a selected army would take the click as a march).
+			scene.sel_army = -1
+			scene.sel_from = -1
+			scene.sel_to = -1
+			scene.sel_zone = -1
 			scene.click_territory(int(a.from))
 			# An army there too: the force chooser offers the garrison.
 			var gb := find_button(scene.prompt_box, "Garrison attack")
 			if gb != null:
 				gb.pressed.emit()
 			scene.click_territory(int((a.to as Array)[rng.randi() % (a.to as Array).size()]))
-			if a.get("battle", false):
-				# Garrison battles: one button opens the battle (no dice count, no blitz).
+			if true:
+				# Garrison battles (every garrison attack in Europe 1805): one button opens the
+				# battle (no dice count, no blitz).
 				check(find_button(scene.prompt_box, "1 die") == null and find_button(scene.prompt_box, "Blitz") == null
 					and find_button(scene.prompt_box, "Attack: open the battle") != null, "a garrison attack offers only the battle")
 				check(str(scene.prompt_hint.text).contains("% to win"), "garrison battle odds shown: %s" % scene.prompt_hint.text)
@@ -268,19 +271,6 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 					scene.cancel()
 					scene.end_phase(true)
 				return true
-			if rng.randf() < 0.5:
-				scene.confirm()  # blitz
-			else:
-				var one := find_button(scene.prompt_box, "1 die")
-				if one != null:
-					one.pressed.emit()
-				else:
-					scene.confirm()
-			if scene.prompt != null:
-				scene.cancel()
-				scene.cancel()
-				scene.end_phase(true)
-			return true
 		"occupy":
 			scene.confirm()
 			return true
@@ -295,6 +285,96 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 				scene.end_phase(true)
 			return true
 	return false
+
+
+## The round-4 UI items on a Europe game in progress (France human): the log toggle, the
+## simple and full score tables, the army footer bar, the icon top bar, the treasury.
+func ui_round4_checks(scene: Node) -> void:
+	# Get to the human's attack phase with an army able to march.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 77
+	var at := {}
+	for i in 60000:
+		tick(scene)
+		if scene.can_act() and str(scene.prompt.phase) == "attack" and not (scene.prompt.get("marches", []) as Array).is_empty():
+			break
+		if scene.finished and scene.shown == scene.steps:
+			break
+		if scene.can_act():
+			if str(scene.prompt.phase) == "attack":
+				scene.end_phase(true)
+			else:
+				human_move(scene, rng, at)
+		else:
+			OS.delay_msec(1)
+	check(scene.can_act() and str(scene.prompt.phase) == "attack", "round 4 UI: the human's attack phase")
+	# Log: hidden and shown by the button and by L.
+	check(scene.log_visible and scene.log_box.visible, "the log shows by default")
+	scene.log_btn.pressed.emit()
+	check(not scene.log_box.visible and not scene.log_btn.button_pressed, "the log button hides the log")
+	var key := InputEventKey.new()
+	key.keycode = KEY_L
+	key.pressed = true
+	scene._unhandled_input(key)
+	check(scene.log_box.visible and scene.log_btn.button_pressed, "L shows the log again")
+	# Score table: simple (great powers: VP, provinces, treasury) and full.
+	var shown_rows := func() -> Array:
+		var out := []
+		for s in scene._legend_rows.size():
+			if (scene._legend_rows[s][1] as Control).visible:
+				out.append(s)
+		return out
+	check(not scene.legend_full and scene.legend.columns == 5 and shown_rows.call().all(func(s): return not scene._minors.has(s)),
+		"the simple table: 5 columns, great powers only (%s)" % [shown_rows.call()])
+	scene.legend_btn.pressed.emit()
+	check(scene.legend_full and scene.legend.columns == 6 and shown_rows.call().any(func(s): return scene._minors.has(s)) and scene.legend_btn.text == "Full table",
+		"the full table: units and the minors (%d columns)" % scene.legend.columns)
+	var units_cell: Label = scene._legend_rows[0][3]
+	check(units_cell.text == str(scene.state.army_totals[0]), "full table units: %s" % units_cell.text)
+	scene.set_legend_full(false)
+	check(scene.legend.columns == 5, "back to the simple table")
+	# Top bar: icons, with the shortcut in the tooltip and no text.
+	var icons_ok := true
+	for spec in [["menu", "(M"], ["fit", "(F)"], ["skip", "(S)"], ["supply", "(G)"], ["income", "(I)"], ["trail", "(T)"], ["diplomacy", "(D)"], ["log", "(L)"], ["rules", "(H)"]]:
+		var b: Button = scene.find_child("Btn_" + spec[0], true, false)
+		icons_ok = icons_ok and b != null and b.icon != null and b.text == "" and b.tooltip_text.contains(spec[1])
+	check(icons_ok, "top bar: icon buttons with the keys in their tooltips")
+	# Treasury: always in the top bar, the prompt's figure on the human's turn.
+	check(scene.treasury_box.visible and scene.treasury_top.text == str(scene.treasury_of(0)) and scene.treasury_of(0) == int(scene.prompt.get("treasury", 0)),
+		"treasury in the top bar: %s" % scene.treasury_top.text)
+	scene.treasury[2] = 5
+	check(scene.treasury_of(2) == 5, "another seat's treasury as banked")
+	# Army bar: a card per French army; a click centres, zooms and selects it.
+	var armies: Array = scene.army_list(0)
+	var cards: Array = scene.army_bar.get_children().filter(func(c): return c is Button)
+	check(not armies.is_empty() and cards.size() == armies.size(), "the footer lists the armies (%d cards, %d armies)" % [cards.size(), armies.size()])
+	var m: Dictionary = scene.prompt.marches[0]
+	var card: Button = scene.army_bar.find_child("Army_%d" % int(m.marshal), false, false)
+	check(card != null and card.tooltip_text.contains("Marches left") and card.tooltip_text.contains("units"), "an army card with its stats: %s" % (card.tooltip_text if card else "none"))
+	var z0: float = scene.camera.zoom.x
+	scene.camera.fit()
+	if card:
+		card.pressed.emit()
+	var want: Vector2 = scene.data.territory_label_point(int(m.from))
+	var off: Vector2 = (scene.camera.margins.position - scene.camera.margins.size) * 0.5 / scene.camera.zoom.x
+	check(scene.sel_army == int(m.marshal) and scene.camera.position.distance_to(want - off) < 1.0 and scene.camera.zoom.x > scene.camera.min_zoom / 0.6 * 2.0,
+		"clicking the card selects the army and zooms to it (sel %d, zoom %.2f → %.2f)" % [scene.sel_army, z0, scene.camera.zoom.x])
+	var sel_card: Button = scene.army_bar.find_child("Army_%d" % int(m.marshal), false, false)
+	check(sel_card != null and sel_card.button_pressed, "the selected army's card is pressed")
+	scene.cancel()
+	await process_frame
+
+
+## A Europe 1805 request (short game): `seats` for the first nations, greedy for the rest;
+## `max_rounds` > 0 caps the game.
+func europe_req(seats: Array, seed: int, max_rounds: int) -> Dictionary:
+	var all := seats.duplicate()
+	while all.size() < 7:
+		all.append({"type": "ai", "spec": "greedy"})
+	var req := Europe.request(all, 0, "", seed)
+	if max_rounds > 0:
+		req.rules["max_rounds"] = max_rounds
+	return req
 
 
 ## Run the scene until the game ends (or a step limit); returns the number of human actions.
@@ -904,49 +984,52 @@ func _initialize() -> void:
 		runs_dir = OS.get_cache_dir().path_join("godot-play-check")
 	DirAccess.make_dir_recursive_absolute(runs_dir)
 
-	# 1. New-game screen.
+	# 1. New-game screen: Napoleonic Europe 1805 only.
 	var opts := GameSession.options(repo)
-	check((opts.maps as Array).size() >= 5 and (opts.presets as Array).size() >= 5, "options list maps and presets")
-	var europe := {}
-	for m in opts.maps:
-		if not (m.scenarios as Array).is_empty():
-			europe = m
-	check(not europe.is_empty() and int(europe.scenarios[0].majors) >= 2, "a scenario map is offered (%s)" % europe.get("name", "?"))
+	var europe := Europe.map_options(opts)
+	var nats: Array = Europe.nations(opts)
+	check(not europe.is_empty() and nats.size() == 7 and int(europe.scenarios[0].majors) == 7 and str(nats[0].nation) == "France",
+		"the Europe 1805 scenario is offered with 7 great powers (%s)" % [nats.map(func(n): return n.nation)])
+	# The nations' difficulty and blurb (scenario data, preset round 4); tolerated when absent.
+	var with_diff := nats.filter(func(n): return str(n.get("difficulty", "")) != "" and str(n.get("blurb", "")) != "")
+	check(with_diff.size() == 7 and str(nats[0].difficulty_label) != "", "every nation has a difficulty label and a blurb: %s" % [nats.map(func(n): return n.get("difficulty_label", "-"))])
+	var bare := {"maps": [{"file": Europe.MAP, "scenarios": [{"majors": 2, "nations": ["France", "Britain"]}]}]}
+	var bn: Array = Europe.nations(bare)
+	check(bn.size() == 2 and str(bn[1].nation) == "Britain" and not bn[1].has("difficulty"), "scenario data without difficulty still lists the nations: %s" % [bn])
+	var bd := {"maps": [{"file": Europe.MAP, "scenarios": [{"majors": 1, "nations": ["France"], "nation_info": [{"nation": "France", "difficulty": "hard"}]}]}]}
+	check(str(Europe.nations(bd)[0].difficulty_label) == "Hard", "a difficulty without a label gets one")
 	check(GameSession.validate_spec("greedy") == "" and GameSession.validate_spec("nonsense:x=1") != "", "spec validation")
-	check(GameSession.validate_rules({"max_rounds": 10}) == "" and GameSession.validate_rules({"bogus": 1}) != "", "rules validation")
 	var ng: Node = load("res://scenes/new_game.tscn").instantiate()
 	root.add_child(ng)
 	await process_frame
-	check(ng.seat_rows.size() == 3 and ng.start_btn.disabled == false, "new-game defaults are valid")
+	check(ng.seat_rows.size() == 7 and ng.start_btn.disabled == false and ng.human_count() == 1, "new-game defaults are valid (France human, 6 AIs)")
 	var req: Dictionary = ng.request()
-	check(req.map.ends_with(".json") and (req.seats as Array).size() == 3 and req.seats[0].type == "human" and req.seats[1].type == "ai",
-		"new-game request %s" % req)
-	ng.seat_rows[1].spec_edit.text = "nonsense:x=1"
-	ng.seat_rows[1].spec_edit.text_changed.emit("nonsense:x=1")
-	check(ng.start_btn.disabled and ng.error_label.text.contains("Seat 2"), "a bad spec disables Start")
-	ng.seat_rows[1].spec_edit.text = "greedy"
-	ng.seat_rows[1].spec_edit.text_changed.emit("greedy")
-	check(not ng.start_btn.disabled, "a fixed spec enables Start")
-	for i in ng.maps.size():
-		if ng.maps[i].file == europe.file:
-			ng.map_pick.select(i)
-			ng._map_changed(i)
-	check(ng.seat_rows.size() == int(europe.scenarios[0].majors) and not ng.seat_count.editable
-		and str(ng.request().rules.preset).begins_with("napoleonic"), "scenario map: a seat per major power, preset rules")
-	# Picking a Napoleonic preset on a plain map switches to the scenario map (playtest).
-	for i in ng.maps.size():
-		if str(ng.maps[i].file).ends_with("twin-seas.json"):
-			ng.map_pick.select(i)
-			ng._map_changed(i)
-	check(ng.rules_pick.selected == 0, "a plain map takes the standard rules")
-	ng.rules_pick.select(3)
-	ng._rules_changed()
-	check(not (ng.selected_map().get("scenarios", []) as Array).is_empty() and ng.rules_pick.selected == 3
-		and str(ng.request().rules.preset) == "napoleonic-europe-short", "a Napoleonic preset selects the Europe map (%s)" % ng.selected_map().get("file", ""))
+	check(str(req.map).ends_with("europe-naval.json") and str(req.rules.preset) == "napoleonic-europe-middle" and (req.seats as Array).size() == 7
+		and req.seats[0].type == "human" and req.seats[1].type == "ai" and str(req.seats[1].spec) == "mcts:time_ms=300" and str(req.get("difficulty", "")) == "normal"
+		and not req.has("seed"), "new-game request %s" % req)
+	check(ng.seat_rows[0].difficulty != null and ng.seat_rows[0].difficulty.text == str(nats[0].difficulty_label)
+		and ng.seat_rows[1].blurb != null and ng.seat_rows[1].blurb.text == str(nats[1].blurb), "nation rows show the difficulty and the blurb")
+	ng.play_as(1)
+	req = ng.request()
+	check(req.seats[1].type == "human" and req.seats[0].type == "ai" and ng.human_count() == 1 and ng.nation_pick.selected == 1, "play as Britain")
+	ng.seat_rows[3].type_pick.select(0)
+	ng._seat_kind_changed(ng.seat_rows[3])
+	check(ng.human_count() == 2 and ng.hot_seat_label.text.contains("2 human"), "two humans: hot seat (%s)" % ng.hot_seat_label.text)
+	ng.length_pick.select(0)
+	ng._length_changed()
+	check(str(ng.request().rules.preset) == "napoleonic-europe-short" and ng.length_info.text.contains("7"), "short game: %s" % ng.length_info.text)
+	ng.length_pick.select(2)
+	check(str(ng.request().rules.preset) == "napoleonic-europe-total", "total domination")
+	ng.seed_edit.text = "x1"
+	ng.seed_edit.text_changed.emit("x1")
+	check(ng.start_btn.disabled and ng.error_label.text.contains("Seed"), "a bad seed disables Start")
+	ng.seed_edit.text = "42"
+	ng.seed_edit.text_changed.emit("42")
+	check(not ng.start_btn.disabled and int(ng.request().seed) == 42, "a seed")
 	ng.queue_free()
 	await process_frame
 
-	# 2. One human against greedy and MCTS (fast), played through the scene.
+	# 2. One human (France) against MCTS (fast) and greedy in a short Europe game, through the scene.
 	var scene: Node = load("res://scenes/play.tscn").instantiate()
 	root.add_child(scene)
 	await process_frame
@@ -968,8 +1051,7 @@ func _initialize() -> void:
 		print("%d checks, %d failures" % [checks, failures])
 		quit(1 if failures else 0)
 		return
-	var err: String = scene.start({"map": "maps/twin-seas.json", "seed": 11, "rules": {"max_rounds": 12},
-		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}, {"type": "ai", "spec": "mcts:time_ms=20"}]}, runs_dir)
+	var err: String = scene.start(europe_req([{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "mcts:time_ms=20"}], 11, 6), runs_dir)
 	check(err == "", "game starts: %s" % err)
 	var acted := drive(scene, 1)
 	var s: GameSession = scene.session
@@ -997,23 +1079,16 @@ func _initialize() -> void:
 	check(rl.is_ok() and rl.step_count() == s.step_count() and rl.turn_ends_mismatched() == 0, "the log replays: %s" % rl.get_error())
 	check(rl.state(rl.step_count()).owner == st.owner and rl.state(rl.step_count()).armies == st.armies, "viewer and play agree on the final board")
 	check(FileAccess.get_file_as_string(log_path).contains("\"seed\":11"), "the log on disk keeps the seed")
-	# Odds are monotone and sane.
-	var o1 := GameSession.attack_odds(10, 2)
-	var o2 := GameSession.attack_odds(2, 10)
-	check(float(o1.p_win) > 0.9 and float(o2.p_win) < 0.1 and float(o1.att_left) <= 10.0, "attack odds")
-
 	# 3. Hot seat: two humans and an AI. The cover comes before each human turn (not in setup),
 	# the next human's prompt is not actionable under it, and AI moves wait for Start.
 	scene.set_speed(1)
-	err = scene.start({"map": "maps/twin-seas.json", "seed": 12, "rules": {"max_rounds": 6},
-		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}, {"type": "human", "name": "Bea"}]}, runs_dir)
+	err = scene.start(europe_req([{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}, {"type": "human", "name": "Bea"}], 12, 3), runs_dir)
 	check(err == "", "hot-seat game starts: %s" % err)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 5
 	var covers := 0
 	var cover_ok := true
 	var held_ok := true
-	var setup_cover := false
 	var attacks := {}
 	var frames := 0
 	var last_cover_seat := -1
@@ -1023,9 +1098,7 @@ func _initialize() -> void:
 		if scene.cover.visible:
 			covers += 1
 			var seat: int = scene.cover_btn.get_meta("seat")
-			cover_ok = cover_ok and not scene.can_act() and not scene.hand_box.visible and seat != last_cover_seat
-			if scene.prompt != null and str(scene.prompt.phase) == "setup_place":
-				setup_cover = true
+			cover_ok = cover_ok and not scene.can_act() and seat != last_cover_seat
 			# Under the cover, lines are held: nothing new is shown.
 			var before: int = scene.shown
 			for i in 3:
@@ -1037,112 +1110,20 @@ func _initialize() -> void:
 		if scene.finished and scene.shown == scene.steps:
 			break
 		if scene.can_act():
-			if int(scene.prompt.seat) != last_cover_seat and str(scene.prompt.phase) != "setup_place":
+			if int(scene.prompt.seat) != last_cover_seat:
 				cover_ok = false
 			human_move(scene, rng, attacks)
 		else:
 			OS.delay_msec(1)
 	check(scene.finished, "hot-seat game finished (%s)" % scene.game_error)
-	check(covers >= 4 and cover_ok and not setup_cover, "a cover before each human turn (%d covers, alternating, none in setup)" % covers)
+	check(covers >= 4 and cover_ok, "a cover before each human turn (%d covers, alternating)" % covers)
 	check(held_ok, "AI moves are held while the cover is up")
 
-	# 3b. Naval (M5): a scripted human builds, selects ship groups, sails, loads and lands.
+	# 3c. Europe 1805: armies, battles, joining, unit types, forage, through the scene.
 	scene.set_speed(scene.SPEEDS.size() - 1)
-	err = scene.start({"map": "maps/twin-seas-naval.json", "seed": 21, "rules": {"max_rounds": 14},
-		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}]}, runs_dir)
-	check(err == "", "naval game starts: %s" % err)
-	naval_acts[0] = 0
-	acted = drive(scene, 3)
-	check(scene.finished and scene.game_error == "", "naval game finished (%s)" % scene.game_error)
-	var counts := {}
-	var group_moves := 0
-	var prev := {}
-	for k in range(1, scene.session.step_count() + 1):
-		var l: Dictionary = scene.session.line(k)
-		if int(l.player) != 0:
-			prev = {}
-			continue
-		var kind := str(l.action.kind)
-		counts[kind] = counts.get(kind, 0) + 1
-		if kind == "move_ship" and prev.get("kind", "") == "move_ship" and int(prev.to) == int(l.action.to):
-			group_moves += 1
-		prev = l.action
-	check(counts.get("build", 0) > 0 and counts.get("move_ship", 0) + counts.get("move_group", 0) > 0 and counts.get("load", 0) > 0
-		and counts.get("unload", 0) + counts.get("unload_group", 0) > 0,
-		"human naval actions through the scene: %s (%d group moves)" % [counts, group_moves])
-	var nrl := ReplayLog.open(scene._log_path(), repo)
-	check(nrl.is_ok() and nrl.turn_ends_mismatched() == 0 and nrl.step_count() == scene.session.step_count(), "naval log replays")
-	# A group of two or more ships sails with one click (one move_ship per ship underneath).
-	err = scene.start({"map": "maps/twin-seas-naval.json", "seed": 22,
-		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "passive"}]}, runs_dir)
-	var grouped := false
-	var merged := false
-	var tries := 0
-	rng.seed = 9
-	attacks = {}
-	while tries < 100000 and not grouped and not scene.finished:
-		tries += 1
-		tick(scene)
-		if not scene.can_act():
-			OS.delay_msec(1)
-			continue
-		var p: Dictionary = scene.prompt
-		if str(p.phase) == "reinforce" and p.get("build") != null and not (p.build.zones as Array).is_empty():
-			# Build every ship in one sea.
-			scene.click_sea(int(p.build.zones[0].zone))
-			var row: Node = scene.prompt_box.get_child(0)
-			(row.get_child(0) as Button).pressed.emit()
-			continue
-		if str(p.phase) == "attack":
-			for z in scene._own_ship_zones():
-				var ships: Array = scene._group_ships(int(z))
-				if ships.size() >= 2:
-					scene.click_sea(int(z))
-					# Separate builds are separate groups: merge them first (free actions).
-					if scene._zone_groups(int(z)).size() >= 2:
-						var mb := find_button(scene.prompt_box, "Merge in")
-						if mb != null:
-							mb.pressed.emit()
-							for i in 400:
-								tick(scene)
-								if scene.pending.is_empty() and scene.can_act():
-									break
-								OS.delay_msec(1)
-							merged = merged or scene._zone_groups(int(z)).size() == 1
-					var g: Dictionary = scene._sel_group_info()
-					if (g.get("ships", []) as Array).size() >= 2 and not (g.get("moves", []) as Array).is_empty():
-						var tz := int(g.moves[0].to)
-						var before: int = scene.session.step_count()
-						scene.click_sea(tz)
-						for i in 400:
-							tick(scene)
-							if scene.can_act():
-								break
-							OS.delay_msec(1)
-						var moved := 0
-						for k in range(before + 1, scene.session.step_count() + 1):
-							var ln: Dictionary = scene.session.line(k)
-							if str(ln.action.kind) == "move_group":
-								for e in ln.events:
-									if str(e.kind) == "ship_moved" and int(e.to) == tz:
-										moved += 1
-						grouped = moved >= 2 and scene.sel_zone == tz
-					break
-			if not grouped and scene.can_act():
-				scene.end_phase(true)
-			continue
-		human_move(scene, rng, attacks)
-	check(merged, "two ship groups in one sea merge with one button")
-	check(grouped, "a two-ship group sails with one click (move_group) and stays selected")
-
-	# 3c. Napoleonic (M6): armies, battles, joining, unit types, forage, through the scene.
-	scene.set_speed(scene.SPEEDS.size() - 1)
-	var nap_rules := {"marshals": {"enabled": true}, "battles": {"enabled": true}, "units": {"enabled": true},
-		"forage": {"enabled": true}, "max_rounds": 14}
 	nap_acts = {}
 	for seed in [31, 32]:
-		err = scene.start({"map": "maps/twin-seas.json", "seed": seed, "rules": nap_rules,
-			"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}, {"type": "ai", "spec": "greedy"}]}, runs_dir)
+		err = scene.start(europe_req([{"type": "human", "name": "Ann"}], seed, 8), runs_dir)
 		check(err == "", "Napoleonic game starts: %s" % err)
 		acted = drive(scene, seed)
 		check(scene.finished and scene.game_error == "", "Napoleonic game %d finished (%s, %d human actions)" % [seed, scene.game_error, acted])
@@ -1180,7 +1161,8 @@ func _initialize() -> void:
 		else:
 			OS.delay_msec(1)
 	check(eacts >= 20 and scene.game_error == "", "Europe: the human made %d moves (%s)" % [eacts, scene.game_error])
-	check(scene._has_vp and scene.legend.columns == 5 and not scene.has_cards() and str(scene.names[0]).begins_with("France"), "Europe: VP column and nation names (%s)" % scene.names[0])
+	check(scene._has_vp and scene.legend.columns == 5 and str(scene.names[0]).begins_with("France"), "Europe: VP column and nation names (%s)" % scene.names[0])
+	await ui_round4_checks(scene)
 	scene.abandon()
 
 	# 3g. Phase 4 (naval play under the Napoleonic rules) on the full Europe preset: the human
@@ -1440,8 +1422,7 @@ func _initialize() -> void:
 	check(scene.end_label("end_attack", "attack").begins_with("Finish attacking") and scene.end_label("end_turn", "fortify").begins_with("End turn"),
 		"end-phase labels say what they do")
 	OS.set_environment("STRATEGY_SAVES", runs_dir.path_join("saves"))
-	err = scene.start({"map": "maps/twin-seas.json", "seed": 33, "rules": nap_rules,
-		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}, {"type": "ai", "spec": "greedy"}]}, runs_dir)
+	err = scene.start(europe_req([{"type": "human", "name": "Ann"}], 33, 10), runs_dir)
 	check(err == "", "quick-wins game starts: %s" % err)
 	var qrng := RandomNumberGenerator.new()
 	qrng.seed = 9
@@ -1572,8 +1553,7 @@ func _initialize() -> void:
 	await playtest3_checks(scene, europe, runs_dir)
 
 	# 4. Abandon: the game thread stops, the session says so, the log stays.
-	err = scene.start({"map": "maps/twin-seas.json", "seed": 13,
-		"seats": [{"type": "human", "name": "Ann"}, {"type": "ai", "spec": "greedy"}]}, runs_dir)
+	err = scene.start(europe_req([{"type": "human", "name": "Ann"}], 13, 0), runs_dir)
 	check(err == "", "third game starts")
 	for i in 2000:
 		tick(scene)
@@ -1596,7 +1576,7 @@ func _initialize() -> void:
 	check(abandoned.submit({"kind": "end_turn"}, -1) != "", "no actions after abandoning")
 	var bad := GameSession.start({"map": "maps/nope.json", "seats": []}, repo, runs_dir)
 	check(not bad.is_ok() and bad.get_error() != "", "a bad request is an error: %s" % bad.get_error())
-	var bad2 := GameSession.start({"map": "maps/twin-seas.json", "seats": [{"type": "ai", "spec": "bogus"}, {"type": "ai", "spec": "greedy"}]}, repo, runs_dir)
+	var bad2 := GameSession.start(europe_req([{"type": "ai", "spec": "bogus"}], 1, 0), repo, runs_dir)
 	check(not bad2.is_ok() and bad2.get_error().contains("seat 1"), "a bad seat is an error: %s" % bad2.get_error())
 	scene.queue_free()
 	await process_frame

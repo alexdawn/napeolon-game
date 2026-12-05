@@ -380,18 +380,18 @@ func _initialize() -> void:
 	RecentLogsScript.fill_menu(menu)
 	check(menu.item_count == RecentLogsScript.list().size() and menu.get_item_metadata(0) == RecentLogsScript.list()[0], "recent menu")
 	menu.free()
-	# The map browser's recent list opens the replay on that log.
+	# The main menu's recent list opens the replay on that log.
 	scene.queue_free()
 	await process_frame
 	var main_scene: Node = load("res://scenes/main.tscn").instantiate()
 	root.add_child(main_scene)
 	await process_frame
-	check(main_scene.find_child("Recent", true, false) is MenuButton, "map browser has a recent-logs menu")
+	check(main_scene.find_child("Recent", true, false) is MenuButton, "main menu has a recent-logs menu")
 	main_scene.open_replay(files[1])
 	await process_frame
 	await process_frame
 	var rs: Node = current_scene
-	check(rs != null and rs.get("log_path") == files[1], "map browser opens the replay on a recent log (%s)" % (rs.get("log_path") if rs else null))
+	check(rs != null and rs.get("log_path") == files[1], "main menu opens the replay on a recent log (%s)" % (rs.get("log_path") if rs else null))
 
 	# 6. Input during start-up or shutdown: neither scene touches a missing or freed camera.
 	var motion := InputEventMouseMotion.new()
