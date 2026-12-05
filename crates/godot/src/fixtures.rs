@@ -221,6 +221,91 @@ pub fn march_through_game(root: &Path) -> Option<MarchThroughGame> {
     None
 }
 
+/// A position in a greedy Europe preset game for `GameSession.start_fork`: `seat` is the
+/// actor after the first `index` actions of `log`.
+pub struct ForkPosition {
+    pub log: String,
+    pub index: usize,
+    pub seat: u8,
+    pub seed: u64,
+}
+
+/// Plays greedy Europe preset games (seeds in `seeds`, the one known to hit first: the Godot
+/// check builds these in debug) and returns the first position where
+/// `want(state)` gives a seat (the actor to hand to a human). For the play check's scripted
+/// scenarios, so they don't depend on a random trajectory reaching them.
+pub fn find_position(root: &Path, rules: &str, seeds: &[u64], want: &dyn Fn(&engine::GameState) -> Option<u8>) -> Option<ForkPosition> {
+    let map_file = "maps/europe-naval.json";
+    let map = Arc::new(Map::load(&root.join(map_file)).ok()?);
+    let rules = RulesConfig::parse_arg(rules).ok()?;
+    let sc = map.scenario(rules.scenario.as_deref())?;
+    let (majors, seats) = (sc.majors(), sc.seats());
+    for &seed in seeds {
+        let mut agents: Vec<Box<dyn ai::Agent>> = Vec::new();
+        let mut labels = Vec::new();
+        for i in 0..seats {
+            let spec = ai::AgentSpec::parse(if i < majors { "greedy" } else { "minor" }).ok()?;
+            labels.push(spec.label.clone());
+            agents.push(ai::build_agent(&spec).ok()?);
+        }
+        let spec = MatchSpec { map: map.clone(), map_file: Some(map_file.to_string()), rules: Arc::new(rules.clone()), seed };
+        let mut out = Vec::new();
+        if play_match(&spec, &mut agents, &labels, Some(&mut out), false).is_err() {
+            continue;
+        }
+        let text = String::from_utf8(out).ok()?;
+        let mut s = engine::GameState::new(map.clone(), Arc::new(rules.clone()), seats as u8, seed);
+        let mut dice = engine::RngDice::for_game(seed);
+        let mut k = 0;
+        for l in text.lines() {
+            let v: serde_json::Value = serde_json::from_str(l).ok()?;
+            if v["type"] != "action" {
+                continue;
+            }
+            if let Some(seat) = want(&s) {
+                return Some(ForkPosition { log: text, index: k, seat, seed });
+            }
+            let act: engine::Action = serde_json::from_value(v["action"].clone()).ok()?;
+            s.apply(act, &mut dice, &mut ()).ok()?;
+            k += 1;
+        }
+    }
+    None
+}
+
+/// The Europe preset (short game) for the fork positions.
+pub const PRESET_SHORT: &str = r#"{"preset":"napoleonic-europe","scenario_rules":{"length":"short"}}"#;
+
+/// Phase 4 in play: Britain (seat 1) in its attack phase with an army aboard ships that may
+/// land now (a legal `unload` of a marshal's transport).
+pub fn landing_position(root: &Path) -> Option<ForkPosition> {
+    find_position(root, PRESET_SHORT, &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11], &|s| {
+        let ok = s.actor() == 1 && s.phase == engine::Phase::Attack && s.legal_actions().iter().any(|a| match *a {
+            engine::Action::Unload { ship, .. } => s.ships.iter().any(|sh| sh.id == ship && sh.marshal.is_some()),
+            _ => false,
+        });
+        ok.then_some(1)
+    })
+}
+
+/// Rules round 3: a guest army whose access ended, its owner to choose (`access_end`), with
+/// staying regardless allowed.
+pub fn access_end_position(root: &Path) -> Option<ForkPosition> {
+    find_position(root, PRESET_SHORT, &[6, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], &|s| {
+        let ok = s.phase == engine::Phase::AccessEnd && s.pending_access_end().is_some_and(|m| s.may_stay_regardless(m));
+        ok.then(|| s.actor())
+    })
+}
+
+/// Counter offers: a proposer answering a counter to its offer (`respond` with the offer
+/// countered).
+pub fn countered_position(root: &Path) -> Option<ForkPosition> {
+    find_position(root, PRESET_SHORT, &[7, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12], &|s| {
+        let ok = s.phase == engine::Phase::Respond && s.pending_offer().is_some_and(|o| o.countered);
+        ok.then(|| s.actor())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -229,5 +314,16 @@ mod tests {
         let g = super::march_through_game(&root).expect("a march-through position");
         assert!(g.offer_index < g.march_index);
         eprintln!("march through: seat {} at action {}; offer to {} answered at {}", g.seat, g.march_index, g.partner, g.offer_index);
+    }
+
+    #[test]
+    fn fork_positions_found() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let l = super::landing_position(&root).expect("a landing position");
+        eprintln!("landing: seat {} at action {} (seed {})", l.seat, l.index, l.seed);
+        let a = super::access_end_position(&root).expect("an access-end position");
+        eprintln!("access end: seat {} at action {} (seed {})", a.seat, a.index, a.seed);
+        let c = super::countered_position(&root).expect("a countered offer");
+        eprintln!("counter: seat {} at action {} (seed {})", c.seat, c.index, c.seed);
     }
 }

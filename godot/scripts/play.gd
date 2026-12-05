@@ -40,7 +40,7 @@ const RING_SELECTED := Color("#111111")
 const RING_STAY := Color("#4f9fd8")  ## standing access: stay in a partner's land as a guest
 const PHASE_TITLES := {"setup_place": "Setup: place armies", "reinforce": "Reinforce", "forced_trade": "Trade cards",
 	"place_after_trade": "Place armies", "attack": "Attack", "occupy": "Move in", "fortify": "Fortify",
-	"battle": "Battle", "join": "Join the battle", "respond": "Answer an offer", "game_over": "Game over"}
+	"battle": "Battle", "join": "Join the battle", "respond": "Answer an offer", "access_end": "Access ended", "game_over": "Game over"}
 
 ## The new-game request for the next _ready (set by the new-game screen).
 static var pending_request := {}
@@ -164,6 +164,7 @@ var respond_title: Label
 var respond_label: Label
 var respond_detail: Label
 var respond_box: HBoxContainer
+var respond_editor: VBoxContainer  ## counter offers: the terms editor
 var _last_action := {}  ## the action of the last line shown (hot-seat cover texts)
 ## Playtest 3: the log filter. Every line shown is kept in `_entries` ({md, text, seat, colour,
 ## tooltip, cats}); the list shows those whose categories are on (or all with "All").
@@ -566,6 +567,13 @@ func show_line(k: int) -> void:
 	line_label.text = str(l.text)
 	news.feed(l, k)
 	for e in l.get("events", []):
+		# Rookie marshals: the new commander's name from now on.
+		if str(e.get("kind", "")) == "marshal_rookie":
+			var mid := int(e.get("marshal", -1))
+			if mid >= 0:
+				if _marshal_names.size() <= mid:
+					_marshal_names.resize(mid + 1)
+				_marshal_names[mid] = str(e.get("name", ""))
 		if str(e.get("kind", "")) == "turn_started":
 			_drawn[int(e.get("player", -1))] = int(e.get("treasury", 0)) if e.get("treasury") != null else 0
 	var in_battle := _track_battle(l)
@@ -876,6 +884,13 @@ func _marshal_markers() -> Dictionary:
 	return BadgeLayerScript.markers_from(state.marshals, marshal_name, seat_colour, state.get("owner", PackedInt32Array()))
 
 
+func _marshal_owner(id: int) -> int:
+	for m in state.get("marshals", []):
+		if int(m.id) == id:
+			return int(m.get("owner", -1))
+	return -1
+
+
 func marshal_name(id: int) -> String:
 	if id >= 0 and id < _marshal_names.size() and _marshal_names[id] != "":
 		return _marshal_names[id]
@@ -902,9 +917,24 @@ func show_cover(seat: int) -> void:
 		cover_label.text = "Pass to %s" % nation_name(seat)
 		cover_sub.text = "%s makes %s an offer. %s answers it now; then the screen goes back to %s." % [from, nation_name(seat), nation_name(seat), from]
 		cover_btn.text = "I am %s: show the offer" % nation_name(seat)
-	elif prompt != null and str(_last_action.get("kind", "")) == "respond" and int(_last_action.get("from", -1)) == seat:
+		if o != null and bool(o.get("counter", false)):
+			# Counter offers: the proposer answers the responder's terms.
+			var by := nation_name(int(o.to))
+			cover_label.text = "Back to %s" % nation_name(seat)
+			cover_sub.text = "%s counters %s's offer with other terms. %s accepts or rejects them now." % [by, nation_name(seat), nation_name(seat)]
+			cover_btn.text = "I am %s: show the counter" % nation_name(seat)
+	elif prompt != null and str(prompt.phase) == "access_end":
+		cover_label.text = "Pass to %s" % nation_name(seat)
+		cover_sub.text = "%s's military access in %s's land has ended. %s decides now whether its army leaves or stays; then the screen goes back to %s." % [
+			nation_name(seat), nation_name(_access_end_host()), nation_name(seat), nation_name(int(prompt.current))]
+		cover_btn.text = "I am %s: decide" % nation_name(seat)
+	elif prompt != null and str(_last_action.get("kind", "")) in ["respond", "counter"] and int(_last_action.get("from", -1)) == seat:
 		cover_label.text = "Back to %s" % nation_name(seat)
 		cover_sub.text = "The offer has been answered (see the log). %s's turn goes on." % nation_name(seat)
+		cover_btn.text = "Continue %s's turn" % nation_name(seat)
+	elif prompt != null and str(_last_action.get("kind", "")) == "access_end" and int(prompt.current) == seat:
+		cover_label.text = "Back to %s" % nation_name(seat)
+		cover_sub.text = "The guest army's decision is made (see the log). %s's turn goes on." % nation_name(seat)
 		cover_btn.text = "Continue %s's turn" % nation_name(seat)
 	cover_btn.set_meta("seat", seat)
 	close_diplomacy()
@@ -1046,7 +1076,7 @@ func _rebuild_prompt() -> void:
 	respond_layer.visible = false
 	if can_act():
 		diplo.remember(prompt)
-		if str(prompt.phase) == "respond":
+		if str(prompt.phase) in ["respond", "access_end"]:
 			close_diplomacy()
 	diplo_btn.visible = not diplo.last_dip.is_empty()
 	diplo.refresh()
@@ -1119,6 +1149,8 @@ func _rebuild_prompt() -> void:
 			_prompt_battle(p)
 		"respond":
 			_prompt_respond(p)
+		"access_end":
+			_prompt_access_end(p)
 		_:
 			prompt_hint.text = "This phase (%s) is not playable here yet." % phase
 	_prompt_level_ups(p)
@@ -1233,6 +1265,9 @@ func _prompt_attack(p: Dictionary) -> void:
 	if sel_to < 0:
 		prompt_hint.text = "%s: pick a target (red rings). Esc cancels." % data.territory_name(sel_from)
 		return
+	if a.get("battle", false):
+		_prompt_garrison_battle(a)
+		return
 	var att := int(state.armies[sel_from]) - 1
 	var def := int(state.armies[sel_to])
 	var o := GameSession.attack_odds(att, def)
@@ -1252,6 +1287,39 @@ func _prompt_attack(p: Dictionary) -> void:
 	bl.pressed.connect(func(): act({"kind": "blitz", "from": sel_from, "to": sel_to}))
 	row.add_child(bl)
 	row.add_child(_cancel_button())
+
+
+## Garrison battles (`battles.garrison`): a garrison attack opens the battle window (rounds,
+## press on or retreat, armies in reach joining), like an army's march; no dice count, no blitz.
+func _prompt_garrison_battle(a: Dictionary) -> void:
+	var o := garrison_odds(a, sel_to)
+	prompt_hint.text = "Attack %s with the garrison of %s: a battle in rounds, as with an army. Armies in reach may join, and you press on or retreat after each round." % [
+		data.territory_name(sel_to), data.territory_name(sel_from)]
+	if not o.is_empty():
+		prompt_hint.text += "\n%d%% to win if fought to the end (no joins). Yours %s vs theirs %s%s." % [roundi(float(o.p_win) * 100),
+			kinds_text(o.attackers), kinds_text(o.defenders), ", incl. %d walls" % int(o.walls) if int(o.get("walls", 0)) > 0 else ""]
+	var row := HBoxContainer.new()
+	prompt_box.add_child(row)
+	var b := Button.new()
+	b.name = "Confirm"
+	b.text = "Attack: open the battle (Enter)"
+	var from := sel_from
+	var to := sel_to
+	b.pressed.connect(func(): act({"kind": "blitz", "from": from, "to": to}))
+	row.add_child(b)
+	row.add_child(_cancel_button())
+
+
+## The typed odds of a garrison battle from the prompt's `attack` entry `a` on `t` ({} if none).
+static func garrison_odds(a: Dictionary, t: int) -> Dictionary:
+	var to: Array = a.get("to", [])
+	var odds: Array = a.get("odds", [])
+	var i := to.find(t)
+	if i < 0:
+		for k in to.size():
+			if int(to[k]) == t:
+				i = k
+	return odds[i] if i >= 0 and i < odds.size() else {}
 
 
 func _prompt_occupy(p: Dictionary) -> void:
@@ -1984,6 +2052,7 @@ func _prompt_army(p: Dictionary) -> void:
 	var sheet := Label.new()
 	sheet.text = "%s at %s: %d units (%s)\nMarches left %d · movement %d · supply %d · wins %d" % [marshal_name(sel_army),
 		data.territory_name(int(m.from)), int(m.units), kinds_text(m.kinds), int(m.moves_left), int(m.movement), int(m.supply), int(m.wins)]
+	sheet.text += level_text(m)
 	sheet.autowrap_mode = TextServer.AUTOWRAP_WORD
 	prompt_box.add_child(sheet)
 	prompt_box.add_child(UnitIcons.row(m.kinds, 20.0, 14))
@@ -2045,6 +2114,19 @@ func _prompt_army(p: Dictionary) -> void:
 		sel_to = -1
 		sel_via = -1
 		_rebuild_prompt()))
+
+
+## Rules round 3: the army sheet's level line: a level won this turn (usable from the next
+## turn, `marshals.level_after_turn`), and the victories still needed for the next level.
+static func level_text(m: Dictionary) -> String:
+	var parts := PackedStringArray()
+	var earned := int(m.get("earned", 0))
+	if earned > 0:
+		parts.append("%s won this turn: choose %s at the start of your next turn" % ["a level" if earned == 1 else "%d levels" % earned, "it" if earned == 1 else "them"])
+	if m.get("wins_to_level") != null:
+		var n := int(m.wins_to_level)
+		parts.append("%d more %s to the next level" % [n, "victory" if n == 1 else "victories"])
+	return ("\n" + " · ".join(parts)) if not parts.is_empty() else ""
 
 
 ## Phase 4: board the ships of a group in a sea this army's territory touches (or click the
@@ -2112,6 +2194,18 @@ func _track_battle(l: Dictionary) -> bool:
 			started = true
 		else:
 			return false
+	# Garrison battles: a garrison attack opens a battle like a march (it may wait for joins).
+	if ak in ["attack", "blitz"] and garrison_battles():
+		var to := int(a.get("to", -1))
+		var from := int(a.get("from", -1))
+		var units := maxi(0, int(state.armies[from]) - 1) if from >= 0 and from < (state.armies as PackedInt32Array).size() else 0
+		for m in state.get("marshals", []):
+			if m.get("territory") != null and int(m.territory) == from:
+				units -= int(m.get("units", 0))
+		battle_track = _new_track(to, from, player, owner[to] if to >= 0 and to < owner.size() else -1)
+		battle_track.att_rows = [["Garrison", maxi(0, units), "(%s)" % data.territory_name(from) if from >= 0 else ""]]
+		battle_track.att_left = maxi(0, units)
+		started = true
 	for e in evs:
 		if str(e.kind) == "landing_started":
 			var to := int(e.to)
@@ -2163,6 +2257,11 @@ func _track_battle(l: Dictionary) -> bool:
 				if bool(e.get("conquered", false)):
 					bt.outcome = "won"
 				bt.ended = true
+			"marshal_victory":
+				if not bool(e.get("no_level", false)):
+					if not bt.has("levels"):
+						bt["levels"] = []
+					(bt.levels as Array).append(int(e.marshal))
 			"army_battle":
 				if e.get("attacker_won") != null and bool(e.attacker_won):
 					bt.outcome = "won"
@@ -2402,6 +2501,9 @@ func _show_battle_result() -> void:
 	for j in joined:
 		js.append("%s from %s (+%d)" % [marshal_name(int(j.marshal)), data.territory_name(int(j.from)), int(j.count)])
 	info.note = ("Marched to the guns: " + ", ".join(js)) if not js.is_empty() else ("No rounds were fought." if (info.rounds as Array).is_empty() else "")
+	for id in battle_track.get("levels", []):
+		if is_human(_marshal_owner(int(id))):
+			info.note += ("\n" if info.note != "" else "") + ("%s earns a level: choose it at the start of your next turn." if level_after_turn() else "%s earns a level.") % marshal_name(int(id))
 	battle_view.pace = _battle_pace()
 	battle_view.show_battle(info)
 	battle_layer.set_meta("result", true)
@@ -2617,20 +2719,24 @@ func _prompt_respond(p: Dictionary) -> void:
 	if o == null:
 		prompt_hint.text = "An offer is waiting for an answer."
 		return
-	prompt_hint.text = offer_text(o) + "\nAnswer in the window: Accept or Reject."
+	prompt_hint.text = offer_text(o) + ("\nAnswer in the window: Accept, Reject or Counter…" if d.get("counter") != null else "\nAnswer in the window: Accept or Reject.")
 	_show_respond(p)
 
 
 const DEAL_NAMES := {"peace": "peace (no attacks)", "access": "military access", "trade": "a trade treaty"}
 
 
-## "Prussia: France offers you peace (no attacks) for 5 rounds (through round 9) + 3 points".
+## "Prussia: France offers you peace (no attacks) for 5 rounds (through round 9) + 3 points";
+## a counter: "France: Prussia counters with military access for 3 rounds (…), you pay 2 points".
 func offer_text(o: Dictionary) -> String:
 	var to := nation_name(int(o.to))
 	var from := nation_name(int(o.from))
+	var terms := "%s for %d rounds (through round %d)" % [DEAL_NAMES.get(str(o.deal), str(o.deal)), int(o.rounds), int(o.until)]
+	if bool(o.get("counter", false)):
+		var paying := ", you pay %d points" % int(o.payment) if int(o.get("payment", 0)) > 0 else ""
+		return "%s: %s counters your offer with %s%s" % [from, to, terms, paying]
 	var pay := " + %d points" % int(o.payment) if int(o.get("payment", 0)) > 0 else ""
-	return "%s: %s offers you %s for %d rounds (through round %d)%s" % [to, from, DEAL_NAMES.get(str(o.deal), str(o.deal)),
-		int(o.rounds), int(o.until), pay]
+	return "%s: %s offers you %s%s" % [to, from, terms, pay]
 
 
 func _prompt_level_ups(p: Dictionary) -> void:
@@ -2672,7 +2778,8 @@ func _show_levelup_modal(p: Dictionary) -> void:
 			if int(mm.id) == id:
 				m = mm
 		var head := Label.new()
-		head.text = "%s won a battle and gains a level. Choose a skill:" % marshal_name(id)
+		head.text = ("%s's victories last turn earned a level, usable from now. Choose a skill:" if level_after_turn() else
+			"%s won a battle and gains a level. Choose a skill:") % marshal_name(id)
 		head.autowrap_mode = TextServer.AUTOWRAP_WORD
 		head.custom_minimum_size = Vector2(460, 0)
 		levelup_box.add_child(head)
@@ -2784,6 +2891,20 @@ func show_rules() -> void:
 		rules_dialog.add_child(rt)
 		add_child(rules_dialog)
 	rules_dialog.popup_centered()
+
+
+## Garrison attacks are army battles (`battles.garrison` with battles and unit types on).
+func garrison_battles() -> bool:
+	var r = session.header().get("rules") if session != null else null
+	if not (r is Dictionary and r.get("battles") is Dictionary and r.get("units") is Dictionary):
+		return false
+	return _is_napoleonic() and bool(r.battles.get("enabled", false)) and bool(r.battles.get("garrison", false)) and bool(r.units.get("enabled", false))
+
+
+## `marshals.level_after_turn`: a level won is chosen (and usable) from the owner's next turn.
+func level_after_turn() -> bool:
+	var r = session.header().get("rules") if session != null else null
+	return r is Dictionary and r.get("marshals") is Dictionary and bool(r.marshals.get("level_after_turn", false))
 
 
 func _is_napoleonic() -> bool:
@@ -3644,6 +3765,10 @@ func _build_respond_modal(ui: CanvasLayer) -> void:
 	respond_box.alignment = BoxContainer.ALIGNMENT_CENTER
 	respond_box.add_theme_constant_override("separation", 16)
 	col.add_child(respond_box)
+	respond_editor = VBoxContainer.new()
+	respond_editor.add_theme_constant_override("separation", 8)
+	respond_editor.visible = false
+	col.add_child(respond_editor)
 
 
 func _show_respond(p: Dictionary) -> void:
@@ -3652,29 +3777,199 @@ func _show_respond(p: Dictionary) -> void:
 		respond_layer.visible = false
 		return
 	var me := int(p.seat)
-	respond_title.text = "%s is asked" % nation_name(me)
+	var countered := bool(o.get("counter", false))
+	# Counter offers: the proposer answers the responder's terms (`respond {from: answer_to}`).
+	var other := int(o.get("answer_to", o.to if countered else o.from))
+	respond_title.text = ("%s answers a counter offer" if countered else "%s is asked") % nation_name(me)
 	respond_label.text = offer_text(o)
 	var lines := PackedStringArray()
 	lines.append(DiplomacyView.DEAL_TIPS.get(str(o.deal), ""))
 	if int(o.get("payment", 0)) > 0:
-		lines.append("%s pays you %d points if you accept (you get them at the start of your next turn)." % [nation_name(int(o.from)), int(o.payment)])
+		if countered:
+			lines.append("You pay %s %d points if you accept." % [nation_name(other), int(o.payment)])
+		else:
+			lines.append("%s pays you %d points if you accept (you get them at the start of your next turn)." % [nation_name(other), int(o.payment)])
+	if countered:
+		lines.append("This is %s's only counter: if you reject it, there is no treaty." % nation_name(other))
 	for w in p.diplomacy.get("powers", []):
-		if int(w.seat) == int(o.from):
-			lines.append("%s toward you: %s. You toward %s: %s." % [nation_name(int(o.from)), DiplomacyView.friendliness_text(float(w.toward_you)),
-				nation_name(int(o.from)), DiplomacyView.friendliness_text(float(w.from_you))])
-	var tl: String = DiplomacyView.treaties_text(p.diplomacy, int(o.from))
+		if int(w.seat) == other:
+			lines.append("%s toward you: %s. You toward %s: %s." % [nation_name(other), DiplomacyView.friendliness_text(float(w.toward_you)),
+				nation_name(other), DiplomacyView.friendliness_text(float(w.from_you))])
+	var tl: String = DiplomacyView.treaties_text(p.diplomacy, other)
 	if tl != "—":
-		lines.append("Treaties with %s now: %s" % [nation_name(int(o.from)), tl.replace("\n", "; ")])
+		lines.append("Treaties with %s now: %s" % [nation_name(other), tl.replace("\n", "; ")])
 	respond_detail.text = "\n".join(lines)
 	_clear(respond_box)
-	var yes := _button("Accept", func(): act({"kind": "respond", "from": int(o.from), "accept": true}))
+	_clear(respond_editor)
+	respond_editor.visible = false
+	var yes := _button("Accept", func(): act({"kind": "respond", "from": other, "accept": true}))
 	yes.name = "Accept"
 	yes.custom_minimum_size = Vector2(140, 38)
 	respond_box.add_child(yes)
-	var no := _button("Reject", func(): act({"kind": "respond", "from": int(o.from), "accept": false}))
+	var no := _button("Reject", func(): act({"kind": "respond", "from": other, "accept": false}))
 	no.name = "Reject"
 	no.custom_minimum_size = Vector2(140, 38)
 	respond_box.add_child(no)
+	var c = p.diplomacy.get("counter")
+	if c != null and not (c.get("deals", []) as Array).is_empty():
+		var cb := _button("Counter…", func(): _open_counter(o, c),
+			"Propose other terms instead: another treaty, fewer rounds, or a payment to you. %s then accepts or rejects; one counter per offer." % nation_name(int(c.from)))
+		cb.name = "Counter"
+		cb.custom_minimum_size = Vector2(140, 38)
+		respond_box.add_child(cb)
+	respond_layer.visible = true
+
+
+## Counter offers: the terms editor in the offer window (deal, rounds, a payment to you).
+func _open_counter(o: Dictionary, c: Dictionary) -> void:
+	_clear(respond_editor)
+	respond_editor.visible = true
+	var from := int(c.from)
+	var head := Label.new()
+	head.text = "Counter %s's offer with:" % nation_name(from)
+	head.add_theme_font_size_override("font_size", 16)
+	respond_editor.add_child(head)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	respond_editor.add_child(row)
+	var deal := OptionButton.new()
+	deal.name = "CounterDeal"
+	for k in c.deals:
+		deal.add_item(DiplomacyView.DEALS.get(str(k), str(k)))
+		deal.set_item_metadata(deal.item_count - 1, str(k))
+		if str(k) == str(o.deal):
+			deal.select(deal.item_count - 1)
+	row.add_child(deal)
+	var l1 := Label.new()
+	l1.text = "for"
+	row.add_child(l1)
+	var rounds := SpinBox.new()
+	rounds.name = "CounterRounds"
+	rounds.min_value = 1
+	rounds.max_value = maxi(1, int(c.max_rounds))
+	rounds.value = clampi(int(o.rounds), 1, int(rounds.max_value))
+	row.add_child(rounds)
+	var l2 := Label.new()
+	l2.text = "rounds; %s pays you" % nation_name(from)
+	row.add_child(l2)
+	var pay := SpinBox.new()
+	pay.name = "CounterPayment"
+	pay.min_value = 0
+	pay.max_value = int(c.max_payment)
+	pay.value = mini(int(o.get("payment", 0)), int(c.max_payment))
+	pay.editable = int(c.max_payment) > 0
+	row.add_child(pay)
+	var l3 := Label.new()
+	l3.text = "points (of %d)" % int(c.max_payment)
+	row.add_child(l3)
+	var note := Label.new()
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD
+	note.add_theme_font_size_override("font_size", 13)
+	note.add_theme_color_override("font_color", Color(0.8, 0.78, 0.7))
+	respond_editor.add_child(note)
+	var brow := HBoxContainer.new()
+	brow.alignment = BoxContainer.ALIGNMENT_CENTER
+	brow.add_theme_constant_override("separation", 16)
+	respond_editor.add_child(brow)
+	var send := _button("Send the counter", func():
+		var e := act({"kind": "counter", "from": from, "deal": str(deal.get_item_metadata(deal.selected)),
+			"rounds": int(rounds.value), "payment": int(pay.value)})
+		if e != "":
+			note.text = "Can't counter with that: " + e)
+	send.name = "SendCounter"
+	brow.add_child(send)
+	brow.add_child(_button("Back", func():
+		_clear(respond_editor)
+		respond_editor.visible = false))
+	var same := func() -> bool:
+		return str(deal.get_item_metadata(deal.selected)) == str(o.deal) and int(rounds.value) == int(o.rounds) and int(pay.value) == int(o.get("payment", 0))
+	var upd := func():
+		var rnd := maxi(1, int(state.get("round", 0)))
+		var k := str(deal.get_item_metadata(deal.selected))
+		note.text = "%s Through round %d if %s accepts.%s" % [DiplomacyView.DEAL_TIPS.get(k, ""), rnd + int(rounds.value), nation_name(from),
+			" %s pays you %d points." % [nation_name(from), int(pay.value)] if int(pay.value) > 0 else ""]
+		if same.call():
+			note.text = "A counter must change the terms (the deal, the rounds or the payment)."
+		send.disabled = same.call()
+	deal.item_selected.connect(func(_i): upd.call())
+	rounds.value_changed.connect(func(_v): upd.call())
+	pay.value_changed.connect(func(_v): upd.call())
+	upd.call()
+
+
+## The host of the guest army whose access ended (`access_end`), or -1.
+func _access_end_host() -> int:
+	var d = prompt.get("diplomacy") if prompt != null else null
+	var ae = d.get("access_end") if d != null else null
+	return int(ae.host) if ae != null else -1
+
+
+## `access_end` (rules round 3): the guest army's access ended; the window asks Leave or Stay
+## regardless (with the odds of the fight and the breach's cost, and a confirmation).
+func _prompt_access_end(p: Dictionary) -> void:
+	var d = p.get("diplomacy")
+	var ae = d.get("access_end") if d != null else null
+	if ae == null:
+		prompt_hint.text = "A guest army must leave or stay."
+		return
+	prompt_hint.text = "%s's access to %s has ended: choose in the window whether %s leaves or stays." % [
+		nation_name(int(p.seat)), nation_name(int(ae.host)), marshal_name(int(ae.marshal))]
+	_show_access_end(p, false)
+
+
+func access_end_text(ae: Dictionary) -> String:
+	return "%s (%d units) stands in %s, in %s's land, and its military access has ended." % [
+		marshal_name(int(ae.marshal)), int(ae.units), data.territory_name(int(ae.territory)), nation_name(int(ae.host))]
+
+
+func _show_access_end(p: Dictionary, confirming: bool) -> void:
+	var ae = p.diplomacy.get("access_end") if p.get("diplomacy") != null else null
+	if ae == null:
+		respond_layer.visible = false
+		return
+	var id := int(ae.marshal)
+	var host := nation_name(int(ae.host))
+	var where := data.territory_name(int(ae.territory))
+	var pct := roundi(float(ae.p_win) * 100)
+	respond_title.text = ("%s: access ended" % nation_name(int(p.seat))) if not confirming else "Stay regardless?"
+	respond_label.text = access_end_text(ae)
+	var lines := PackedStringArray()
+	var lt = ae.get("leave_to")
+	if lt != null:
+		lines.append("Leave: %s marches to %s (no fight, no cost)." % [marshal_name(id), data.territory_name(int(lt))])
+	else:
+		lines.append("Leave: none of your provinces can be reached, so the army disbands.")
+	var cost := "Stay regardless: a breach of treaty. Your unrest rises by %d (to %d)%s, every other power likes you %.2f less, and every treaty with %s ends." % [
+		int(ae.unrest), int(ae.unrest_after), " — a revolt!" if bool(ae.get("revolt", false)) else "", float(ae.friendliness_loss), host]
+	if bool(ae.can_stay):
+		lines.append(cost)
+		lines.append("The army at once fights %s's %d units in %s to the end: %d%% to win and take %s; if it loses, the army is gone." % [
+			host, int(ae.defenders), where, pct, where])
+	else:
+		lines.append("Staying isn't possible here (%s)." % ("the army has no units" if int(ae.units) == 0 else "%s is %s's last province" % [where, host]))
+	respond_detail.text = "\n".join(lines)
+	_clear(respond_box)
+	_clear(respond_editor)
+	respond_editor.visible = false
+	if confirming:
+		var yes := _button("Yes, stay and fight (%d%%)" % pct, func(): act({"kind": "access_end", "marshal": id, "stay": true}))
+		yes.name = "ConfirmStay"
+		yes.custom_minimum_size = Vector2(200, 38)
+		respond_box.add_child(yes)
+		var back := _button("Back", func(): _show_access_end(prompt, false))
+		back.name = "Back"
+		back.custom_minimum_size = Vector2(120, 38)
+		respond_box.add_child(back)
+	else:
+		var go := _button("Leave", func(): act({"kind": "access_end", "marshal": id, "stay": false}))
+		go.name = "Leave"
+		go.custom_minimum_size = Vector2(140, 38)
+		respond_box.add_child(go)
+		if bool(ae.can_stay):
+			var st := _button("Stay regardless… (%d%%)" % pct, func(): _show_access_end(prompt, true), cost)
+			st.name = "Stay"
+			st.custom_minimum_size = Vector2(200, 38)
+			respond_box.add_child(st)
 	respond_layer.visible = true
 
 

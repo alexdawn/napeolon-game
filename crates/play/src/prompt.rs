@@ -951,6 +951,10 @@ pub struct AttackFrom {
     /// then carries the choices); `attack` with any dice and `blitz` are the same action.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub battle: bool,
+    /// Garrison battles: per target in `to` (same order), the typed odds of the battle with the
+    /// defender's standing joiners (`GameState::preview_garrison_battle`; walls as infantry).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub odds: Vec<crate::napoleonic::MarchOdds>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -1101,7 +1105,19 @@ impl Prompt {
                     let to: Vec<TerritoryId> =
                         s.map.neighbours(from).iter().copied().filter(|&t| s.owner[t as usize] != p && !s.attack_blocked(p, t)).collect();
                     if !to.is_empty() {
-                        out.attack.push(AttackFrom { from, to, max_dice: a.min(3) as u8, units: a, battle: s.garrison_battles() });
+                        let battle = s.garrison_battles();
+                        let odds = if battle {
+                            to.iter()
+                                .map(|&t| {
+                                    let (a, d, dm) = s.preview_garrison_battle(from, t);
+                                    let p_win = r4(engine::units::p_win_with(&a, &d, true, &s.combat_with(false, dm)));
+                                    crate::napoleonic::MarchOdds { attackers: a, defenders: d, p_win, walls: s.walls(t) }
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        out.attack.push(AttackFrom { from, to, max_dice: a.min(3) as u8, units: a, battle, odds });
                     }
                 }
                 out.can_end = Some("end_attack");

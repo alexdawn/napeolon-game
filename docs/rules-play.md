@@ -32,6 +32,9 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
   a garrison that attacked and didn't take its target can't attack or move again that turn.
 - Click an army's tag (gold ring) to select it, then a green province to march or a red one to
   attack. Dragging a counter onto a target does the same.
+- To attack with a garrison, click its province (gold ring), then a red target: the panel shows
+  the odds of the battle fought to the end, and **Attack** opens the battle window, as for an
+  army (armies in reach may join; press on or retreat after each round).
 
 ## Fortresses
 
@@ -71,7 +74,9 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
   victory can't buy an extra march in the same turn). Choose:
   - **+movement**: one more march a turn (up to 4);
   - **+supply**: a bigger forage train (+2 units fed, up to +10).
-- The level-up window opens when one is ready; you can also decide later in the turn.
+- The level-up window opens at the start of the turn the level is ready and stays until you
+  choose. A selected army's sheet shows a level won this turn and the victories it still needs
+  for the next one; the battle result says when a marshal earns a level.
 - A **killed** marshal is replaced 2 turns later by a **rookie**: a new commander from your
   nation's history (Ney, Beresford, Schwarzenberg, Gneisenau, Barclay de Tolly, La Romana,
   Hurshid Pasha...) with no levels and an empty army, at your largest province.

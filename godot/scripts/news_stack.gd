@@ -9,7 +9,7 @@ extends Control
 
 const MAX_SHOWN := 6
 const ITEM_W := 250.0
-const GLYPHS := {"defeated": "☠", "faction": "⚑", "treaty": "✒", "broken": "✂", "reform": "⚙", "city": "♜"}
+const GLYPHS := {"defeated": "☠", "faction": "⚑", "treaty": "✒", "broken": "✂", "reform": "⚙", "city": "♜", "rookie": "★"}
 const DEALS := {"peace": "peace and friendship: neither shall attack the other",
 	"access": "military access: their armies may cross each other's lands", "trade": "commerce"}
 
@@ -151,6 +151,12 @@ func news_from_line(l: Dictionary, k: int) -> Array:
 					out.append(_item("faction", "%s rise in %s" % [_name(reb), _terr(e.territory)],
 						"Unrest has boiled over in %s. Townsmen and peasants have taken up arms against %s, driven out its garrison and proclaimed themselves %s. Whether this new power endures will depend on who comes to its aid, or to crush it." % [_terr(e.territory), _name(e.player), _name(reb)],
 						rnd, reb, k))
+			"marshal_rookie":
+				# Rules round 3: a killed marshal's army gets a new commander (no levels).
+				var who := str(e.get("name", "A new marshal"))
+				out.append(_item("rookie", "%s returns as a rookie" % who,
+					"With its marshal fallen, %s has given the command of his army to %s, a young officer of promise but no great battles behind him. Time will tell whether he is equal to it." % [_name(e.player), who],
+					rnd, int(e.player), k))
 			"liberated":
 				alive[int(e.player)] = true
 			"offer_answered":

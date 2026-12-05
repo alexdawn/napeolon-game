@@ -289,9 +289,11 @@ pub fn describe(st: &Step, r: &Replay) -> String {
                 nm.player(e, "host"),
                 nm.marshal(e, "marshal")
             )),
+            // The slot's old name (the killed marshal): names update after this step.
             "marshal_rookie" => extras.push(format!(
-                "{} takes command for {} (a rookie)",
+                "{} returns as a rookie, in {}'s place ({})",
                 e.get("name").and_then(Value::as_str).unwrap_or("a new marshal"),
+                nm.marshal(e, "marshal"),
                 nm.player(e, "player")
             )),
             "marshal_lost" => extras.push(format!(

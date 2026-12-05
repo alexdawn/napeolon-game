@@ -2,7 +2,9 @@
 
 A snapshot of where the project stands. The detailed record is in `plan.md`, `docs/notes.md`, `docs/europe.md`, `docs/attitudes.md` and `docs/godot-plan.md`.
 
-## On master
+## On main (formerly master)
+
+- **2026-12-05:** `godot` merged into main (playtest 3, diplomacy screen, the battles and rules3 UI); see the sections below.
 
 All tests pass, as of the diplomacy2 merge (2026-12-03): the overflow-checked workspace, 78 viewer tests, and the Godot checks (240 + 213 + 107). Master now holds every branch: phase 4, balance, diplomacy, diplomacy2, and `godot` up to e24c976. Earlier list:
 - the Rust workspace, with overflow checks (`CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true cargo test --release --workspace`);
@@ -58,7 +60,7 @@ All tests pass, as of the diplomacy2 merge (2026-12-03): the overflow-checked wo
   - **Proposal:** `victory_vp: 8` (52% → 34% at the limit with greedy) or a longer limit with seasons. Open questions are in `plan.md` and `docs/notes.md`.
   - **Merge fix:** the play prompt's garrison targets now use the engine's `attack_blocked`, so guest armies under a treaty are respected.
 
-## On branch `godot` (ahead of master: diplomacy screen, master merge, playtest 3), 2026-12-05
+## From branch `godot` (merged into main 2026-12-05): diplomacy screen, playtest 3
 
 - **Diplomacy screen (D):** friendliness, treaties, access and unrest for each major; propose
   peace or access with a payment; subsidies; breaking a treaty (cost, confirmation). Offer
@@ -85,9 +87,42 @@ All tests pass, as of the diplomacy2 merge (2026-12-03): the overflow-checked wo
   Details in "Playtest 3" below.
 - **To try it:** in `../strategy-game-godot`, run `tools/godot_build.sh`, then `$GODOT --path godot -- --new-game`.
 
+## Main (battles, rules3) merged into `godot`, with its play UI (2026-12-05)
+
+- **Merge (62f3a58):** conflicts in `game.rs` (`fight_round_typed`) and `docs/rules-play.md`
+  (both sides kept). `units::fire_by_type` now takes the battle's `Combat` (infantry attack
+  values) and rolls the marshal die (`units.marshal_die`) after the side's units, as
+  `melee_hits` does; the logged phase's marshal slot holds the die plus the level bonus dice.
+  The test runs three `Combat`s. Games are identical to main's apart from `phases` (Europe
+  seeds 3 and 7, with and without `marshal_die`, compared line by line).
+- **Garrison battles:** a garrison attack has one button, "Attack: open the battle", with the
+  typed odds (new `attack[].odds` in the prompt, from `preview_garrison_battle`); no dice
+  count or blitz. The attack is followed like a march (battle modal, joins, rounds, result),
+  AI garrison battles too.
+- **Counter offers:** Counter… in the offer modal (deal, rounds, a payment to you; the same
+  terms can't be sent); the proposer gets a counter modal ("X counters your offer with …",
+  Accept / Reject, no counter to a counter), behind a "Back to X: show the counter" cover in
+  hot seat. AI counters to a human use the same modal.
+- **Access ends:** the `access_end` window: where leaving goes, the stay's p_win, unrest
+  (and a revolt warning), the goodwill lost; Stay regardless… asks for confirmation. Hot-seat
+  covers to the guest and back.
+- **Levels:** the modal forces the choice when the level becomes usable, i.e. at the start of
+  the owner's next turn (the engine's `earned` joins `pending` at the end of the turn, and only
+  `pending` is offered). The army sheet shows a level won this turn and the victories still
+  needed; the battle result says "X earns a level: choose it at the start of your next turn".
+- **Rookies:** names follow `marshal_rookie` in play; the log reads "Hill returns as a rookie,
+  in Moore's place (Britain)"; a news item "Hill returns as a rookie". Stuart comes from the
+  scenario (checked in the header).
+- **Checks:** `replay_fixtures` writes `forks.json` (greedy Europe positions: Britain may land
+  an army; a guest's access ended; a proposer faces a counter). Phase 4 lands from the landing
+  fork (embark, sail and bank still from the random game); the hot-seat game has a 14-round
+  limit, so it always ends; new D6–D8 checks drive counters both ways and access end; the
+  scripted human counters, leaves or stays, and opens garrison battles (choosing the garrison
+  in the force chooser).
+
 ## Next steps
 
-1. **Playtest `godot`** (diplomacy screen, guests, playtest-3 UI), then merge it into master (mind the `phases` engine change vs the `battles` branch).
+1. **Playtest** the diplomacy screen, guests, playtest-3 UI and the rules-round-3 UI (counters, access end, garrison battles).
 2. **Decide the game length:** `victory_vp` 8, or 40–45 rounds with seasons. Late-game MCTS idling is the next agent job.
 3. **The rules design pass from playtest 1, closer to Shogun than Risk (in `plan.md`):**
    - undo until the first attack;

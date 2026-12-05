@@ -90,6 +90,18 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 		return true
 	if phase == "respond":
 		# Diplomacy: the offer modal names who is asked.
+		var cb := find_button(scene.respond_box, "Counter")
+		if cb != null and rng.randf() < 0.3:
+			# Counter offers: other terms (here: one round less, or one more if at 1).
+			cb.pressed.emit()
+			var rs: SpinBox = scene.respond_editor.find_child("CounterRounds", true, false)
+			rs.value = rs.value - 1 if rs.value > 1 else rs.value + 1
+			var sc: Button = scene.respond_editor.find_child("SendCounter", true, false)
+			check(sc != null and not sc.disabled, "the counter editor sends changed terms")
+			sc.pressed.emit()
+			if scene.prompt == null:
+				nap_acts["counter"] = nap_acts.get("counter", 0) + 1
+				return true
 		var yes := rng.randf() < 0.5
 		var b := find_button(scene.respond_box, "Accept" if yes else "Reject")
 		check(b != null and scene.respond_layer.visible and str(scene.respond_title.text).begins_with(scene.nation_name(int(p.seat))),
@@ -98,6 +110,25 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 			return false
 		b.pressed.emit()
 		nap_acts["respond"] = nap_acts.get("respond", 0) + 1
+		return true
+	if phase == "access_end":
+		# Rules round 3: leave, or stay regardless after the confirmation.
+		check(scene.respond_layer.visible and str(scene.respond_title.text).contains("access ended"),
+			"access ending shows the leave-or-stay window (%s)" % scene.respond_title.text)
+		var st := find_button(scene.respond_box, "Stay regardless")
+		if st != null and rng.randf() < 0.3:
+			st.pressed.emit()
+			var cs: Button = scene.respond_box.find_child("ConfirmStay", true, false)
+			check(cs != null and str(scene.respond_detail.text).contains("breach"), "staying asks for confirmation with its cost")
+			if cs != null:
+				cs.pressed.emit()
+				nap_acts["stay_regardless"] = nap_acts.get("stay_regardless", 0) + 1
+				return true
+		var lv := find_button(scene.respond_box, "Leave")
+		if lv == null:
+			return false
+		lv.pressed.emit()
+		nap_acts["leave"] = nap_acts.get("leave", 0) + 1
 		return true
 	if phase == "battle":
 		var rb := find_button(scene.battle_box, "Retreat")
@@ -219,7 +250,24 @@ func human_move(scene: Node, rng: RandomNumberGenerator, attacks: Dictionary) ->
 			attacks[turn] = n + 1
 			var a: Dictionary = opts[rng.randi() % opts.size()]
 			scene.click_territory(int(a.from))
+			# An army there too: the force chooser offers the garrison.
+			var gb := find_button(scene.prompt_box, "Garrison attack")
+			if gb != null:
+				gb.pressed.emit()
 			scene.click_territory(int((a.to as Array)[rng.randi() % (a.to as Array).size()]))
+			if a.get("battle", false):
+				# Garrison battles: one button opens the battle (no dice count, no blitz).
+				check(find_button(scene.prompt_box, "1 die") == null and find_button(scene.prompt_box, "Blitz") == null
+					and find_button(scene.prompt_box, "Attack: open the battle") != null, "a garrison attack offers only the battle")
+				check(str(scene.prompt_hint.text).contains("% to win"), "garrison battle odds shown: %s" % scene.prompt_hint.text)
+				scene.confirm()
+				if scene.prompt == null:
+					nap_acts["garrison_battle"] = nap_acts.get("garrison_battle", 0) + 1
+				else:
+					scene.cancel()
+					scene.cancel()
+					scene.end_phase(true)
+				return true
 			if rng.randf() < 0.5:
 				scene.confirm()  # blitz
 			else:
@@ -518,6 +566,91 @@ func diplomacy_checks(scene: Node, europe: Dictionary, runs_dir: String) -> void
 	scene.sel_army = -1
 	scene._rebuild_prompt()
 	check(scene.view.badges.access.is_empty(), "access marks go with the selection")
+	scene.abandon()
+
+	# D6. Counter offers (rules round 3): the human answers the AI's offer with a counter
+	# (Counter… in the offer modal: deal, rounds, a payment); the AI proposer answers it.
+	err = scene.start_fork(str(mj.file), int(mj.offer_index), int(mj.partner), "Ann", runs_dir)
+	check(err == "" and wait_act(scene) and str(scene.prompt.phase) == "respond", "fork at the AI's offer again: %s" % err)
+	var cbtn: Button = scene.respond_box.find_child("Counter", true, false)
+	check(cbtn != null and scene.prompt.diplomacy.get("counter") != null, "the offer modal has Counter…")
+	if cbtn != null:
+		cbtn.pressed.emit()
+		var cdeal: OptionButton = scene.respond_editor.find_child("CounterDeal", true, false)
+		var crounds: SpinBox = scene.respond_editor.find_child("CounterRounds", true, false)
+		var cpay: SpinBox = scene.respond_editor.find_child("CounterPayment", true, false)
+		var csend: Button = scene.respond_editor.find_child("SendCounter", true, false)
+		check(cdeal != null and crounds != null and cpay != null and csend != null and scene.respond_editor.visible,
+			"the counter editor has deal, rounds and payment")
+		check(csend.disabled, "the same terms can't be sent as a counter")
+		crounds.value = maxf(1.0, crounds.value - 2.0) if crounds.value > 1 else 2.0
+		if cpay.editable:
+			cpay.value = 1
+		check(not csend.disabled, "changed terms can be sent")
+		before = scene.steps
+		csend.pressed.emit()
+		for i in 6000:
+			tick(scene, 0.0)
+			if texts_since(scene, before + 1).contains("'s counter"):
+				break
+			OS.delay_msec(1)
+		var t6 := texts_since(scene, before + 1)
+		check(t6.contains("counters %s's offer" % scene.nation_name(int(mj.seat))), "the counter is logged: %s" % t6)
+		check(t6.contains("accepts %s's counter" % pn) or t6.contains("rejects %s's counter" % pn), "the proposer answers the counter: %s" % t6)
+	scene.abandon()
+
+	# D7. An AI's counter to the human's offer (forked where the proposer must answer one): the
+	# modal shows the counter's terms; accepting is logged as accepting the counter.
+	var fk = JSON.parse_string(FileAccess.get_file_as_string(fx.path_join("forks.json")))
+	check(fk != null and fk.has("counter") and fk.has("access_end"), "the counter and access-end fixtures exist")
+	if fk == null:
+		return
+	err = scene.start_fork(str(fk.counter.file), int(fk.counter.action_index), int(fk.counter.seat), "Ann", runs_dir)
+	check(err == "" and wait_act(scene) and str(scene.prompt.phase) == "respond", "fork at a countered offer: %s" % err)
+	var co = scene.prompt.diplomacy.get("respond")
+	check(co != null and bool(co.counter) and scene.prompt.diplomacy.get("counter") == null, "the proposer sees a counter (no counter to a counter)")
+	if co != null:
+		var cn: String = scene.nation_name(int(co.to))
+		check(scene.respond_layer.visible and str(scene.respond_title.text).contains("answers a counter offer")
+			and str(scene.respond_label.text).contains("%s counters your offer with" % cn), "the counter modal: %s / %s" % [scene.respond_title.text, scene.respond_label.text])
+		check(scene.respond_box.find_child("Counter", true, false) == null, "no Counter… button for a counter")
+		before = scene.steps
+		(scene.respond_box.find_child("Accept", true, false) as Button).pressed.emit()
+		for i in 3000:
+			tick(scene, 0.0)
+			if scene.steps > before:
+				break
+			OS.delay_msec(1)
+		check(texts_since(scene, before + 1).contains("accepts %s's counter" % cn), "accepting the counter is logged: %s" % texts_since(scene, before + 1))
+	scene.abandon()
+
+	# D8. Access ends (rules round 3): the guest chooses Leave or Stay regardless in a window
+	# with the odds and the breach's cost; staying needs a confirmation.
+	err = scene.start_fork(str(fk.access_end.file), int(fk.access_end.action_index), int(fk.access_end.seat), "Ann", runs_dir)
+	check(err == "" and wait_act(scene) and str(scene.prompt.phase) == "access_end", "fork at an access end: %s" % err)
+	var ae = scene.prompt.diplomacy.get("access_end")
+	check(ae != null and bool(ae.can_stay), "the prompt carries the guest army's choice")
+	if ae != null:
+		var detail := str(scene.respond_detail.text)
+		check(scene.respond_layer.visible and str(scene.respond_title.text).contains("access ended") and str(scene.respond_label.text).contains(scene.marshal_name(int(ae.marshal))),
+			"the access-end window names the army: %s / %s" % [scene.respond_title.text, scene.respond_label.text])
+		check(detail.contains("%d%% to win" % roundi(float(ae.p_win) * 100)) and detail.contains("unrest rises by %d" % int(ae.unrest)) and detail.contains("Leave:"),
+			"it shows the odds, the breach cost and where leaving goes: %s" % detail)
+		check(not scene.diplo.visible, "the diplomacy screen is closed for the choice")
+		(scene.respond_box.find_child("Stay", true, false) as Button).pressed.emit()
+		check(str(scene.respond_title.text) == "Stay regardless?" and scene.respond_box.find_child("ConfirmStay", true, false) != null, "Stay asks for confirmation")
+		(scene.respond_box.find_child("Back", true, false) as Button).pressed.emit()
+		check(scene.respond_box.find_child("Leave", true, false) != null, "Back returns to the choice")
+		(scene.respond_box.find_child("Stay", true, false) as Button).pressed.emit()
+		before = scene.steps
+		(scene.respond_box.find_child("ConfirmStay", true, false) as Button).pressed.emit()
+		for i in 3000:
+			tick(scene, 0.0)
+			if scene.steps > before:
+				break
+			OS.delay_msec(1)
+		var t8 := texts_since(scene, before + 1)
+		check(t8.contains("stays in %s regardless" % scene.data.territory_name(int(ae.territory))), "staying regardless is logged with the fight: %s" % t8)
 	scene.abandon()
 
 
@@ -1064,84 +1197,101 @@ func _initialize() -> void:
 	var batt := {}
 	var bframes := 0
 	var embarked_turn := -1
-	while bframes < 300000 and (p4.land == 0 or p4.embark == 0) and not (scene.finished and scene.shown == scene.steps):
-		bframes += 1
-		tick(scene)
-		if not scene.can_act():
-			OS.delay_msec(1)
-			continue
-		var p: Dictionary = scene.prompt
-		var ph := str(p.phase)
-		if p.get("treasury") != null:
-			p4.treasury += 1
-		if scene.battle_layer.visible and scene.battle_layer.has_meta("result"):
-			scene.confirm()
-			continue
-		if ph in ["join", "battle"]:
-			if p.get("battle") != null and p.battle.get("landing") != null and scene.battle_layer.visible:
-				p4.landing_modal += 1
-			scene.confirm()
-			continue
-		if ph == "reinforce" and scene.offers_kind("bank") and int(p.pool) <= 2 and p4.bank < 2:
-			var bk := find_button(scene.prompt_box, "Bank the rest")
-			if bk != null:
-				bk.pressed.emit()
-				p4.bank += 1
+	var landing_fork := {}
+	# The landing comes from a fixed position (a greedy game where Britain may land an army now,
+	# found by replay_fixtures), so the check doesn't depend on a random game reaching one.
+	for stage in ["game", "fork"]:
+		if stage == "fork":
+			check(p4.embark > 0 and p4.sail > 0 and p4.treasury > 0, "phase 4 through the scene: embark and sail (%s)" % p4)
+			check(p4.bank > 0 or not scene.finished, "banking: %s" % p4)
+			scene.abandon()
+			var fxs := OS.get_environment("REPLAY_FIXTURES")
+			var fk = JSON.parse_string(FileAccess.get_file_as_string(fxs.path_join("forks.json"))) if fxs != "" else null
+			check(fk != null and fk.has("landing"), "the landing fixture exists")
+			if fk == null:
+				break
+			landing_fork = fk.landing
+			err = scene.start_fork(str(fk.landing.file), int(fk.landing.action_index), int(fk.landing.seat), "Ann", runs_dir)
+			check(err == "" and scene.nation_name(int(fk.landing.seat)) == "Britain", "fork at Britain's landing position: %s" % err)
+			embarked_turn = -1
+		bframes = 0
+		while bframes < 300000 and not (p4.land > 0 if stage == "fork" else (p4.embark > 0 and p4.sail > 0)) and not (scene.finished and scene.shown == scene.steps):
+			bframes += 1
+			tick(scene)
+			if not scene.can_act():
+				OS.delay_msec(1)
 				continue
-		if ph == "attack":
-			# Land first: a group with an unload target.
-			var p4_acted := false
-			for g in p.get("groups", []):
-				if not (g.get("marshals", []) as Array).is_empty():
-					p4.sea_army += 1
-				if not (g.get("unload", []) as Array).is_empty() and not (g.get("marshals", []) as Array).is_empty():
-					scene.click_sea(int(g.zone))
-					scene._select_group(int(g.group))
-					scene._rebuild_prompt()
-					var u: Dictionary = g.unload[0]
-					scene.click_territory(int(u.to))
-					var before: int = scene.steps
-					scene.confirm()
-					if scene.prompt == null or scene.steps != before:
-						p4.land += 1
-						p4_acted = true
-					break
-			if p4_acted:
+			var p: Dictionary = scene.prompt
+			var ph := str(p.phase)
+			if p.get("treasury") != null:
+				p4.treasury += 1
+			if scene.battle_layer.visible and scene.battle_layer.has_meta("result"):
+				scene.confirm()
 				continue
-			# Sail a group with an army aboard.
-			for g in p.get("groups", []):
-				if not (g.get("marshals", []) as Array).is_empty() and not (g.get("moves", []) as Array).is_empty() and brng.randf() < 0.7:
-					scene.click_sea(int(g.zone))
-					scene._select_group(int(g.group))
-					var before: int = scene.steps
-					scene.click_sea(int(g.moves[brng.randi() % (g.moves as Array).size()].to))
-					if scene.prompt == null or scene.steps != before:
-						p4.sail += 1
-						p4_acted = true
-					break
-			if p4_acted:
+			if ph in ["join", "battle"]:
+				if p.get("battle") != null and p.battle.get("landing") != null and scene.battle_layer.visible:
+					p4.landing_modal += 1
+				scene.confirm()
 				continue
-			# Embark an army (once a turn).
-			if embarked_turn != int(p.turn):
-				for m in p.get("marches", []):
-					if not (m.get("embark", []) as Array).is_empty():
-						scene.click_territory(int(m.from))
-						if scene.sel_army != int(m.marshal):
-							scene.sel_army = int(m.marshal)
-							scene._rebuild_prompt()
-						var eb := find_button(scene.prompt_box, "⛵ Embark")
-						if eb != null:
-							eb.pressed.emit()
-							if scene.prompt == null:
-								p4.embark += 1
-								embarked_turn = int(p.turn)
-								p4_acted = true
+			if ph == "reinforce" and scene.offers_kind("bank") and int(p.pool) <= 2 and p4.bank < 2:
+				var bk := find_button(scene.prompt_box, "Bank the rest")
+				if bk != null:
+					bk.pressed.emit()
+					p4.bank += 1
+					continue
+			if ph == "attack":
+				# Land first: a group with an unload target.
+				var p4_acted := false
+				for g in p.get("groups", []):
+					if not (g.get("marshals", []) as Array).is_empty():
+						p4.sea_army += 1
+					if not (g.get("unload", []) as Array).is_empty() and not (g.get("marshals", []) as Array).is_empty():
+						scene.click_sea(int(g.zone))
+						scene._select_group(int(g.group))
+						scene._rebuild_prompt()
+						var u: Dictionary = g.unload[0]
+						scene.click_territory(int(u.to))
+						var before: int = scene.steps
+						scene.confirm()
+						if scene.prompt == null or scene.steps != before:
+							p4.land += 1
+							p4_acted = true
 						break
-			if p4_acted:
-				continue
-		human_move(scene, brng, batt)
-	check(p4.embark > 0 and p4.land > 0 and p4.treasury > 0, "phase 4 through the scene: %s" % p4)
-	check(p4.bank > 0 or not scene.finished, "banking: %s" % p4)
+				if p4_acted:
+					continue
+				# Sail a group with an army aboard.
+				for g in p.get("groups", []):
+					if not (g.get("marshals", []) as Array).is_empty() and not (g.get("moves", []) as Array).is_empty() and brng.randf() < 0.7:
+						scene.click_sea(int(g.zone))
+						scene._select_group(int(g.group))
+						var before: int = scene.steps
+						scene.click_sea(int(g.moves[brng.randi() % (g.moves as Array).size()].to))
+						if scene.prompt == null or scene.steps != before:
+							p4.sail += 1
+							p4_acted = true
+						break
+				if p4_acted:
+					continue
+				# Embark an army (once a turn).
+				if embarked_turn != int(p.turn):
+					for m in p.get("marches", []):
+						if not (m.get("embark", []) as Array).is_empty():
+							scene.click_territory(int(m.from))
+							if scene.sel_army != int(m.marshal):
+								scene.sel_army = int(m.marshal)
+								scene._rebuild_prompt()
+							var eb := find_button(scene.prompt_box, "⛵ Embark")
+							if eb != null:
+								eb.pressed.emit()
+								if scene.prompt == null:
+									p4.embark += 1
+									embarked_turn = int(p.turn)
+									p4_acted = true
+							break
+				if p4_acted:
+					continue
+			human_move(scene, brng, batt)
+	check(p4.land > 0, "phase 4 through the scene: Britain lands an army from the fixture position (%s, %s)" % [p4, landing_fork])
 	scene.abandon()
 	var aseats := []
 	for i in int(europe.scenarios[0].majors):
@@ -1164,12 +1314,15 @@ func _initialize() -> void:
 	check(ai_landings.get(1, 0) > 0, "AI Britain lands armies in play (landings by seat: %s, %d lines)" % [ai_landings, seen_lines])
 	scene.abandon()
 
-	# 3h. A full Europe preset game (balance round: fortresses, treaties, scaled income, the
-	# nation mechanics) with France and Britain human (hot seat) against AIs, to the end.
+	# 3h. A Europe preset game (balance round: fortresses, treaties, scaled income, the nation
+	# mechanics; rules round 3: counters, access ending) with France and Britain human (hot
+	# seat) against AIs, to the end.
 	var hseats := []
 	for i in int(europe.scenarios[0].majors):
 		hseats.append({"type": "human", "name": ["Ann", "Bob"][i]} if i < 2 else {"type": "ai", "spec": "greedy"})
-	err = scene.start({"map": europe.file, "seed": 17, "rules": {"preset": "napoleonic-europe"}, "seats": hseats}, runs_dir)
+	# A 14-round limit: the game always reaches its end (by the turn limit if no one wins first),
+	# whatever trajectory the rules give it, within the frame budget.
+	err = scene.start({"map": europe.file, "seed": 17, "rules": {"preset": "napoleonic-europe", "max_rounds": 14}, "seats": hseats}, runs_dir)
 	check(err == "", "Europe hot seat (France, Britain) starts: %s" % err)
 	scene.set_speed(scene.SPEEDS.size() - 1)
 	var SI = load("res://scripts/scenario_info.gd")
@@ -1264,6 +1417,15 @@ func _initialize() -> void:
 	check(hs.treaty_end, "a log line says when a treaty ends")
 	# (Britain, the subsidiser, is human here; the subsidy text is checked in the Rust tests.)
 	print("  (walls in march odds seen: %s)" % hs.walls_odds)
+	# Rules round 3 in the UI: garrison attacks open battles; Britain's third marshal; the
+	# army sheet's level line; rookies in the news.
+	check(int(nap_acts.get("garrison_battle", 0)) > 0, "garrison attacks open battles through the scene (%s)" % nap_acts)
+	check((hd3.marshal_names as Array).has("Stuart"), "Britain's third marshal, Stuart, is in the game: %s" % hd3.marshal_names)
+	var lt: String = scene.level_text({"earned": 1, "wins_to_level": 1})
+	check(lt.contains("a level won this turn") and lt.contains("next turn") and lt.contains("1 more victory to the next level"), "level line: %s" % lt)
+	check(scene.level_text({"wins_to_level": 2}).contains("2 more victories") and not scene.level_text({"wins_to_level": 2}).contains("won this turn"), "level line without a level won")
+	var rk: Array = scene.news.news_from_line({"round": 5, "events": [{"kind": "marshal_rookie", "player": 1, "marshal": 4, "name": "Beresford"}]}, 1)
+	check(rk.size() == 1 and str(rk[0].headline) == "Beresford returns as a rookie", "a rookie makes the news: %s" % [rk])
 	scene.abandon()
 
 	# 3i. Diplomacy (the diplomacy round): the screen, offers both ways, hot seat, breaking,

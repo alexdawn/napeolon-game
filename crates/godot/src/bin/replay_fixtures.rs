@@ -3,7 +3,9 @@
 //! several positions of each log, re-simulated by the engine from the seed. The Godot check
 //! (tools/godot_check.sh, godot/tests/replay_check.gd) compares `ReplayLog` against it.
 //! Also `march-through.jsonl` and `march_through.json` (file, action_index, seat, offer_index,
-//! partner): a Europe game with military access, for the play check's diplomacy tests.
+//! partner): a Europe game with military access, for the play check's diplomacy tests; and
+//! `forks.json` (landing, access_end, counter: file, action_index, seat): positions in greedy
+//! Europe preset games where a landing, an access-end choice or a countered offer waits.
 //!   replay_fixtures OUT_DIR [REPO_ROOT]
 use serde_json::json;
 use std::path::PathBuf;
@@ -43,6 +45,20 @@ fn main() {
         "offer_index": mt.offer_index, "partner": mt.partner});
     std::fs::write(out.join("march_through.json"), serde_json::to_string(&mj).unwrap()).unwrap();
     println!("march-through: seat {} at action {} -> {}", mt.seat, mt.march_index, mt_path.display());
+    // Rules round 3 and phase 4 positions for the play check (forked for a human there).
+    let mut forks = serde_json::Map::new();
+    for (name, pos) in [
+        ("landing", strategy_godot::fixtures::landing_position(&root)),
+        ("access_end", strategy_godot::fixtures::access_end_position(&root)),
+        ("counter", strategy_godot::fixtures::countered_position(&root)),
+    ] {
+        let pos = pos.unwrap_or_else(|| panic!("no {name} position"));
+        let path = out.join(format!("fork-{name}.jsonl"));
+        std::fs::write(&path, &pos.log).unwrap();
+        println!("{name}: seat {} at action {} -> {}", pos.seat, pos.index, path.display());
+        forks.insert(name.into(), json!({"file": path.to_string_lossy(), "action_index": pos.index, "seat": pos.seat}));
+    }
+    std::fs::write(out.join("forks.json"), serde_json::to_string(&forks).unwrap()).unwrap();
     let r = json!({"logs": logs});
     std::fs::write(out.join("reference.json"), serde_json::to_string(&r).unwrap()).unwrap();
 }
