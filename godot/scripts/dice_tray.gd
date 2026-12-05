@@ -21,7 +21,7 @@ const PIP := Color("#1d1d1b")
 const BURST := Color("#ffd23f")
 const BURST_EDGE := Color("#ff7b2b")
 const PHASE_NAMES := {"salvo": "Opening salvo", "ranged": "Ranged fire", "melee": "Melee", "round": "Round"}
-const LABEL_W := 92.0
+const LABEL_W := 150.0
 const CAS_W := 150.0
 const ROW_GAP := 10.0
 const H := 104.0
@@ -255,9 +255,9 @@ func _draw() -> void:
 		var hits := 0
 		for d in dice:
 			hits += int(d.hit)
-		draw_string(font, Vector2(0, y + 13), side_names[s], HORIZONTAL_ALIGNMENT_LEFT, LABEL_W - 30.0, 12, side_colours[s])
-		var ht := "%d/%d" % [hits, dice.size()] if f >= settle else "%d" % dice.size()
-		draw_string(font, Vector2(LABEL_W - 30.0, y + 13), ht, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#f3ead2"))
+		draw_string(font, Vector2(0, y + 13), side_names[s], HORIZONTAL_ALIGNMENT_LEFT, LABEL_W - 52.0, 12, side_colours[s])
+		var ht := "%d hit%s" % [hits, "" if hits == 1 else "s"] if f >= settle else "%d dice" % dice.size()
+		draw_string(font, Vector2(LABEL_W - 50.0, y + 13), ht, HORIZONTAL_ALIGNMENT_LEFT, 46, 11, Color("#f3ead2"))
 		if dice.is_empty():
 			draw_string(font, Vector2(LABEL_W, y + 13), "no dice", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.6, 0.57, 0.5))
 		var n := dice.size()

@@ -6,6 +6,8 @@
 ## Run: tools/godot_check.sh
 extends SceneTree
 
+const BadgeLayerScript := preload("res://scripts/badge_layer.gd")
+
 var failures := 0
 var checks := 0
 var runs_dir := ""
@@ -519,6 +521,239 @@ func diplomacy_checks(scene: Node, europe: Dictionary, runs_dir: String) -> void
 	scene.abandon()
 
 
+## Playtest 3: dice, guests, news, the log filter, layers, skulls, level-ups chosen at once,
+## typed log text, watch mode after a surrender (fresh diplomacy, no turn buttons), and the
+## replay viewer's layout and table.
+func playtest3_checks(scene: Node, europe: Dictionary, runs_dir: String) -> void:
+	# P1. The dice tray on its own: counts, faces within the rules, hits flying to casualties.
+	var dt := DiceTray.new()
+	root.add_child(dt)
+	dt.size = Vector2(700, 104)
+	var ph := [{"phase": "salvo", "attacker": {"dice": [0, 0, 3, 0], "hits": [0, 0, 2, 0], "lost": [1, 0, 0]},
+			"defender": {"dice": [0, 0, 1, 0], "hits": [0, 0, 1, 0], "lost": [1, 0, 0], "walls": 1}},
+		{"phase": "melee", "attacker": {"dice": [5, 2, 0, 1], "hits": [1, 2, 0, 1], "lost": [2, 0, 0]},
+			"defender": {"dice": [4, 1, 0, 0], "hits": [2, 0, 0, 0], "lost": [3, 1, 0]}}]
+	var fin := [false]
+	dt.finished.connect(func(): fin[0] = true)
+	dt.play(ph, 0.4, "t")
+	check(dt.is_playing() and is_equal_approx(dt.duration(), 0.8) and dt.skip_btn.visible, "dice: two phases play for 0.8 s with a skip button")
+	var faces_ok := true
+	var counts_ok := true
+	var targets_ok := true
+	for i in 2:
+		for sd in 2:
+			var dice: Array = dt._dice[i][sd]
+			var side: Dictionary = ph[i]["attacker" if sd == 0 else "defender"]
+			var want := 0
+			var hits := 0
+			for k in 4:
+				want += int(side.dice[k])
+				hits += int(side.hits[k])
+			var got_hits := 0
+			for d in dice:
+				var r := DiceTray.face_range(int(d.type), sd == 0, bool(d.hit))
+				faces_ok = faces_ok and int(d.face) >= r.x and int(d.face) <= r.y
+				got_hits += int(d.hit)
+				if bool(d.hit):
+					targets_ok = targets_ok and int(d.target) < (dt._cas[i][1 - sd] as Array).size()
+			counts_ok = counts_ok and dice.size() == want and got_hits == hits
+	check(counts_ok, "dice: a die per unit rolled, as many hits as logged")
+	check(faces_ok, "dice: hit faces at or under the unit's value, misses above")
+	check(targets_ok and (dt._cas[0][1] as Array) == [0, 3] and (dt._cas[1][1] as Array) == [0, 0, 0, 1], "dice: casualties in order (walls last), hits aimed at them")
+	dt.skip()
+	check(not dt.is_playing() and fin[0] and not dt.skip_btn.visible, "dice: skip ends at once")
+	var syn := DiceTray.synth_round(5, 3, [1, 0, 0], 2)
+	check(syn.size() == 1 and int(syn[0].attacker.dice[0]) == 5 and int(syn[0].attacker.hits[0]) == 2 and int(syn[0].defender.hits[0]) == 1,
+		"dice without logged phases: consistent with the losses")
+	dt.queue_free()
+	check(BattleView.loss_text(3, [2, 1, 0]) == "2 infantry, 1 cavalry" and BattleView.loss_text(3, [1, 1, 1]) == "1 inf, 1 cav, 1 art"
+		and BattleView.loss_text(2, null) == "2", "battle rounds name unit types")
+	# P2. Guests: an army in another power's land keeps its colour and is marked.
+	var mk := BadgeLayerScript.markers_from([{"id": 0, "territory": 5, "owner": 1, "units": 4}, {"id": 1, "territory": 5, "owner": 0, "units": 2}],
+		func(i: int) -> String: return "M%d" % i, func(x: int) -> Color: return Color(float(x), 0, 0), PackedInt32Array([0, 0, 0, 0, 0, 0]))
+	check((mk[5].guests as Array) == [true, false] and (mk[5].colours as PackedColorArray)[0] == Color(1, 0, 0), "a guest army is marked with its own colour")
+	# P3. News from events.
+	var ns := NewsStack.new()
+	root.add_child(ns)
+	ns.nation = func(x: int) -> String: return "N%d" % x
+	ns.terr = func(t: int) -> String: return "T%d" % t
+	ns.cities = {7: "Vienna"}
+	ns.minors = {5: true}
+	ns.reset([true, true, true, false, false, true])
+	var lines := [
+		{"round": 3, "player": 0, "events": [{"kind": "conquered", "player": 0, "to": 7, "previous_owner": 2}]},
+		{"round": 3, "player": 1, "events": [{"kind": "revolt", "player": 1, "rebels": 3, "territory": 2}]},
+		{"round": 3, "player": 1, "events": [{"kind": "revolt", "player": 1, "rebels": 3, "territory": 4}]},
+		{"round": 3, "player": 1, "events": [{"kind": "uprising", "player": 1, "rebels": 4, "territory": 2, "taken": false}]},
+		{"round": 4, "player": 1, "events": [{"kind": "offer_answered", "player": 1, "from": 0, "deal": "access", "accepted": true, "until": 9, "payment": 2}]},
+		{"round": 4, "player": 1, "events": [{"kind": "offer_answered", "player": 1, "from": 0, "deal": "peace", "accepted": false}]},
+		{"round": 5, "player": 1, "events": [{"kind": "treaty_broken", "player": 1, "with": 0}]},
+		{"round": 5, "player": 1, "events": [{"kind": "reformed", "player": 1, "failed": true}, {"kind": "reformed", "player": 2, "reform": "decay"}]},
+		{"round": 6, "player": 0, "events": [{"kind": "eliminated", "player": 5, "by": 0}, {"kind": "eliminated", "player": 2, "by": 0}]}]
+	for k in lines.size():
+		ns.feed(lines[k], k + 1)
+	var kinds := []
+	for it in ns.items:
+		kinds.append(it.kind)
+	check(kinds == ["city", "faction", "treaty", "broken", "reform", "defeated"], "news from the big events only: %s" % str(kinds))
+	check(ns.box.get_child_count() == 6 and (ns.box.get_child(0) as Control).name == "News5", "the newest news on top of the stack")
+	ns.open_story(1)
+	check(ns.story_panel.visible and ns.story_text.text.contains("N3") and ns.story_title.text == "N3 rise in T2", "a click opens the story: %s" % ns.story_title.text)
+	ns.close_story()
+	var ev := InputEventMouseButton.new()
+	ev.button_index = MOUSE_BUTTON_RIGHT
+	ev.pressed = true
+	(ns.box.get_child(0) as Control).gui_input.emit(ev)
+	check(ns.shown_items().size() == 5 and ns.dismissed.size() == 1, "a right-click dismisses the news")
+	ns.set_upto(3)
+	check(ns.shown_items().size() == 2, "replay: only the news up to the position")
+	ns.queue_free()
+	# P4. Log categories.
+	var lc = scene.line_cats
+	check(lc.call({"events": [{"kind": "army_battle", "attacker": 1, "defender": 2}]}) == ["battles"]
+		and lc.call({"events": [{"kind": "army_battle", "attacker": 1, "defender": null}]}) == []
+		and lc.call({"events": [{"kind": "conquered"}, {"kind": "marshal_lost"}, {"kind": "eliminated"}]}) == ["territory", "marshals", "defeats"]
+		and lc.call({"events": [{"kind": "offer_made"}]}) == ["diplomacy"] and lc.call({"events": [{"kind": "subsidy"}]}) == [],
+		"log categories")
+
+	# P5. A Europe game as France against greedy, at Fast speed (AI battles play in the modal).
+	var seats := [{"type": "human", "name": "Ann"}]
+	for i in int(europe.scenarios[0].majors) - 1:
+		seats.append({"type": "ai", "spec": "greedy"})
+	var err: String = scene.start({"map": europe.file, "seed": 5, "rules": {"preset": "napoleonic-europe"}, "seats": seats}, runs_dir)
+	check(err == "", "playtest-3 game starts: %s" % err)
+	scene.set_speed(2)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 3
+	var attacks := {}
+	var seen := {}
+	for frame in 120000:
+		tick(scene, 0.25)
+		if scene.cover.visible:
+			scene.start_turn()
+		if frame % 500 == 0:
+			check(scene.view.badges.skulls == scene.view.badges.warnings, "a skull wherever the attrition glow is")
+		var bl: Control = scene.battle_layer
+		if bl.visible and bl.has_meta("watch") and not seen.has("watch"):
+			var ph2: Array = scene.battle_view.dice.phases
+			if not ph2.is_empty():
+				seen["watch"] = true
+				var only_continue := true
+				for b in scene.battle_box.get_children():
+					only_continue = only_continue and b is Button and (b as Button).text.begins_with("Continue")
+				check(only_continue, "an AI battle shows Continue only")
+				check(not bool(ph2[0].get("synthetic", false)) and (ph2[0] as Dictionary).has("attacker"), "AI battle dice are the engine's phases")
+		if scene.levelup_layer.visible and not seen.has("levelup"):
+			seen["levelup"] = true
+			check(find_button(scene.levelup_box, "Decide later") == null and scene.levelup_box.find_child("LevelUp_movement", true, false) != null,
+				"the level-up window has no Decide later")
+		if not scene.can_act():
+			if scene.finished:
+				break
+			OS.delay_msec(1)
+			continue
+		var p: Dictionary = scene.prompt
+		if str(p.phase) == "reinforce" and not seen.has("layers") and not scene._forage.is_empty():
+			seen["layers"] = true
+			scene.set_income(true)
+			check(scene.view.badges.layer_values == scene._income and not scene.view.badges.layer_signed and scene.view.badges.layer_text(int(p.place.territories[0])) != "",
+				"income layer: the numbers on the provinces")
+			var r_on: float = scene.view.badges.radius(0)
+			scene.set_forage(true)
+			var sup: PackedInt32Array = scene.supply_values()
+			var ok: bool = scene.view.badges.layer_signed and scene.view.badges.layer_values == sup and sup.size() == scene._forage.size()
+			for t in sup.size():
+				ok = ok and sup[t] == scene._forage[t] - int(scene.state.armies[t])
+			check(ok, "supply layer: forage minus units, signed")
+			var neg := -1
+			for t in sup.size():
+				if sup[t] < 0:
+					neg = t
+			check(neg < 0 or scene.view.badges.layer_text(neg).begins_with("−"), "a shortfall reads −N")
+			scene.set_forage(false)
+			check(scene.view.badges.layer_values.is_empty() and scene.view.badges.radius(0) > r_on, "counters shrink only while a layer is on")
+		if str(p.phase) == "battle" and not (scene.battle_track.get("rounds", []) as Array).is_empty() and not seen.has("mine"):
+			seen["mine"] = true
+			var dl: Array = scene.battle_track.dice
+			check(dl.size() == (scene.battle_track.rounds as Array).size() and scene.battle_view.dice.phases == dl[dl.size() - 1],
+				"the battle modal shows the newest round's dice")
+		if int(scene.state.get("round", 0)) >= 4 and seen.has("layers"):
+			break
+		human_move(scene, rng, attacks)
+	check(seen.has("watch") and seen.has("layers"), "saw an AI battle with dice and the layers: %s" % str(seen))
+	# The log: unit types named, the filter shows the important lines, All shows every one.
+	var all_text := texts_since(scene, 1)
+	check(all_text.contains(" infantry in ") and all_text.contains("; killed "), "the log names unit types")
+	check(scene.log_line_count() == scene.shown, "the log keeps every line (%d of %d)" % [scene.log_line_count(), scene.shown])
+	var important: int = scene.log_shown_count()
+	scene.set_log_filter("all", true)
+	var every: int = scene.log_shown_count()
+	check(every == scene._entries.size() and important < every, "the filter shows %d important lines of %d" % [important, every])
+	scene.set_log_filter("all", false)
+	scene.set_log_filter("battles", false)
+	check(scene.log_shown_count() <= important and not (scene.log_filter_box.get_node("Log_battles") as Button).button_pressed, "a category toggles off")
+	scene.set_log_filter("battles", true)
+	# News: the play scene's stack matches the lines shown.
+	var ref := NewsStack.new()
+	ref.reset(scene.session.state(0).alive)
+	for k in range(1, scene.shown + 1):
+		ref.feed(scene.session.line(k), k, false)
+	check(ref.items.size() == scene.news.items.size() and scene.news.items.size() > 0, "news in play: %d items (%d expected)" % [scene.news.items.size(), ref.items.size()])
+	ref.free()
+	# P6. Surrender: watch mode.
+	var dip_seat := 0
+	err = scene.surrender(runs_dir)
+	check(err == "" and scene.watching and not scene.skip_btn.visible, "after a surrender: no 'Skip to my turn'")
+	for i in 30000:
+		tick(scene, 0.25)
+		if scene.battle_layer.visible and scene.battle_layer.has_meta("watch"):
+			var sk = scene.battle_view.extra.get_node_or_null("SkipTurn")
+			var bad := false
+			for b in scene.battle_box.get_children():
+				bad = bad or not (b as Button).text.begins_with("Continue")
+			check(not bad and (sk == null or not sk.visible), "watching: the battle modal has Continue only")
+			break
+		OS.delay_msec(1)
+	scene.open_diplomacy()
+	var fresh = scene.session.diplomacy_for(dip_seat)
+	check(scene.diplo.visible and fresh is Dictionary, "watching: the diplomacy screen opens with the game's current state")
+	if fresh is Dictionary:
+		var alive_ok := true
+		for w in fresh.get("powers", []):
+			alive_ok = alive_ok and bool(scene.state.alive[int(w.seat)]) or int(scene.shown) < int(scene.steps)
+		check(alive_ok, "watching: only living powers are listed")
+		var grid: GridContainer = scene.diplo.body.get_child(0) if scene.diplo.body.get_child_count() > 0 else null
+		check(grid != null and grid.get_child_count() == 5 * (1 + (fresh.powers as Array).size()), "watching: one row per living power")
+	scene.close_diplomacy()
+	var log_path: String = scene._log_path()
+	scene.abandon()
+	# P7. The replay viewer: the side panel ends at the bottom bar, the chart is not hidden,
+	# eliminated factions leave the table, news follows the position.
+	var rv: Node = load("res://scenes/replay.tscn").instantiate()
+	root.add_child(rv)
+	await process_frame
+	rv.open_log(log_path)
+	rv.tabs.current_tab = rv.TAB_CHART
+	for i in 4:
+		await process_frame
+	var sp: Control = rv.side_panel
+	var bp: Control = rv.bottom_panel
+	check(is_equal_approx(sp.offset_bottom, -maxf(rv.BOTTOM_H, bp.size.y)), "replay: the side panel ends at the bottom bar (%s vs %s)" % [sp.offset_bottom, bp.size.y])
+	check(rv.chart_view.get_global_rect().end.y <= bp.get_global_rect().position.y + 1.0 and rv.chart_view.is_visible_in_tree(),
+		"replay: the chart is above the playback bar (%s vs %s)" % [rv.chart_view.get_global_rect(), bp.get_global_rect()])
+	rv.seek(rv.replay.step_count())
+	var st: Dictionary = rv.state
+	var rows_ok := true
+	for s in rv._legend_rows.size():
+		rows_ok = rows_ok and (rv._legend_rows[s][0] as Control).visible == bool(st.alive[s])
+	check(rows_ok, "replay: eliminated factions (and unrisen rebels) leave the table")
+	check(rv.news.items.size() > 0 and rv.news.shown_items().size() > 0, "replay: news")
+	rv.seek(0)
+	check(rv.news.shown_items().is_empty(), "replay: no news at the start")
+	rv.queue_free()
+	await process_frame
+
+
 func _initialize() -> void:
 	if not ClassDB.class_exists("GameSession"):
 		printerr("FAIL: GameSession class missing (tools/godot_build.sh)")
@@ -581,6 +816,15 @@ func _initialize() -> void:
 	if OS.get_environment("PLAY_ONLY") == "diplomacy":
 		diplomacy_checks(scene, europe, runs_dir)
 		scene.queue_free()
+		await process_frame
+		print("%d checks, %d failures" % [checks, failures])
+		quit(1 if failures else 0)
+		return
+	# PLAY_ONLY=playtest3: only the playtest-3 checks.
+	if OS.get_environment("PLAY_ONLY") == "playtest3":
+		await playtest3_checks(scene, europe, runs_dir)
+		if is_instance_valid(scene):
+			scene.queue_free()
 		await process_frame
 		print("%d checks, %d failures" % [checks, failures])
 		quit(1 if failures else 0)
@@ -1155,6 +1399,9 @@ func _initialize() -> void:
 	scene = load("res://scenes/play.tscn").instantiate()
 	root.add_child(scene)
 	await process_frame
+
+	# 3f. Playtest 3 (dice, news, log filter, layers, watch mode, replay layout).
+	await playtest3_checks(scene, europe, runs_dir)
 
 	# 4. Abandon: the game thread stops, the session says so, the log stays.
 	err = scene.start({"map": "maps/twin-seas.json", "seed": 13,

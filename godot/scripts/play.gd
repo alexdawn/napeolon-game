@@ -169,7 +169,7 @@ var _last_action := {}  ## the action of the last line shown (hot-seat cover tex
 ## tooltip, cats}); the list shows those whose categories are on (or all with "All").
 const LOG_CATS := [["battles", "Battles", "Battles between marshals"], ["territory", "Territory", "Provinces changing hands (conquests, revolts, uprisings, liberation)"],
 	["marshals", "Marshals", "Marshals killed or captured"], ["defeats", "Defeats", "Factions defeated"],
-	["diplomacy", "Diplomacy", "Offers, treaties signed and broken, subsidies, guests sent home"]]
+	["diplomacy", "Diplomacy", "Offers, treaties signed and broken, guests overstaying or sent home (subsidies: All)"]]
 var log_filter := {"all": false, "battles": true, "territory": true, "marshals": true, "defeats": true, "diplomacy": true}
 var _entries: Array = []
 var log_filter_box: HBoxContainer
@@ -411,7 +411,7 @@ func _update_value_layer() -> void:
 		var f := PackedInt32Array()
 		for v in sup:
 			f.append(clampi(v, -6, 6))
-		var r := view.set_value_layer(f, g)
+		var r := view.set_value_layer(f, g, Vector2i(-6, 6))
 		_show_value_legend("Supply: forage − units (red: short)", g, r)
 		view.badges.set_layer(sup, true)
 	else:
@@ -664,12 +664,12 @@ static func line_cats(l: Dictionary) -> Array:
 				c = "marshals"
 			"eliminated":
 				c = "defeats"
-			"offer_made", "offer_answered", "treaty_broken", "subsidy", "army_expelled", "overstay":
+			"offer_made", "offer_answered", "treaty_broken", "army_expelled", "overstay":
 				c = "diplomacy"
 		if c != "" and not out.has(c):
 			out.append(c)
 	var ak := str((l.get("action", {}) as Dictionary).get("kind", "")) if l.get("action") is Dictionary else ""
-	if ak in ["offer", "respond", "break_treaty", "subsidy"] and not out.has("diplomacy"):
+	if ak in ["offer", "respond", "break_treaty"] and not out.has("diplomacy"):
 		out.append("diplomacy")
 	return out
 

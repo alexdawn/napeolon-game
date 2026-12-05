@@ -229,8 +229,8 @@ static func dice_seconds(round_pace: float) -> float:
 
 
 static func _short(head: String) -> String:
-	var h := head.replace(" (defending)", "")
-	return h if h.length() <= 12 else h.substr(0, 11) + "…"
+	var h := head.replace(" (defending)", "").replace(" (minor)", "")
+	return h if h.length() <= 14 else h.substr(0, 13) + "…"
 
 
 func _scroll_to_end() -> void:

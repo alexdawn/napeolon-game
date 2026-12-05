@@ -303,7 +303,7 @@ func _draw() -> void:
 
 ## Map position of territory t's badge centre with a value layer on (moved below the number).
 func _layer_offset() -> Vector2:
-	return Vector2(0, 21)
+	return Vector2(0, 12)
 
 
 ## A value layer's number, large, outlined, at the transform's origin.
@@ -311,13 +311,18 @@ func _layer_number(t: int, font: Font) -> void:
 	var txt := layer_text(t)
 	if txt == "":
 		return
-	var px := 22
-	var neg := layer_signed and layer_values[t] < 0
-	var col := Color("#c0392b") if neg else (Color("#1e6b34") if layer_signed else Color("#5b3a08"))
+	var px := 19
+	var v := layer_values[t]
+	var col := Color("#5b3a08")
+	if layer_signed:
+		col = Color("#c0392b") if v < 0 else (Color("#1e6b34") if v > 0 else Color("#5a5a56"))
 	var sz := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, px)
-	var pos := Vector2(-sz.x * 0.5, -6.0)
-	draw_string_outline(font, pos, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, px, 5, Color(1, 0.98, 0.92, 0.95))
-	draw_string(font, pos, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, px, col)
+	# A parchment pill above the label point, so the province name stays readable.
+	var rect := Rect2(-sz.x * 0.5 - 5.0, -26.0, sz.x + 10.0, 22.0)
+	var bg := Color("#fff4f0") if layer_signed and v < 0 else Color(0.99, 0.96, 0.88)
+	draw_rect(rect, Color(bg, 0.93))
+	draw_rect(rect, col, false, 2.0 if layer_signed and v < 0 else 1.0)
+	draw_string(font, Vector2(-sz.x * 0.5, -9.0), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, px, col)
 
 
 ## A small skull and crossbones (units taking attrition).
