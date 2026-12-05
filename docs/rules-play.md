@@ -32,6 +32,9 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
   a garrison that attacked and didn't take its target can't attack or move again that turn.
 - Click an army's tag (gold ring) to select it, then a green province to march or a red one to
   attack. Dragging a counter onto a target does the same.
+- To attack with a garrison, click its province (gold ring), then a red target: the panel shows
+  the odds of the battle fought to the end, and **Attack** opens the battle window, as for an
+  army (armies in reach may join; press on or retreat after each round).
 
 ## Fortresses
 
@@ -71,7 +74,9 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
   victory can't buy an extra march in the same turn). Choose:
   - **+movement**: one more march a turn (up to 4);
   - **+supply**: a bigger forage train (+2 units fed, up to +10).
-- The level-up window opens when one is ready; you can also decide later in the turn.
+- The level-up window opens at the start of the turn the level is ready and stays until you
+  choose. A selected army's sheet shows a level won this turn and the victories it still needs
+  for the next one; the battle result says when a marshal earns a level.
 - A **killed** marshal is replaced 2 turns later by a **rookie**: a new commander from your
   nation's history (Ney, Beresford, Schwarzenberg, Gneisenau, Barclay de Tolly, La Romana,
   Hurshid Pasha...) with no levels and an empty army, at your largest province.
@@ -112,7 +117,11 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
   attack, march or land on each other's land until the treaty ends (fleets at sea still
   fight). The panel under the score table lists the treaties in force, a click on a protected
   province says why, and the log notes when one ends.
-- **Subsidies:** Britain may pay points to other great powers (aimed at whoever leads).
+- **Subsidies:** any great power may pay any other great power points from its pool, in
+  placement (the Diplomacy screen); the receiver gets them at the start of its next turn.
+- **Britain's passivity:** while France leads in VP, a British turn without a subsidy to a
+  power fighting France, an attack on France, or an army on the continent raises Britain's
+  unrest.
 - **Uprisings:** occupied provinces with a national spirit (Spain and Portugal, Ireland, the
   Tyrol, Serbia and its neighbours) may rise at the end of their occupier's turn: partisans take the
   province, or fight the garrison. The power they side with **liberates** it by walking in.
@@ -129,25 +138,54 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
 
 ## Diplomacy
 
-- **Offers** (once a turn to each power): peace (no attacks on each other), military access
-  (armies may march through and stand in the other's land) or trade, for some rounds, with a
-  payment as a sweetener. The other power answers at once.
-- **Counter offers:** answering an offer you may propose other terms instead: another kind
-  of treaty, fewer rounds, or a payment to you. The proposer then accepts or rejects; there
-  is only one counter per offer. Computer players counter only with terms that are still good
-  for you by the same rule they use themselves.
-- **Breaking a treaty** costs 3 unrest and every power's goodwill.
-- **Armies abroad:** with access your army may stop in the partner's land and help defend it.
-  If it stands there at or over the province's forage limit while no enemy is near, the
-  **host's** people resent it: the host's unrest rises by 1 each turn, and over the limit the
-  host likes you less.
-- **When access ends** (it runs out, or the host breaks the treaty) each of your armies in the
-  host's land must choose: **leave** for your nearest province, or **stay regardless**. Staying
-  is a breach of treaty (3 unrest, everyone's goodwill, every treaty with the host ends), and
-  your army at once fights the host's units in that province to the end: win and the province
-  is yours, lose and the army is gone. You can't stay in the host's last province.
+Press **D** (or "Diplomacy" at the top) for the Diplomacy screen: every other great power with
+how friendly it is toward you (its historical relation, less 0.15 for every treaty you broke),
+your treaties with it and the rounds they have left (the starting ones by name), the military
+access you hold, and each power's unrest. Per power, what you may do now:
+- **Propose…** a treaty, in placement or the attack phase, one offer per power a turn:
+  **peace** (no attacks, marches or landings between you) or **military access** (peace, and
+  each side's armies may march through the other's land), for 1–12 rounds. You may add a
+  **payment** from your points as a sweetener; it is paid only if the offer is accepted.
+  (Trade treaties are off in the standard game and not offered.)
+- **Subsidy…:** pay any amount up to your points (placement).
+- **Break…** a treaty (attack phase): every treaty with that power ends at once and attacks on
+  it become legal. The screen shows the cost before you confirm: your **unrest rises by 3**
+  (a revolt if it reaches the threshold), and **every other power likes you less** for the
+  rest of the game. An attack never breaks a treaty by itself.
+
+**Answering offers.** An offer is answered at once, in the proposer's turn. When it is made to
+you, a window says who is asked and what ("Prussia: France offers you peace for 5 rounds +
+3 points") with **Accept** and **Reject**. In hot seat a cover first says "Pass to Prussia";
+after the answer another hands the screen back to the proposer. AI powers answer at once
+(they accept when the deal helps them and they are not hostile to you, or when desperate),
+and their offers to you arrive the same way during their turns. Offers, answers, subsidies and
+broken treaties are in the log, and the treaty panel follows them.
+
+**Marching through.** With military access, select an army: the access partner's land gets a
+dashed blue ring, and the provinces you can reach **through** it are ringed as moves (green to
+march, red to attack). Marching through takes **two marches** and the army never stops in the
+partner's land.
+
+**Counter offers.** Answering an offer you may press **Counter…** instead and propose other
+terms: another kind of treaty, fewer rounds, or a payment to you. The proposer then accepts or
+rejects your counter (in hot seat behind a cover); there is only one counter per offer.
+Computer players may counter your offers too, only with terms that are still good for you by
+the same rule they use themselves; the window shows their terms with Accept and Reject.
+
+**Armies abroad.** With access your army may stop in the partner's land and help defend it.
+If it stands there at or over the province's forage limit while no enemy is near, the
+**host's** people resent it: the host's unrest rises by 1 each turn, and over the limit the
+host likes you less.
+
+**When access ends** (it runs out, or the host breaks the treaty) a window asks, for each of
+your armies in the host's land: **Leave** for your nearest province, or **Stay regardless**.
+It shows the army's chance of beating the host's units there and the cost of staying, and
+asks you to confirm: staying is a breach of treaty (3 unrest, everyone's goodwill, every
+treaty with the host ends), and your army at once fights the host's units in that province to
+the end: win and the province is yours, lose and the army is gone. You can't stay in the
+host's last province.
 
 ## Keys
 
 E finish the phase · Esc cancel · Enter confirm · S skip to your turn · G forage · I income ·
-T trail · H rules · M menu · F fit the map
+T trail · H rules · D diplomacy · M menu · F fit the map

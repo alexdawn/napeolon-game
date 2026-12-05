@@ -205,6 +205,39 @@ pub fn melee_hits<D: Dice + ?Sized>(side: &Kinds, attacker: bool, c: &Combat, di
     }
 }
 
+/// One side's fire in a combat phase by firing type `[infantry, cavalry, artillery, marshal]`:
+/// the dice rolled and the dice that hit (for the battle event's `phases`); the marshal slot is
+/// the side's marshal die in melee (`Combat::att_die` / `def_die`). Rolls exactly the dice
+/// [`ranged_hits`] (`ranged`) or [`melee_hits`] rolls, in the same order, so the hits add up to
+/// theirs on the same dice stream. Keep the two in step.
+pub fn fire_by_type<D: Dice + ?Sized>(side: &Kinds, attacker: bool, ranged: bool, c: &Combat, dice: &mut D) -> ([u32; 4], [u32; 4]) {
+    let mut n = [0u32; 4];
+    let mut h = [0u32; 4];
+    if ranged {
+        n[ART] = side[ART];
+        h[ART] = roll(dice, side[ART], 2);
+        return (n, h);
+    }
+    let die = if attacker { c.att_die } else { c.def_die };
+    if attacker {
+        let supported = side[INF].min(side[ART]);
+        n[INF] = side[INF];
+        h[INF] = roll(dice, supported, c.supported_attack) + roll(dice, side[INF] - supported, c.infantry_attack);
+        n[CAV] = side[CAV];
+        h[CAV] = roll(dice, side[CAV], 3);
+    } else {
+        n[INF] = side[INF];
+        h[INF] = roll(dice, side[INF], 2);
+        n[CAV] = side[CAV];
+        h[CAV] = roll(dice, side[CAV], 2);
+    }
+    if die > 0 {
+        n[3] = 1;
+        h[3] = roll(dice, 1, die);
+    }
+    (n, h)
+}
+
 /// Hits of a free round of fire (a retreating enemy doesn't fire back): every unit of the
 /// winner fires once at its value (attack values if the winner attacked); no marshal die.
 pub fn free_round_hits<D: Dice + ?Sized>(side: &Kinds, attacker: bool, c: &Combat, dice: &mut D) -> u32 {
@@ -395,6 +428,33 @@ mod tests {
         fn fleet_hits(&mut self, n: u32, hit_on: u8) -> u32 {
             // A&A die `self.0 + 1` hits on `value = 7 - hit_on` or less.
             if self.0 + 1 <= 7 - hit_on as u32 { n } else { 0 }
+        }
+    }
+
+    /// `fire_by_type` rolls what `ranged_hits` / `melee_hits` roll, hit for hit.
+    #[test]
+    fn fire_by_type_matches_the_phase_hits() {
+        let combats = [
+            Combat::default(),
+            Combat { infantry_attack: 2, supported_attack: 3, att_die: 3, def_die: 2 },
+            Combat { infantry_attack: 1, supported_attack: 2, att_die: 0, def_die: 2 },
+        ];
+        for seed in 0..200u64 {
+            let mut r = crate::rng::Rng::new(seed);
+            let side = [r.below(9), r.below(5), r.below(5)];
+            for c in &combats {
+                for (attacker, ranged) in [(true, true), (false, true), (true, false), (false, false)] {
+                    let mut d1 = SimDice(crate::rng::Rng::new(seed + 1000));
+                    let mut d2 = SimDice(crate::rng::Rng::new(seed + 1000));
+                    let want = if ranged { ranged_hits(&side, attacker, &mut d1) } else { melee_hits(&side, attacker, c, &mut d1) };
+                    let (n, h) = fire_by_type(&side, attacker, ranged, c, &mut d2);
+                    assert_eq!(h.iter().sum::<u32>(), want);
+                    assert!((0..4).all(|k| h[k] <= n[k]));
+                    let die = if attacker { c.att_die } else { c.def_die };
+                    assert_eq!(n[3], u32::from(!ranged && die > 0), "the marshal die is logged");
+                    assert_eq!(d1.0.below(1 << 30), d2.0.below(1 << 30), "same dice consumed");
+                }
+            }
         }
     }
 

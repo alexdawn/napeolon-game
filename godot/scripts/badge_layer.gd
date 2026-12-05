@@ -26,7 +26,7 @@ var colours := PackedColorArray()
 var changed := {}  # territory -> true
 var cavalry := PackedInt32Array()  # empty without unit types
 var artillery := PackedInt32Array()
-var marshals := {}  # territory -> {"names": PackedStringArray, "units": PackedInt32Array, "ids": PackedInt32Array, "colour": Color}
+var marshals := {}  # territory -> {"names", "units", "ids", "colour", "colours", "guests"} (markers_from)
 ## Hover targets drawn last frame: [Rect2 (map units), territory, army index (-1: the badge)].
 var hits: Array = []
 ## Play (M6): forage limits per territory for the overlay (empty: off).
@@ -44,6 +44,19 @@ var income := PackedInt32Array()
 ## Balance round: fortresses, territory -> {walls, active}: a tower right of the badge with
 ## the wall count (greyed out while home-only walls are held by another nation).
 var fortresses := {}
+## Diplomacy: land of powers that granted military access (territory -> true), shown with a
+## dashed pale-blue ring while an army is selected.
+var access := {}
+const ACCESS := Color("#8fc3ea")
+## Playtest 3: a value layer's number per territory, drawn large over the province while the
+## counters shrink (income: province points; supply: forage available minus units, signed,
+## shortfalls in red). Empty: off.
+var layer_values := PackedInt32Array()
+var layer_signed := false
+const LAYER_SHRINK := 0.62
+## Playtest 3: territories whose units take attrition (over the forage limit): a skull and
+## crossbones beside the counter, with the red glow.
+var skulls := {}
 var offset_px := Vector2.ZERO  # from the label point, in screen pixels
 var zoom := 1.0
 
@@ -102,11 +115,40 @@ func set_income(inc: PackedInt32Array) -> void:
 func radius(t: int) -> float:
 	var text := str(counts[t]) if t >= 0 and t < counts.size() else ""
 	var r := RADIUS_PX + maxf(0.0, text.length() - 2) * 3.5
-	return r * ARMY_SCALE if marshals.has(t) else r
+	r = r * ARMY_SCALE if marshals.has(t) else r
+	return r * LAYER_SHRINK if not layer_values.is_empty() else r
+
+
+func set_layer(values: PackedInt32Array, signed := false) -> void:
+	layer_values = values
+	layer_signed = signed
+	queue_redraw()
+
+
+func set_skulls(sk: Dictionary) -> void:
+	skulls = sk
+	queue_redraw()
+
+
+## The text a value layer shows on t ("" for none): "7", or "+3" / "−2" when signed.
+func layer_text(t: int) -> String:
+	if t < 0 or t >= layer_values.size():
+		return ""
+	var v := layer_values[t]
+	if not layer_signed:
+		return str(v) if v > 0 else ""
+	return "+%d" % v if v > 0 else ("−%d" % -v if v < 0 else "0")
 
 
 func set_rings(r: Dictionary) -> void:
 	rings = r
+	queue_redraw()
+
+
+func set_access(a: Dictionary) -> void:
+	if a == access:
+		return
+	access = a
 	queue_redraw()
 
 
@@ -116,20 +158,25 @@ func set_units(cav: PackedInt32Array, art: PackedInt32Array) -> void:
 	queue_redraw()
 
 
-## Marker data from a board's marshals: territory -> {names, units, ids, colour} (parallel
-## arrays, one entry per army on the territory).
-static func markers_from(list: Array, name_of: Callable, colour_of: Callable) -> Dictionary:
+## Marker data from a board's marshals: territory -> {names, units, ids, colour, colours,
+## guests} (parallel arrays, one entry per army on the territory). With `owners` (the board's
+## territory owners), an army standing in another power's land is a guest (standing access):
+## its tag keeps its own colour and gets a "guest" mark.
+static func markers_from(list: Array, name_of: Callable, colour_of: Callable, owners := PackedInt32Array()) -> Dictionary:
 	var out := {}
 	for m in list:
 		if m.get("territory") == null:
 			continue
 		var t := int(m.territory)
+		var owner := int(m.get("owner", -1))
 		if not out.has(t):
 			out[t] = {"names": PackedStringArray(), "units": PackedInt32Array(), "ids": PackedInt32Array(),
-				"colour": colour_of.call(int(m.get("owner", -1)))}
+				"colour": colour_of.call(owner), "colours": PackedColorArray(), "guests": []}
 		out[t].names.append(name_of.call(int(m.id)))
 		out[t].units.append(int(m.get("units", 0)) if m.get("units") != null else 0)
 		out[t].ids.append(int(m.id))
+		out[t].colours.append(colour_of.call(owner))
+		out[t].guests.append(t < owners.size() and owner >= 0 and owners[t] != owner)
 	return out
 
 
@@ -180,7 +227,8 @@ func set_zoom(z: float) -> void:
 
 ## Map position of territory t's badge centre.
 func badge_position(t: int) -> Vector2:
-	return data.data.territory_label_point(t) + offset_px / zoom
+	var p := data.data.territory_label_point(t) + offset_px / zoom
+	return p + _layer_offset() / zoom if not layer_values.is_empty() else p
 
 
 func _draw() -> void:
@@ -193,6 +241,11 @@ func _draw() -> void:
 		var text := str(counts[t])
 		var r := radius(t)
 		var army := marshals.has(t)
+		var layer_on := not layer_values.is_empty()
+		if layer_on:
+			# The layer's number large at the province's centre; the counter small below it.
+			draw_set_transform(data.data.territory_label_point(t) + offset_px / zoom, 0.0, inv)
+			_layer_number(t, font)
 		draw_set_transform(badge_position(t), 0.0, inv)
 		var col: Color = colours[t] if t < colours.size() else Color.GRAY
 		if dimmed.has(t):
@@ -203,6 +256,10 @@ func _draw() -> void:
 				draw_circle(Vector2.ZERO, r + 9.0 - k * 2.5, Color(WARN, 0.18 + 0.12 * k))
 			draw_arc(Vector2.ZERO, r + 2.5, 0, TAU, 32, WARN, 2.5, true)
 		draw_circle(Vector2.ZERO, r, col)
+		if access.has(t) and not rings.has(t):
+			for k in 8:
+				var a0 := TAU * k / 8.0
+				draw_arc(Vector2.ZERO, r + 4.0, a0, a0 + TAU / 16.0, 6, ACCESS, 2.0, true)
 		if rings.has(t):
 			draw_arc(Vector2.ZERO, r + 4.0, 0, TAU, 32, rings[t], 3.0, true)
 		if changed.has(t):
@@ -211,7 +268,7 @@ func _draw() -> void:
 			draw_arc(Vector2.ZERO, r, 0, TAU, 32, RING, 1.5, true)
 		var size := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, FONT_PX)
 		var fg := Color.WHITE if col.get_luminance() < 0.62 else Color("#1d1d1b")
-		var fpx := int(round(FONT_PX * (1.25 if army else 1.0)))
+		var fpx := int(round(FONT_PX * (1.25 if army else 1.0) * (LAYER_SHRINK + 0.1 if layer_on else 1.0)))
 		size = font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, fpx)
 		draw_string(font, Vector2(-size.x * 0.5, (font.get_ascent(fpx) - font.get_descent(fpx)) * 0.5), text,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, fpx, fg)
@@ -222,14 +279,16 @@ func _draw() -> void:
 			_star(Vector2(-r - 5.0, -r + 3.0), 6.5)
 		if fortresses.has(t):
 			_tower(Vector2(r + 7.0, -r + 4.0), fortresses[t], font)
-		if t < income.size() and income[t] > 0:
+		if skulls.has(t):
+			_skull(Vector2(-r - 9.0, r - 4.0))
+		if not layer_on and t < income.size() and income[t] > 0:
 			var it := "+%d" % income[t]
 			var isz := font.get_string_size(it, HORIZONTAL_ALIGNMENT_CENTER, -1, 11)
 			var ir := Rect2(-isz.x * 0.5 - 4, -r - 18, isz.x + 8, 14)
 			draw_rect(ir, Color("#f6eed6"))
 			draw_rect(ir, Color("#8a6d1f"), false, 1.0)
 			draw_string(font, Vector2(-isz.x * 0.5, -r - 7), it, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#5b4512"))
-		if t < forage.size():
+		if not layer_on and t < forage.size():
 			var ft := "≤%d" % forage[t]
 			var fcol := Color("#e34948") if counts[t] > forage[t] else Color("#2a6d3c")
 			var fs := font.get_string_size(ft, HORIZONTAL_ALIGNMENT_CENTER, -1, 10)
@@ -240,6 +299,47 @@ func _draw() -> void:
 		if marshals.has(t):
 			_army_tags(t, r, marshals[t], font, has_bar)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+## Map position of territory t's badge centre with a value layer on (moved below the number).
+func _layer_offset() -> Vector2:
+	return Vector2(0, 12)
+
+
+## A value layer's number, large, outlined, at the transform's origin.
+func _layer_number(t: int, font: Font) -> void:
+	var txt := layer_text(t)
+	if txt == "":
+		return
+	var px := 19
+	var v := layer_values[t]
+	var col := Color("#5b3a08")
+	if layer_signed:
+		col = Color("#c0392b") if v < 0 else (Color("#1e6b34") if v > 0 else Color("#5a5a56"))
+	var sz := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, px)
+	# A parchment pill above the label point, so the province name stays readable.
+	var rect := Rect2(-sz.x * 0.5 - 5.0, -26.0, sz.x + 10.0, 22.0)
+	var bg := Color("#fff4f0") if layer_signed and v < 0 else Color(0.99, 0.96, 0.88)
+	draw_rect(rect, Color(bg, 0.93))
+	draw_rect(rect, col, false, 2.0 if layer_signed and v < 0 else 1.0)
+	draw_string(font, Vector2(-sz.x * 0.5, -9.0), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, px, col)
+
+
+## A small skull and crossbones (units taking attrition).
+func _skull(c: Vector2) -> void:
+	var bone := Color("#f4efe1")
+	var edge := Color("#1d1d1b")
+	for d in [Vector2(1, 1), Vector2(1, -1)]:
+		var a: Vector2 = c + Vector2(-5.5, -5.5 + 3.0) * d + Vector2(0, 2.5)
+		var b: Vector2 = c + Vector2(5.5, 5.5 + 3.0) * d + Vector2(0, 2.5)
+		draw_line(a, b, edge, 3.6, true)
+		draw_line(a, b, bone, 2.0, true)
+	draw_circle(c + Vector2(0, -1.5), 5.2, edge)
+	draw_circle(c + Vector2(0, -1.5), 4.3, bone)
+	draw_rect(Rect2(c + Vector2(-2.5, 1.5), Vector2(5, 3)), bone)
+	draw_circle(c + Vector2(-1.7, -2.0), 1.2, edge)
+	draw_circle(c + Vector2(1.7, -2.0), 1.2, edge)
+	draw_line(c + Vector2(0, 0.5), c + Vector2(0, 2.0), edge, 1.0)
 
 
 ## The counter under the mouse: {territory, army} (army: index into marshals[t].names, or -1
@@ -324,8 +424,19 @@ func _army_tags(t: int, r: float, m: Dictionary, font: Font, has_bar: bool) -> v
 	for i in names.size():
 		var is_spent: bool = (sp is bool and sp) or (sp is Array and (sp as Array).has(names[i]))
 		var rect := Rect2(x, y, widths[i], 14.0)
-		draw_rect(rect, (m.colour as Color).darkened(0.62 if is_spent else 0.35))
-		draw_rect(rect, MARSHAL_RING.darkened(0.5) if is_spent else MARSHAL_RING, false, 1.0)
+		var cols: PackedColorArray = m.get("colours", PackedColorArray())
+		var c: Color = cols[i] if i < cols.size() else m.colour
+		var guest: bool = i < (m.get("guests", []) as Array).size() and m.guests[i]
+		draw_rect(rect, c.darkened(0.62 if is_spent else 0.35))
+		if guest:
+			# A guest (standing access): pale-blue edge and a small "guest" mark above the tag.
+			draw_rect(rect, ACCESS, false, 1.5)
+			var gw := font.get_string_size("guest", HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x + 4.0
+			var gr := Rect2(x + widths[i] - gw, y - 9.0, gw, 9.0)
+			draw_rect(gr, ACCESS)
+			draw_string(font, Vector2(gr.position.x + 2.0, y - 2.0), "guest", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("#14324a"))
+		else:
+			draw_rect(rect, MARSHAL_RING.darkened(0.5) if is_spent else MARSHAL_RING, false, 1.0)
 		draw_string(font, Vector2(x + 4.0, y + 7.0 + (font.get_ascent(px) - font.get_descent(px)) * 0.5), texts[i],
 			HORIZONTAL_ALIGNMENT_LEFT, -1, px, Color(0.62, 0.62, 0.62) if is_spent else Color.WHITE)
 		hits.append([Rect2(bp + rect.position / zoom, rect.size / zoom), t, i])

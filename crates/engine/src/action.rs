@@ -125,6 +125,43 @@ pub struct UnitLosses {
     pub defender: Kinds,
 }
 
+/// Army battles with unit types: one combat phase of a `battle` round (`Event::Battle::phases`),
+/// for showing the dice. Readers may ignore it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BattlePhase {
+    pub phase: CombatPhase,
+    pub attacker: PhaseFire,
+    pub defender: PhaseFire,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CombatPhase {
+    /// The opening salvo before round 1 (artillery).
+    Salvo,
+    /// Artillery.
+    Ranged,
+    /// Infantry, cavalry and the marshals' bonus dice.
+    Melee,
+}
+
+/// One side's fire and losses in a combat phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhaseFire {
+    /// Dice rolled by firing type `[infantry, cavalry, artillery, marshal]` (marshal: the
+    /// side's marshal die under `units.marshal_die`, plus the bonus dice for its marshal's
+    /// level).
+    pub dice: [u32; 4],
+    /// Of those, the dice that hit (before the cap that keeps a defender's last unit when both
+    /// sides would be wiped out).
+    pub hits: [u32; 4],
+    /// The side's losses in the phase by type, over all its armies and the target's units.
+    pub lost: Kinds,
+    /// Defender: hits the walls took (not units).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub walls: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
@@ -150,6 +187,10 @@ pub enum Event {
         /// party's, at sea (`from` is `to`).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         landing: bool,
+        /// Army battles with unit types: the round's combat phases with each side's dice, hits
+        /// and losses (logs from 2026-12-05 on; empty elsewhere).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        phases: Vec<BattlePhase>,
     },
     Conquered { player: PlayerId, from: TerritoryId, to: TerritoryId, previous_owner: PlayerId },
     Moved {

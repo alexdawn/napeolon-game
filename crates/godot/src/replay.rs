@@ -147,6 +147,9 @@ pub struct Board {
     pub turn: u32,
     pub round: u32,
     pub game_over: bool,
+    /// Treaties made so far (the starting ones, then accepted offers; broken ones removed;
+    /// those past their last round stay, as in the header).
+    pub treaties: Vec<Treaty>,
 }
 
 /// Per-seat totals, as `turn_end` writes them (armies include cargo aboard own ships).
@@ -254,6 +257,8 @@ pub struct Treaty {
     /// The last round the treaty holds.
     pub rounds: u32,
     pub name: String,
+    /// "peace" (the starting treaties), "access" or "trade" (diplomacy round).
+    pub kind: String,
 }
 
 pub struct Replay {
@@ -382,6 +387,7 @@ impl Board {
             turn: 1,
             round: 1,
             game_over: false,
+            treaties: Vec::new(),
         })
     }
 
@@ -556,6 +562,16 @@ impl Board {
                 self.round = *round;
             }
             Event::GameOver { .. } => self.game_over = true,
+            Event::OfferAnswered { player, from, deal, accepted: true, until, .. } => self.treaties.push(Treaty {
+                players: [*from, *player],
+                rounds: *until,
+                name: String::new(),
+                kind: serde_json::to_value(deal).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+            }),
+            Event::TreatyBroken { player, with, .. } => {
+                let r = self.round.max(1);
+                self.treaties.retain(|t| !(t.rounds >= r && t.players.contains(player) && t.players.contains(with)));
+            }
             Event::ShipBuilt { player, ship, ship_kind, zone } => self.ships.push(ShipState {
                 id: *ship,
                 owner: *player,
@@ -835,7 +851,7 @@ impl Replay {
         if s(setup, "type") != "setup" {
             return Err("the second line is not a setup".into());
         }
-        let board = Board::from_setup(setup, n, np, &mut warnings)?;
+        let mut board = Board::from_setup(setup, n, np, &mut warnings)?;
         let nations: Vec<Nation> = setup
             .get("nations")
             .and_then(Value::as_array)
@@ -904,9 +920,10 @@ impl Replay {
                     })
                     .map(|d| d.name.clone())
                     .unwrap_or_default();
-                Some(Treaty { players: [a, b], rounds: u(t, "rounds").unwrap_or(0) as u32, name })
+                Some(Treaty { players: [a, b], rounds: u(t, "rounds").unwrap_or(0) as u32, name, kind: "peace".into() })
             })
             .collect();
+        board.treaties = treaties.clone();
         let income_scale = u(setup, "income_scale").unwrap_or(0) as u32;
         let mut province_points = Vec::new();
         if income_scale > 1 {
@@ -1359,6 +1376,33 @@ mod tests {
             .map(|st| crate::describe::describe(st, &r))
             .collect();
         assert!(!offers.is_empty() && offers.iter().all(|t| t.contains("offer")), "{offers:?}");
+        // The board's treaties follow the engine's: accepted offers added, broken ones gone.
+        let header: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        let seed = header["seed"].as_u64().unwrap();
+        let rules: RulesConfig = serde_json::from_value(header["rules"].clone()).unwrap();
+        let np = header["players"].as_array().unwrap().len() as u8;
+        let mut s = GameState::new(r.map.clone(), Arc::new(rules), np, seed);
+        let mut dice = RngDice::for_game(seed);
+        let in_force = |round: u32, v: Vec<([u8; 2], String, u32)>| {
+            let mut v: Vec<_> = v.into_iter().filter(|t| t.2 >= round.max(1)).map(|(mut p, k, u)| {
+                p.sort();
+                (p, k, u)
+            }).collect();
+            v.sort();
+            v
+        };
+        let (mut made, mut checked) = (0, 0);
+        for (k, l) in text.lines().filter(|l| l.contains(r#""type":"action""#)).enumerate() {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            s.apply(serde_json::from_value(v["action"].clone()).unwrap(), &mut dice, &mut ()).unwrap();
+            let b = r.board_at(k + 1);
+            let engine: Vec<_> = s.nations.treaties.iter().map(|t| ([t.a, t.b], serde_json::to_value(t.kind).unwrap().as_str().unwrap().to_string(), t.until)).collect();
+            let board: Vec<_> = b.treaties.iter().map(|t| (t.players, t.kind.clone(), t.rounds)).collect();
+            assert_eq!(in_force(s.round, board), in_force(s.round, engine), "treaties after action {}", k + 1);
+            made += l.contains(r#""accepted":true"#) as usize;
+            checked += 1;
+        }
+        eprintln!("treaties checked at {checked} positions, {made} accepted offers");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1524,6 +1568,28 @@ mod tests {
             assert_matches_engine(&r, &sim, f.name);
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Playtest 3: with unit types the text names them ("France places 1 infantry in …",
+    /// "lost 2 infantry, 1 cavalry; killed …"), and army battle rounds carry their phases.
+    #[test]
+    fn texts_name_unit_types() {
+        let f = crate::fixtures::FIXTURES.iter().find(|f| f.name == "europe-preset").unwrap();
+        let text = f.play(&root()).unwrap();
+        let dir = std::env::temp_dir().join(format!("replay-units-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = f.write(&text, &dir).unwrap();
+        let r = Replay::open(&path, None, Some(&root())).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let texts: Vec<&str> = r.steps.iter().map(|st| st.text.as_str()).collect();
+        let places = texts.iter().filter(|t| t.contains(" places ")).count();
+        let typed = |t: &&&str| t.contains(" infantry in ") || t.contains(" cavalry in ") || t.contains(" artillery in ");
+        let bad: Vec<_> = texts.iter().filter(|t| t.contains(" places ")).filter(|t| !typed(t)).take(3).collect();
+        assert!(places > 0 && bad.is_empty(), "{bad:?}");
+        assert!(texts.iter().any(|t| t.contains("; killed ") && t.contains("infantry")), "typed battle losses");
+        assert!(!texts.iter().any(|t| t.contains("lost ") && t.contains(", killed ")), "untyped battle losses with unit types on");
+        let phased = r.steps.iter().flat_map(|st| st.events.iter()).filter(|e| s(e, "kind") == "battle" && e.get("phases").is_some()).count();
+        assert!(phased > 0, "battle phases in the log");
     }
 
     /// The balance-round fields of a Europe preset log: fortresses, named treaties and their

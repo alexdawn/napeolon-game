@@ -103,6 +103,10 @@ pub struct DiplomacyInfo {
     /// Legal marches through access territory now (`march_through` actions).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub marches_through: Vec<Action>,
+    /// Every other living major power, for a diplomacy screen: friendliness both ways and its
+    /// unrest.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub powers: Vec<PowerInfo>,
     /// Standing access (`nations.access_stay`): marches that would end in a partner's land as
     /// a guest (`march_army` actions), with what staying there would cost.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -113,6 +117,22 @@ pub struct DiplomacyInfo {
     /// Other powers' armies standing as guests in the prompted seat's land.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hosted: Vec<GuestInfo>,
+}
+
+/// Another major power as the prompted seat sees it.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct PowerInfo {
+    pub seat: PlayerId,
+    /// How friendly it is toward the prompted seat, as the AIs judge an offer without
+    /// attitudes (`ai::util::friendliness`: the historical relation less `break_beta` per
+    /// treaty the prompted seat broke). AIs accept from about -0.1 up.
+    pub toward_you: f64,
+    /// How friendly the prompted seat is toward it, by the same rule.
+    pub from_you: f64,
+    /// Treaties it has broken.
+    pub betrayals: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unrest: Option<UnrestInfo>,
 }
 
 /// A march that would end as a guest (standing access).
@@ -438,6 +458,16 @@ fn diplomacy_info(s: &GameState, p: PlayerId) -> Option<DiplomacyInfo> {
         subsidy,
         unrest: threshold.map(|threshold| UnrestInfo { level, threshold }),
         marches_through,
+        powers: (0..s.num_players)
+            .filter(|&q| q != p && !s.is_minor(q) && s.alive.get(q as usize).copied().unwrap_or(false))
+            .map(|q| PowerInfo {
+                seat: q,
+                toward_you: r4(ai::util::friendliness(s, q, p, None)),
+                from_you: r4(ai::util::friendliness(s, p, q, None)),
+                betrayals: s.nations.betrayals.get(q as usize).copied().unwrap_or(0),
+                unrest: s.unrest_rule(q).map(|(u, _)| UnrestInfo { level: s.unrest.get(q as usize).copied().unwrap_or(0), threshold: u.threshold }),
+            })
+            .collect(),
         stays,
         guests,
         hosted,
@@ -921,6 +951,10 @@ pub struct AttackFrom {
     /// then carries the choices); `attack` with any dice and `blitz` are the same action.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub battle: bool,
+    /// Garrison battles: per target in `to` (same order), the typed odds of the battle with the
+    /// defender's standing joiners (`GameState::preview_garrison_battle`; walls as infantry).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub odds: Vec<crate::napoleonic::MarchOdds>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -1071,7 +1105,19 @@ impl Prompt {
                     let to: Vec<TerritoryId> =
                         s.map.neighbours(from).iter().copied().filter(|&t| s.owner[t as usize] != p && !s.attack_blocked(p, t)).collect();
                     if !to.is_empty() {
-                        out.attack.push(AttackFrom { from, to, max_dice: a.min(3) as u8, units: a, battle: s.garrison_battles() });
+                        let battle = s.garrison_battles();
+                        let odds = if battle {
+                            to.iter()
+                                .map(|&t| {
+                                    let (a, d, dm) = s.preview_garrison_battle(from, t);
+                                    let p_win = r4(engine::units::p_win_with(&a, &d, true, &s.combat_with(false, dm)));
+                                    crate::napoleonic::MarchOdds { attackers: a, defenders: d, p_win, walls: s.walls(t) }
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        out.attack.push(AttackFrom { from, to, max_dice: a.min(3) as u8, units: a, battle, odds });
                     }
                 }
                 out.can_end = Some("end_attack");
@@ -1563,6 +1609,19 @@ mod tests {
                 assert!(s.is_guest(&s.marshals[g.marshal as usize]));
                 assert!(g.owner == seat || g.host == seat);
             }
+            // Stay targets are friendly marches in the army's list (no battle), marked `stay`.
+            {
+                let nap = &p.nap;
+                for st in &d.stays {
+                    let m = nap.marches.iter().find(|m| m.marshal == st.marshal).expect("stay army in marches");
+                    assert!(m.to.iter().any(|t| t.to == st.to && t.stay && !t.attack), "stay {st:?} not a stay march");
+                }
+                for m in &nap.marches {
+                    for t in &m.to {
+                        assert_eq!(t.stay, s.can_stay(seat, t.to));
+                    }
+                }
+            }
             let all: Vec<Action> = p.all_actions().into_iter().filter(|a| dip(a)).collect();
             let set: HashSet<Action> = all.iter().copied().collect();
             for a in &all {
@@ -1585,6 +1644,12 @@ mod tests {
                 responds += 1;
             } else {
                 assert!(d.respond.is_none());
+            }
+            // Every other living major is listed once, with the AIs' friendliness rule.
+            let majors: Vec<PlayerId> = (0..n).filter(|&q| q != seat && !s.is_minor(q) && s.alive[q as usize]).collect();
+            assert_eq!(d.powers.iter().map(|w| w.seat).collect::<Vec<_>>(), majors);
+            for w in &d.powers {
+                assert!((w.toward_you - ai::util::friendliness(&s, w.seat, seat, None)).abs() < 1e-3);
             }
             // Mostly offers and answers, else anything legal.
             let offer = legal.iter().copied().find(|a| matches!(a, Action::Offer { .. }));

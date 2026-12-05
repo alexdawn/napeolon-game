@@ -363,7 +363,7 @@ var value_range := Vector2i.ZERO
 
 ## Colour provinces by value (income, forage) on a gradient (`grad`, low to high); an empty
 ## array turns it off. Returns [min, max] of the values.
-func set_value_layer(values: PackedInt32Array, grad: Gradient) -> Vector2i:
+func set_value_layer(values: PackedInt32Array, grad: Gradient, fixed := Vector2i.ZERO) -> Vector2i:
 	value_layer = values
 	value_gradient = grad
 	var lo := 1 << 30
@@ -372,6 +372,8 @@ func set_value_layer(values: PackedInt32Array, grad: Gradient) -> Vector2i:
 		lo = mini(lo, v)
 		hi = maxi(hi, v)
 	value_range = Vector2i(lo, hi) if not values.is_empty() else Vector2i.ZERO
+	if fixed != Vector2i.ZERO:
+		value_range = fixed  # a fixed scale (supply: centred on 0)
 	set_territory_colours(territory_colours)
 	return value_range
 

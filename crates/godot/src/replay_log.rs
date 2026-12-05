@@ -106,6 +106,17 @@ pub fn board_view(r: &Replay, pos: usize, b: &Board) -> VarDictionary {
         reformed.push(&x.to_variant());
     }
     put(&mut d, "reformed", reformed.to_variant());
+    // Treaties made so far (starting ones, accepted offers; broken ones gone).
+    let mut treaties = VarArray::new();
+    for t in &b.treaties {
+        let mut x = VarDictionary::new();
+        put(&mut x, "players", ints(&t.players).to_variant());
+        put(&mut x, "rounds", (t.rounds as i64).to_variant());
+        put(&mut x, "name", gs(&t.name));
+        put(&mut x, "kind", gs(&t.kind));
+        treaties.push(&x.to_variant());
+    }
+    put(&mut d, "treaties", treaties.to_variant());
     put(&mut d, "game_over", (b.game_over || (pos == r.len() && r.result.is_some())).to_variant());
     d
 }
@@ -410,6 +421,7 @@ pub fn header_dict(r: &Replay) -> VarDictionary {
         put(&mut x, "players", ints(&t.players).to_variant());
         put(&mut x, "rounds", (t.rounds as i64).to_variant());
         put(&mut x, "name", gs(&t.name));
+        put(&mut x, "kind", gs(&t.kind));
         treaties.push(&x.to_variant());
     }
     put(&mut d, "treaties", treaties.to_variant());

@@ -1674,6 +1674,7 @@ impl GameState {
                     rolls: 1,
                     by_unit: None,
                     landing: false,
+                    phases: Vec::new(),
                 });
                 if defender.is_some() {
                     let won = self.armies[to as usize] == 0;
@@ -1690,7 +1691,7 @@ impl GameState {
                 self.armies[from as usize] -= al;
                 self.armies[to as usize] -= dl;
                 self.fix_units(to);
-                sink.emit(|| Event::Battle { from, to, attacker_losses: al, defender_losses: dl, rolls, by_unit: None, landing: false });
+                sink.emit(|| Event::Battle { from, to, attacker_losses: al, defender_losses: dl, rolls, by_unit: None, landing: false, phases: Vec::new() });
                 let won = self.armies[to as usize] == 0;
                 if let Some(d) = defender {
                     sink.emit(|| Event::ArmyBattle { attacker: None, defender, attacker_won: won });
@@ -2773,7 +2774,7 @@ impl GameState {
         self.take_home_losses(to, &dl);
         let by_unit = Some(crate::action::UnitLosses { attacker: al, defender: dl });
         let (alt, dlt) = (units::total(&al), units::total(&dl));
-        sink.emit(|| Event::Battle { from, to, attacker_losses: alt, defender_losses: dlt, rolls, by_unit, landing: false });
+        sink.emit(|| Event::Battle { from, to, attacker_losses: alt, defender_losses: dlt, rolls, by_unit, landing: false, phases: Vec::new() });
         let won = self.armies[to as usize] == 0;
         if let Some(dm) = defender {
             sink.emit(|| Event::ArmyBattle { attacker: None, defender, attacker_won: won });
@@ -3102,7 +3103,7 @@ impl GameState {
             m.units = movers - al;
             m.moves_left = 0;
         }
-        sink.emit(|| Event::Battle { from, to, attacker_losses: al, defender_losses: dl, rolls, by_unit: None, landing: false });
+        sink.emit(|| Event::Battle { from, to, attacker_losses: al, defender_losses: dl, rolls, by_unit: None, landing: false, phases: Vec::new() });
         let won = self.armies[to as usize] == 0;
         sink.emit(|| Event::ArmyBattle { attacker: Some(id), defender, attacker_won: won });
         if !won {
@@ -3602,7 +3603,7 @@ impl GameState {
             self.hit_defenders(home, &loss, sink);
         }
         let landing = self.battle.as_ref().is_some_and(|b| b.landing.is_some());
-        sink.emit(|| Event::Battle { from, to, attacker_losses: lead_loss, defender_losses: home_loss, rolls, by_unit: None, landing });
+        sink.emit(|| Event::Battle { from, to, attacker_losses: lead_loss, defender_losses: home_loss, rolls, by_unit: None, landing, phases: Vec::new() });
         self.after_round(dice, sink);
     }
 
@@ -3621,19 +3622,29 @@ impl GameState {
         if !first {
             steps.remove(0);
         }
+        // Each phase's dice, hits and losses, for the event's `phases` (only when logging).
+        let mut log: Vec<crate::action::BattlePhase> = Vec::new();
         for ranged in steps {
             let (a, d) = self.battle_kinds();
             if units::total(&a) == 0 || units::total(&d) == 0 {
                 break;
             }
             phases += 1;
+            // The same dice in the same order as `ranged_hits` / `melee_hits` (attacker with
+            // its marshal die, then its marshal's bonus dice in melee, then the defender's), by
+            // firing type. The marshal slot of the logged phase holds the die and bonus dice.
+            let (ba, bd) = if ranged { (0, 0) } else { self.battle_bonus_dice() };
+            let c = self.battle_combat();
+            let (mut xa, mut ya) = units::fire_by_type(&a, true, ranged, &c, dice);
+            let ka = units::roll(dice, ba, 2);
+            let (mut xd, mut yd) = units::fire_by_type(&d, false, ranged, &c, dice);
+            let kd = units::roll(dice, bd, 2);
+            (xa[3], ya[3], xd[3], yd[3]) = (xa[3] + ba, ya[3] + ka, xd[3] + bd, yd[3] + kd);
             let (ha, hd) = if ranged {
-                (units::ranged_hits(&a, true, dice), units::ranged_hits(&d, false, dice))
+                (ya.iter().sum::<u32>(), yd.iter().sum::<u32>())
             } else {
-                let (ba, bd) = self.battle_bonus_dice();
-                let c = self.battle_combat();
-                let ha = units::melee_hits(&a, true, &c, dice) + units::roll(dice, ba, 2);
-                let hd = units::melee_hits(&d, false, &c, dice) + units::roll(dice, bd, 2);
+                let ha: u32 = ya.iter().sum();
+                let hd: u32 = yd.iter().sum();
                 (ha.min(units::total(&d)), hd.min(units::total(&a)))
             };
             let ha = units::cap_mutual(ha, hd, units::total(&a), units::total(&d));
@@ -3650,11 +3661,26 @@ impl GameState {
             self.battle.as_mut().unwrap().walls -= on_walls;
             units::add(&mut home, &h);
             self.hit_defenders_typed(&h, &def_loss, sink);
+            if sink.enabled() {
+                let (mut la, mut ld) = ([0u32; 3], h);
+                att_loss.iter().for_each(|x| units::add(&mut la, x));
+                def_loss.iter().for_each(|x| units::add(&mut ld, x));
+                let phase = match (ranged, phases == 1 && first) {
+                    (true, true) => crate::action::CombatPhase::Salvo,
+                    (true, false) => crate::action::CombatPhase::Ranged,
+                    _ => crate::action::CombatPhase::Melee,
+                };
+                log.push(crate::action::BattlePhase {
+                    phase,
+                    attacker: crate::action::PhaseFire { dice: xa, hits: ya, lost: la, walls: 0 },
+                    defender: crate::action::PhaseFire { dice: xd, hits: yd, lost: ld, walls: on_walls },
+                });
+            }
         }
         let by_unit = Some(crate::action::UnitLosses { attacker: lead, defender: home });
         let (al, dl) = (units::total(&lead), units::total(&home));
         let landing = self.battle.as_ref().is_some_and(|b| b.landing.is_some());
-        sink.emit(|| Event::Battle { from, to, attacker_losses: al, defender_losses: dl, rolls: phases, by_unit, landing });
+        sink.emit(|| Event::Battle { from, to, attacker_losses: al, defender_losses: dl, rolls: phases, by_unit, landing, phases: log });
         self.after_round(dice, sink);
     }
 

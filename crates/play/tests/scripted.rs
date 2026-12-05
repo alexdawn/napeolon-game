@@ -409,6 +409,13 @@ fn scenario_rules_on_top_of_a_preset() {
     assert_eq!(r.scenario_rules.length, Some(GameLength::Total));
     assert!(r.scenario_rules.unrest);
     assert!(play::session::parse_rules(Some(&json!({"preset": "napoleonic-europe", "scenario_rules": {"lenght": "total"}}))).is_err());
+    // A log header's rules (Retry, Load, Surrender): fields serialised only when not default,
+    // like `region_bonuses: false` in the Europe preset, are known fields.
+    let full = serde_json::to_value(engine::RulesConfig::preset("napoleonic-europe").unwrap()).unwrap();
+    assert!(full.get("region_bonuses").is_some());
+    let back = play::session::parse_rules(Some(&full)).unwrap();
+    assert!(!back.region_bonuses);
+    assert!(play::session::parse_rules(Some(&json!({"region_bonuses": false, "bogus": 1}))).is_err());
 }
 
 /// Abandoning stops the game thread: at a human prompt at once, and in an AI-only stretch at

@@ -1,7 +1,8 @@
 ## Screenshots of the play scene in a few states, for eyeballing the UI (needs a display):
 ##   $GODOT --path godot -s res://tools/play_shots.gd -- OUT_DIR [SEAT]
 ## Europe (naval preset) as France (or the seat given second) against greedy: an AI battle in the battle modal (watch
-## mode), the income layer, a ship group selected, the forage layer, the counter tooltip.
+## mode, with the dice), the income layer, a ship group selected, the supply layer, the news
+## stack and a story.
 extends SceneTree
 
 var out := "/tmp"
@@ -46,13 +47,22 @@ func _run() -> void:
 	var got_group := false
 	var got_income := false
 	var got_battle := 0
+	var got_news := false
 	var attacked := false
 	for i in 20000:
 		await process_frame
-		if scene.battle_layer.visible and scene.battle_layer.has_meta("watch") and not got_watch:
+		if scene.battle_layer.visible and scene.battle_layer.has_meta("watch") and not got_watch and scene.battle_view.dice.is_playing():
+			await frames(6)
+			await shot("watch_battle_dice")
 			await frames(40)
 			await shot("watch_battle")
 			got_watch = true
+		if not got_news and scene.news.box.get_child_count() > 0:
+			await shot("news")
+			scene.news.open_story(scene.news.items.size() - 1)
+			await shot("news_story")
+			scene.news.close_story()
+			got_news = true
 		if scene.can_act() and str(scene.prompt.phase) == "reinforce" and not got_income:
 			scene.set_income(true)
 			await frames(3)

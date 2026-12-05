@@ -50,6 +50,15 @@ static func fortress_lines(hd: Dictionary, t: int, owner: int, names: PackedStri
 	return out
 
 
+## Where the treaties are: the board's (`state.treaties`: starting ones, accepted offers,
+## broken ones gone) when it has them, else the header's starting treaties.
+static func tsrc(hd: Dictionary, state: Dictionary) -> Dictionary:
+	return state if state.has("treaties") else hd
+
+
+const TREATY_KINDS := {"peace": "peace", "access": "military access", "trade": "trade"}
+
+
 ## The treaty keeping a and b at peace in `round` ({players, rounds, name}), or {}.
 static func treaty_between(hd: Dictionary, a: int, b: int, round: int) -> Dictionary:
 	for tr in hd.get("treaties", []):
@@ -63,7 +72,9 @@ static func treaty_between(hd: Dictionary, a: int, b: int, round: int) -> Dictio
 static func treaty_name(tr: Dictionary, names: PackedStringArray) -> String:
 	var p: PackedInt32Array = tr.players
 	var pair := "%s–%s" % [names[p[0]] if p[0] < names.size() else "?", names[p[1]] if p[1] < names.size() else "?"]
-	return "%s (%s)" % [tr.name, pair] if str(tr.get("name", "")) != "" else "treaty " + pair
+	if str(tr.get("name", "")) != "":
+		return "%s (%s)" % [tr.name, pair]
+	return "the %s treaty %s" % [TREATY_KINDS.get(str(tr.get("kind", "peace")), ""), pair]
 
 
 ## Treaties still in force in `round`, one line each: "France–Prussia: the Peace of Basel, through round 6".
@@ -73,8 +84,11 @@ static func treaty_lines(hd: Dictionary, round: int, names: PackedStringArray) -
 		if int(tr.rounds) < maxi(1, round):
 			continue
 		var p: PackedInt32Array = tr.players
+		var what := str(tr.get("name", ""))
+		if what == "":
+			what = TREATY_KINDS.get(str(tr.get("kind", "peace")), "treaty")
 		out.append("%s–%s: %s, through round %d" % [names[p[0]] if p[0] < names.size() else "?",
-			names[p[1]] if p[1] < names.size() else "?", str(tr.get("name", "treaty")), int(tr.rounds)])
+			names[p[1]] if p[1] < names.size() else "?", what, int(tr.rounds)])
 	return out
 
 
@@ -83,7 +97,7 @@ static func treaty_refusal(hd: Dictionary, state: Dictionary, seat: int, t: int,
 	var owner: PackedInt32Array = state.get("owner", PackedInt32Array())
 	if t < 0 or t >= owner.size() or owner[t] == seat:
 		return ""
-	var tr := treaty_between(hd, seat, owner[t], int(state.get("round", 0)))
+	var tr := treaty_between(tsrc(hd, state), seat, owner[t], int(state.get("round", 0)))
 	if tr.is_empty():
 		return ""
 	return "At peace with %s through round %d: %s. No attack, march or landing on its land until then." % [

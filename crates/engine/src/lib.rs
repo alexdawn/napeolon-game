@@ -18,7 +18,7 @@ pub mod rules;
 pub mod scenario;
 pub mod units;
 
-pub use action::{Action, EndReason, Event, EventSink, PlayerId, UnitLosses};
+pub use action::{Action, BattlePhase, CombatPhase, EndReason, Event, EventSink, PhaseFire, PlayerId, UnitLosses};
 pub use battle::{BattleOdds, Dice, OracleDice, RngDice};
 pub use game::{GameResult, GameState, IllegalAction, Observation, Phase, PlayerStats};
 pub use map::{Map, MapDef, SeaId, TerritoryId};

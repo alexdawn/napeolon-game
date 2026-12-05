@@ -538,7 +538,7 @@ impl GameState {
         let lead = self.hit_attackers_typed(&loss, sink);
         let al = units::total(&lead);
         let by_unit = Some(crate::action::UnitLosses { attacker: lead, defender: [0; 3] });
-        sink.emit(|| Event::Battle { from: to, to, attacker_losses: al, defender_losses: 0, rolls: 2, by_unit, landing: true });
+        sink.emit(|| Event::Battle { from: to, to, attacker_losses: al, defender_losses: 0, rolls: 2, by_unit, landing: true, phases: Vec::new() });
     }
 
     /// The attacking side's contributions, in the order losses are allocated over: a landing's

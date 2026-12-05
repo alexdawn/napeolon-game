@@ -2,14 +2,17 @@
 
 A snapshot of where the project stands. The detailed record is in `plan.md`, `docs/notes.md`, `docs/europe.md`, `docs/attitudes.md` and `docs/godot-plan.md`.
 
-## On master
+## On main (formerly master)
+
+- **2026-12-05:** `godot` merged into main (playtest 3, diplomacy screen, the battles and rules3 UI); see the sections below.
 
 All tests pass, as of the diplomacy2 merge (2026-12-03): the overflow-checked workspace, 78 viewer tests, and the Godot checks (240 + 213 + 107). Master now holds every branch: phase 4, balance, diplomacy, diplomacy2, and `godot` up to e24c976. Earlier list:
 - the Rust workspace, with overflow checks (`CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true cargo test --release --workspace`);
-- 78 viewer tests;
-- the `strategy-godot` crate tests;
-- the Godot headless checks (142 replay checks).
+- 78 viewer tests (3 skipped);
+- the `strategy-godot` crate tests (21) and the `play` tests;
+- the Godot headless checks (`tools/godot_check.sh`: 240 replay + 213 + 102 play checks).
 
+- **The Godot front end (branch `godot`: M3–M7, playtests 1 and 2, phase 4 and the balance round in the UI) is on master,** merged with the diplomacy round. In the merge: the prompt's treaty fix was the same on both sides; the drivers already act for `GameState::actor()` (the arena loop, which `play`'s session runs); the play scene answers an offer to a human (Accept / Reject).
 - **Standard rules:** fixed cards. The standard analysis field is greedy, wolf and MCTS (P).
 - **Greedy's new defaults:** `compact_weight=1, attack_threshold=0.7, trade_weight=1`. The old greedy is `greedy:compact_weight=0,attack_threshold=0.6`.
 - **Difficulty:** Easy, Normal, Hard (unbiased) and Expert, with MCTS mercy at Easy (0.55) and Normal (0.9).
@@ -44,7 +47,6 @@ All tests pass, as of the diplomacy2 merge (2026-12-03): the overflow-checked wo
   - **Result:** Britain is invaded in 12–16 games per 100, attempted in about 25. Britain's score is unchanged (.72), France is up (.35 → .58), Russia down (.57 → .43). Balance now: France and the Ottomans high, Austria and Prussia low.
 - **Treasury:** on in the preset. Unspent gold carries over, and there is a `bank` action. It barely changes balance so far.
 - Phase 4's open questions are in `plan.md`: escorted embarking from a contested sea, MCTS and ship groups, wolf and hahn without ships.
-- **The Godot replay viewer (M2) is on master.**
 
 - **Second diplomacy round (diplomacy2, merged 2026-12-03):**
   - **Long games aren't stalemates.** Conquest runs at about 8.5 territories a round all game. Peace offers pause about 30% of the borders between majors, and 9 of 16 VP is a high bar.
@@ -58,21 +60,69 @@ All tests pass, as of the diplomacy2 merge (2026-12-03): the overflow-checked wo
   - **Proposal:** `victory_vp: 8` (52% → 34% at the limit with greedy) or a longer limit with seasons. Open questions are in `plan.md` and `docs/notes.md`.
   - **Merge fix:** the play prompt's garrison targets now use the engine's `attack_blocked`, so guest armies under a treaty are respected.
 
-## On branch `godot` (ahead of master by the diplomacy screen)
+## From branch `godot` (merged into main 2026-12-05): diplomacy screen, playtest 3
 
-- **Diplomacy screen (D):**
-  - friendliness, treaties, access and unrest for each major;
-  - propose peace or access with a payment; subsidies; breaking a treaty with its cost and a confirmation.
-- **Being asked:** an offer window naming who is asked, with "Pass to Prussia" / "Back to France" covers in hot seat.
-- **Map:** access land ringed when an army is selected, and march-through moves.
-- **Shared-code fix to review:** `play::session::parse_rules` rejected Europe preset log headers, which broke Retry, Load and Surrender on Europe games. It's fixed on `godot` only.
-- **Not on the branch yet:** diplomacy2's standing access (staying as a guest). Merge master into `godot` and show stays and guests (prompt fields `stays`, `guests`, `hosted`).
+- **Diplomacy screen (D):** friendliness, treaties, access and unrest for each major; propose
+  peace or access with a payment; subsidies; breaking a treaty (cost, confirmation). Offer
+  window for the asked seat, with hot-seat covers. When not the human's turn, or after a
+  surrender, the screen is rebuilt from the game now (`GameSession.diplomacy_for`).
+- **Master (d038970) merged in** (c92f392): standing access, hopeful offers, MCTS naval filter,
+  garrison-target fix. Conflicts in `crates/play/src/prompt.rs` (powers + stays/guests/hosted)
+  and progress.md. **Shared-code fixes to review:** `play::napoleonic` lists stay targets as
+  friendly marches with `stay: true` (they were shown as attacks with odds against the host);
+  `play::session::parse_rules` accepts Europe preset headers (from before).
+- **Guests in play:** a guest army's tag keeps its own colour with a pale-blue "guest" mark;
+  tooltips name the host, the access deadline and overstay costs; stay targets are ringed blue
+  with their cost; expulsion and overstay log lines.
+- **Engine change to review (for the dice):** `battle` events of army battle rounds with unit
+  types carry an optional `phases` list (per combat phase: dice and hits by firing type
+  `[inf, cav, art, marshal]`, losses by type, wall hits). `units::fire_by_type` rolls the same
+  dice as `ranged_hits` / `melee_hits` in the same order (test); games are identical before and
+  after (two Europe seeds compared line by line). Old logs replay unchanged (field defaults to
+  empty). **When merging the `battles` branch** (it adds `Combat` to `melee_hits`), update
+  `fire_by_type` to match; the test `fire_by_type_matches_the_phase_hits` catches a drift.
+- **Playtest 3 (all 9 items):** dice in the battle modal; level-up chosen at once; income and
+  supply layers with big numbers; skulls on attrition; log filter; news stack (play and replay);
+  unit types in the log and battle rounds; watch-mode fixes; replay layout and faction table.
+  Details in "Playtest 3" below.
 - **To try it:** in `../strategy-game-godot`, run `tools/godot_build.sh`, then `$GODOT --path godot -- --new-game`.
-- Everything from M3 to M7, playtests 1–2, phase 4 and the balance round is on master; the history is in the "Branch `godot`" section below.
+
+## Main (battles, rules3) merged into `godot`, with its play UI (2026-12-05)
+
+- **Merge (62f3a58):** conflicts in `game.rs` (`fight_round_typed`) and `docs/rules-play.md`
+  (both sides kept). `units::fire_by_type` now takes the battle's `Combat` (infantry attack
+  values) and rolls the marshal die (`units.marshal_die`) after the side's units, as
+  `melee_hits` does; the logged phase's marshal slot holds the die plus the level bonus dice.
+  The test runs three `Combat`s. Games are identical to main's apart from `phases` (Europe
+  seeds 3 and 7, with and without `marshal_die`, compared line by line).
+- **Garrison battles:** a garrison attack has one button, "Attack: open the battle", with the
+  typed odds (new `attack[].odds` in the prompt, from `preview_garrison_battle`); no dice
+  count or blitz. The attack is followed like a march (battle modal, joins, rounds, result),
+  AI garrison battles too.
+- **Counter offers:** Counter… in the offer modal (deal, rounds, a payment to you; the same
+  terms can't be sent); the proposer gets a counter modal ("X counters your offer with …",
+  Accept / Reject, no counter to a counter), behind a "Back to X: show the counter" cover in
+  hot seat. AI counters to a human use the same modal.
+- **Access ends:** the `access_end` window: where leaving goes, the stay's p_win, unrest
+  (and a revolt warning), the goodwill lost; Stay regardless… asks for confirmation. Hot-seat
+  covers to the guest and back.
+- **Levels:** the modal forces the choice when the level becomes usable, i.e. at the start of
+  the owner's next turn (the engine's `earned` joins `pending` at the end of the turn, and only
+  `pending` is offered). The army sheet shows a level won this turn and the victories still
+  needed; the battle result says "X earns a level: choose it at the start of your next turn".
+- **Rookies:** names follow `marshal_rookie` in play; the log reads "Hill returns as a rookie,
+  in Moore's place (Britain)"; a news item "Hill returns as a rookie". Stuart comes from the
+  scenario (checked in the header).
+- **Checks:** `replay_fixtures` writes `forks.json` (greedy Europe positions: Britain may land
+  an army; a guest's access ended; a proposer faces a counter). Phase 4 lands from the landing
+  fork (embark, sail and bank still from the random game); the hot-seat game has a 14-round
+  limit, so it always ends; new D6–D8 checks drive counters both ways and access end; the
+  scripted human counters, leaves or stays, and opens garrison battles (choosing the garrison
+  in the force chooser).
 
 ## Next steps
 
-1. **Playtest the diplomacy screen** on `godot`. Merge master in first, for diplomacy2's standing access, add guest and stay UI, then merge into master.
+1. **Playtest** the diplomacy screen, guests, playtest-3 UI and the rules-round-3 UI (counters, access end, garrison battles).
 2. **Decide the game length:** `victory_vp` 8, or 40–45 rounds with seasons. Late-game MCTS idling is the next agent job.
 3. **The rules design pass from playtest 1, closer to Shogun than Risk (in `plan.md`):**
    - undo until the first attack;
@@ -85,7 +135,7 @@ All tests pass, as of the diplomacy2 merge (2026-12-03): the overflow-checked wo
 5. **Balance follow-ups** after the rules pass and seasons: a light retune, and the open questions above.
 6. **Godot follow-ups:**
    - Windows export.
-   - Animations: tweens and dice.
+   - Animations: movement tweens (dice done).
    - A defender prompt for retreat and join choices, which needs engine support.
    - Unit-type odds for garrison attacks.
 7. **Later:**
@@ -343,11 +393,87 @@ transports). Shown now (details in `docs/godot-plan.md`, "Balance-round merge"):
 - `docs/rules-play.md`: fortresses, points and carry, treaties, subsidies, uprisings, decay,
   reform after defeat.
 
+## Playtest 3 (done, 2026-12-05)
+
+From `godot-play-test.md` ("playtest 3"). Commits after the merge c92f392: cccb5a5 (engine
+phases, guests), then the playtest commits up to the final one.
+1. **Dice** (`godot/scripts/dice_tray.gd`, in the battle modal): the newest round's phases
+   (opening salvo, ranged, melee) one after another; two rows of dice coloured by unit type
+   (marshal bonus dice purple) tumble, settle, hits flash a starburst and break into fragments
+   that fly to the other side's casualties (shown in casualty order, walls last). 0.3–0.7 s a
+   phase from the playback speed; "Skip ▸▸" and the modal's skip finish at once. Counts are the
+   engine's (`battle.phases`); faces are drawn consistent with the rules (not logged: the dice
+   stream rolls counts). Rounds without phases (old logs, garrison skirmishes) get dice drawn
+   from the losses, labelled so.
+2. **Level-up window:** no "Decide later"; it stays until chosen ("The choice is made now").
+3. **Layers:** Income (I) and Supply (G, was Forage) put the layer's number large in a pill
+   on each province and shrink the counters. Supply = forage (trains included) minus units:
+   "+3" green, "−2" red, on a fixed −6..+6 scale. Forage comes from `GameSession.forage_now()`
+   (a shadow engine state kept from the lines; the seed stays in Rust), so it is fresh during
+   AI turns and watching.
+4. **Skull and crossbones** beside counters taking attrition (with the red glow); every seat's
+   when watching.
+5. **Log filter:** All · Battles (marshal vs marshal) · Territory · Marshals (killed/captured) ·
+   Defeats · Diplomacy (offers, treaties, guests). Default: all categories but not "All", so
+   placements, moves and subsidies are hidden. Folded battle summaries keep their categories.
+6. **News stack** (`godot/scripts/news_stack.gd`): faction defeated, new rebel faction (a revolt
+   or uprising by a seat not alive before), treaty signed / broken, reform, a victory city taken
+   from a major. Cards at the map's left edge (newest on top, 6 shown); click: the dispatch
+   (period text); right-click or Dismiss: gone. Replay: every line fed when a log opens, shown
+   up to the position.
+7. **Unit types in text:** "France places 1 infantry in Lombardy", "lost 2 infantry, 1 cavalry;
+   killed 3 infantry", typed attrition; battle round cells "2 infantry, 1 cavalry".
+8. **Watch mode:** diplomacy rebuilt from the game now (current friendliness, only living
+   powers; "X is out of the game" if the seat fell); no "Skip to my turn" (top bar, modal, S);
+   AI battles show Continue only. Audited: level-up, offer and cover modals need a prompt so
+   never show when watching; the menu already disabled Save/Surrender.
+9. **Replay:** the side panel now ends where the bottom bar really starts (its rows were taller
+   than `BOTTOM_H`, hiding the chart); the players table scrolls past 300 px; eliminated
+   factions (and rebels not risen) leave the table. In play they leave too (an eliminated human
+   stays, greyed).
+
+Checks: `play_check.gd` `playtest3_checks` (`PLAY_ONLY=playtest3` runs it alone; ~50 checks:
+dice counts/faces/targets/skip, guest markers, news kinds/dismiss/upto, log categories, a Europe
+game with AI battle dice, layers, level-up window, filter counts, news vs a reference, surrender
+watch mode, replay layout at 1600×900, table rows, news by position). Rust:
+`fire_by_type_matches_the_phase_hits`, `army_battle_rounds_log_their_phases` (engine),
+`texts_name_unit_types`, `diplomacy_for_matches_the_prompt` (strategy-godot), the stay-march
+assertion in `diplomacy_prompt_names_the_responder` (play). Screenshots:
+`godot/tools/play_shots.gd` (now with dice and news), `godot/tools/replay_shot.gd`.
+
+Not done here: the level-up-after-the-turn rule (branch `rules3`); the Masséna idle note (agent).
+Limits: forage from `forage_now` is as of the lines received, so during paced playback it can be
+a few lines ahead of the board shown; the log filter is in play only (the replay log is the seek
+index).
+
 ## Next steps
 
 - Windows export: `rustup target add x86_64-pc-windows-gnu`, mingw-w64, a `windows.*` line in
   `strategy.gdextension`, a Windows preset.
 - Animation tweens; dice animation in the battle panel; defender prompts (engine gap).
+
+## Check status (2026-12-05, master merge + playtest 3, code at 21f85e0+checks fix)
+
+- `cargo test --release -p strategy-godot`: 25 pass (new: `texts_name_unit_types`,
+  `diplomacy_for_matches_the_prompt`).
+- `cargo test --release -p play`: all pass (stay marches checked in the diplomacy prompt test).
+- `tools/godot_check.sh`: 240 + 213 + 202 checks pass (the play check now includes
+  `playtest3_checks`; its count varies a little with the games).
+- `node --test viewer/test/`: 78 pass, 3 skipped.
+- `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true cargo test --release --workspace`: passes (new
+  engine tests `fire_by_type_matches_the_phase_hits`, `army_battle_rounds_log_their_phases`).
+
+## Check status (2026-12-03, the diplomacy screen, at a23f6a7)
+
+- `cargo test --release -p strategy-godot`: 22 pass (new: board treaties against the engine in
+  `diplomacy_log_replays`, `march_through_game_found`).
+- `cargo test --release -p play`: all pass (new: `diplomacy.powers`, `parse_rules` on a preset's
+  full rules).
+- `tools/godot_check.sh`: 240 + 213 + 157 checks pass (new: the diplomacy section, 55 checks).
+  On master after the godot merge (e24c976): 240 + 213 + 102.
+- `node --test viewer/test/`: 78 pass, 3 skipped.
+- `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true cargo test --release --workspace`: passes (also on
+  master at e24c976).
 
 ## Check status (2026-12-02, after the balance-round merge)
 

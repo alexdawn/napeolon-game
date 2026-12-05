@@ -261,6 +261,59 @@ fn random_unit_games_keep_invariants_and_replay() {
     assert!(raised > 0 && typed_moves > 0);
 }
 
+/// Army battle rounds log their combat phases (`battle.phases`): one per phase fought, the
+/// dice each side rolled match its units at the start of the round's first phase, no more
+/// hits than dice, and the losses never exceed the other side's hits; the round's losses add
+/// up to the lead's and joined armies' typed losses.
+#[test]
+fn army_battle_rounds_log_their_phases() {
+    let mut seen = 0;
+    for seed in 0..40 {
+        let mut s = GameState::new(twin_seas(), Arc::new(rules(seed % 2 == 0)), 4, seed);
+        let mut dice = RngDice::for_game(seed);
+        let mut r = Rng::new(seed);
+        while !s.is_over() && s.turn < 300 {
+            let legal = s.legal_actions();
+            let a = *r.choose(&legal).unwrap();
+            // A round pressed on (in the join phase more armies join before the first round).
+            let before = (s.phase == Phase::Battle && a == Action::ContinueBattle).then(|| s.battle_kinds());
+            let mut ev = Vec::new();
+            s.apply(a, &mut dice, &mut ev).unwrap();
+            for e in &ev {
+                let Event::Battle { rolls, phases, by_unit, landing: false, .. } = e else { continue };
+                if phases.is_empty() {
+                    continue;
+                }
+                seen += 1;
+                assert_eq!(phases.len() as u32, *rolls);
+                let (mut la, mut ld) = ([0u32; 3], [0u32; 3]);
+                for ph in phases {
+                    for (side, other) in [(&ph.attacker, &ph.defender), (&ph.defender, &ph.attacker)] {
+                        assert!((0..4).all(|k| side.hits[k] <= side.dice[k]), "{ph:?}");
+                        assert!(units::total(&side.lost) + side.walls <= other.hits.iter().sum::<u32>(), "{ph:?}");
+                    }
+                    let ranged = ph.phase != CombatPhase::Melee;
+                    assert!(!ranged || (ph.attacker.dice[INF] + ph.attacker.dice[CAV] + ph.attacker.dice[3] == 0), "{ph:?}");
+                    assert!(ranged || ph.attacker.dice[ART] == 0, "{ph:?}");
+                    units::add(&mut la, &ph.attacker.lost);
+                    units::add(&mut ld, &ph.defender.lost);
+                }
+                // The lead's losses are part of the attacking side's.
+                let u = by_unit.unwrap();
+                assert!(units::within(&u.attacker, &la) && units::within(&u.defender, &ld), "{u:?} vs {la:?} {ld:?}");
+                if let Some((ka, kd)) = before {
+                    let p0 = &phases[0];
+                    let want = |k: &Kinds, ranged: bool| if ranged { [0, 0, k[ART]] } else { [k[INF], k[CAV], 0] };
+                    let ranged = p0.phase != CombatPhase::Melee;
+                    assert_eq!([p0.attacker.dice[0], p0.attacker.dice[1], p0.attacker.dice[2]], want(&ka, ranged), "attacker dice");
+                    assert_eq!([p0.defender.dice[0], p0.defender.dice[1], p0.defender.dice[2]], want(&kd, ranged), "defender dice");
+                }
+            }
+        }
+    }
+    assert!(seen > 20, "battle rounds with phases: {seen}");
+}
+
 fn replay(m: &mut [Kinds], e: &Event) {
     let sub = |m: &mut [Kinds], t: TerritoryId, k: &Kinds| units::sub(&mut m[t as usize], k);
     let add = |m: &mut [Kinds], t: TerritoryId, k: &Kinds| units::add(&mut m[t as usize], k);

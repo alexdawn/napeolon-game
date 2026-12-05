@@ -27,5 +27,5 @@ status=0
 timeout 300 "$godot" --headless --path "$root/godot" -s res://tests/smoke.gd || status=1
 REPLAY_FIXTURES="$fixtures" timeout 300 "$godot" --headless --path "$root/godot" -s res://tests/replay_check.gd || status=1
 mkdir -p "$fixtures/runs"
-PLAY_RUNS="$fixtures/runs" timeout 1200 "$godot" --headless --path "$root/godot" -s res://tests/play_check.gd || status=1
+REPLAY_FIXTURES="$fixtures" PLAY_RUNS="$fixtures/runs" timeout 1500 "$godot" --headless --path "$root/godot" -s res://tests/play_check.gd || status=1
 exit $status
