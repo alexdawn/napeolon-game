@@ -1944,6 +1944,9 @@ func _battle_info(b) -> Dictionary:
 			for m in b.landing.marshals:
 				ms.append(marshal_name(int(m)))
 			att_rows.append(["Landing party" + (" (%s)" % ", ".join(ms) if not ms.is_empty() else ""), int(b.landing.units), ""])
+		# Garrison battles: the attacking garrison fights from its province.
+		if b.get("garrison") != null:
+			att_rows.append(["Garrison", _sum(b.garrison), "(%s)" % data.territory_name(int(b.from))])
 		for x in b.attackers:
 			var joined := _joined_from(int(x.marshal))
 			att_rows.append([marshal_name(int(x.marshal)), int(x.units),
