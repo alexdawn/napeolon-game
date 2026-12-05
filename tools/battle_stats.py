@@ -19,6 +19,7 @@ and `pursuit` (by whose units they are).
 """
 import json
 import math
+import multiprocessing
 import os
 import sys
 from collections import Counter, defaultdict
@@ -169,7 +170,8 @@ def mean_se(xs):
 
 def summarize(d):
     logs = os.path.join(d, "logs")
-    games = [game(p) for p in files([logs if os.path.isdir(logs) else d])]
+    with multiprocessing.Pool(min(8, os.cpu_count() or 1)) as pool:
+        games = pool.map(game, list(files([logs if os.path.isdir(logs) else d])), chunksize=8)
     games = [g for g in games if "result" in g]
     G = len(games)
     names, major = games[0]["names"], games[0]["major"]

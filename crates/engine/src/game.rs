@@ -891,9 +891,14 @@ impl GameState {
                     if a == 0 {
                         continue;
                     }
+                    let battle = self.garrison_battles();
                     for &to in self.map.neighbours(from) {
                         if self.owner[to as usize] != p && !self.attack_blocked(p, to) {
-                            out.push(Action::Attack { from, to, dice: a.min(3) as u8 });
+                            // Garrison battles: one action opens the battle; `blitz` is listed
+                            // (what every agent plays as its garrison attack), `attack` is the same.
+                            if !battle {
+                                out.push(Action::Attack { from, to, dice: a.min(3) as u8 });
+                            }
                             out.push(Action::Blitz { from, to });
                         }
                     }
@@ -1584,6 +1589,9 @@ impl GameState {
                     self.phase = Phase::Attack;
                 }
                 self.settle_pool(sink);
+            }
+            (_, Action::Attack { from, to, .. } | Action::Blitz { from, to }) if self.garrison_battles() => {
+                self.start_garrison_battle(from, to, dice, sink)
             }
             (_, Action::Attack { from, to, .. }) if self.units_on() => self.skirmish(from, to, false, dice, sink),
             (_, Action::Blitz { from, to }) if self.units_on() => self.skirmish(from, to, true, dice, sink),
@@ -3003,7 +3011,9 @@ impl GameState {
     /// Units still fighting on each side of the current battle: (attackers, defenders).
     pub fn battle_strength(&self) -> (u32, u32) {
         let Some(b) = &self.battle else { return (0, 0) };
-        let a = b.attackers.iter().map(|x| x.2).sum::<u32>() + b.landing.as_ref().map_or(0, |l| units::total(&l.total()));
+        let a = b.attackers.iter().map(|x| x.2).sum::<u32>()
+            + b.landing.as_ref().map_or(0, |l| units::total(&l.total()))
+            + b.garrison.as_ref().map_or(0, units::total);
         let d = self.armies[b.to as usize] + b.defenders.iter().map(|x| x.2).sum::<u32>();
         (a, d)
     }
@@ -3056,7 +3066,8 @@ impl GameState {
             .flat_map(|b| b.attackers.iter().chain(b.defenders.iter()))
             .filter(|x| x.1 == t && mine(x.0))
             .map(|x| x.2)
-            .sum();
+            .sum::<u32>()
+            + self.battle.iter().filter(|b| b.from == t && m.owner == self.current).map(|b| b.garrison.as_ref().map_or(0, units::total)).sum::<u32>();
         m.units.min(self.own_units_at(t).saturating_sub(1).saturating_sub(committed))
     }
 
@@ -3093,7 +3104,9 @@ impl GameState {
             .filter(|x| x.2 > 0)
             .collect();
         cands.sort_by_key(|x| (std::cmp::Reverse(x.2), x.0));
-        let a: u32 = b.attackers.iter().map(|x| x.2).sum::<u32>() + b.landing.as_ref().map_or(0, |l| units::total(&l.total()));
+        let a: u32 = b.attackers.iter().map(|x| x.2).sum::<u32>()
+            + b.landing.as_ref().map_or(0, |l| units::total(&l.total()))
+            + b.garrison.as_ref().map_or(0, units::total);
         let mut d = self.armies[b.to as usize];
         let typed = self.units_on();
         let a_k = Self::attacker_side(b);
@@ -3149,6 +3162,7 @@ impl GameState {
             rounds: 0,
             landing: None,
             walls: self.walls(to),
+            garrison: None,
         });
         let mut a_k = lead_k;
         while let Some(&m) = s.join_candidates().first() {
@@ -3267,12 +3281,44 @@ impl GameState {
             rounds: 0,
             landing: None,
             walls: self.walls(to),
+            garrison: None,
         });
         if self.join_candidates().is_empty() {
             self.begin_fighting(dice, sink);
         } else {
             self.phase = Phase::Join;
         }
+    }
+
+    /// Garrison battles (`battles.garrison`): garrison attack from `from` on `to` with every
+    /// free garrison unit, opened like an army attack (a `join` phase if the attacker has
+    /// armies within reach, else the first round at once).
+    fn start_garrison_battle<D: Dice + ?Sized, S: EventSink>(&mut self, from: TerritoryId, to: TerritoryId, dice: &mut D, sink: &mut S) {
+        let k = self.attack_kinds(from);
+        self.battle = Some(ArmyBattle {
+            from,
+            to,
+            defender: self.owner[to as usize],
+            attackers: Vec::new(),
+            defenders: Vec::new(),
+            attacker_units: Vec::new(),
+            defender_units: Vec::new(),
+            defending_marshal: None,
+            rounds: 0,
+            landing: None,
+            walls: self.walls(to),
+            garrison: Some(k),
+        });
+        if self.join_candidates().is_empty() {
+            self.begin_fighting(dice, sink);
+        } else {
+            self.phase = Phase::Join;
+        }
+    }
+
+    /// Garrison attacks are army battles (`battles.garrison`, with unit types and battles).
+    pub fn garrison_battles(&self) -> bool {
+        self.rules.battles.garrison && self.battles_on() && self.units_on()
     }
 
     /// The defender's armies join by its standing rule, then the first round is fought.
@@ -3476,6 +3522,15 @@ impl GameState {
                 self.army_remove(m, &loss[1 + j]);
             }
         }
+        if b.garrison.is_some() {
+            // A garrison battle: the garrison's losses fall on its territory.
+            let l = loss[off];
+            off += 1;
+            let bm = self.battle.as_mut().unwrap();
+            units::sub(bm.garrison.as_mut().unwrap(), &l);
+            self.remove_kinds(b.from, &l);
+            lead = l;
+        }
         for (i, &(id, t, _)) in b.attackers.iter().enumerate() {
             let l = loss[off + i];
             let n = units::total(&l);
@@ -3487,7 +3542,7 @@ impl GameState {
             units::sub(&mut bm.attacker_units[i], &l);
             self.remove_kinds(t, &l);
             self.army_remove(id, &l);
-            if i == 0 && b.landing.is_none() {
+            if i == 0 && b.landing.is_none() && b.garrison.is_none() {
                 lead = l;
             } else {
                 sink.emit(|| Event::ArmyLosses { player: p, marshal: id, territory: t, count: n, by_unit: Some(l) });
@@ -3754,12 +3809,13 @@ impl GameState {
         // landing, the landing party).
         // Joined armies stay where they fought from; under forage limits they follow only as
         // far as the conquered territory can feed them (their trains included).
-        let advancing = if b.landing.is_some() {
+        let garrison_left = b.garrison.as_ref().map_or(0, units::total);
+        let advancing = if b.landing.is_some() || garrison_left > 0 {
             None
-        } else if b.attackers[0].2 > 0 {
+        } else if b.garrison.is_none() && b.attackers[0].2 > 0 {
             Some(0)
         } else {
-            (1..b.attackers.len()).filter(|&i| b.attackers[i].2 > 0).max_by_key(|&i| (b.attackers[i].2, std::cmp::Reverse(i)))
+            (b.garrison.is_none() as usize..b.attackers.len()).filter(|&i| b.attackers[i].2 > 0).max_by_key(|&i| (b.attackers[i].2, std::cmp::Reverse(i)))
         };
         for (i, &(id, t, n)) in b.attackers.iter().enumerate() {
             if n == 0 {
@@ -3788,7 +3844,25 @@ impl GameState {
         if let Some(lead) = lead.filter(|&m| self.marshals[m as usize].territory.is_some()) {
             self.award_win(lead, sink);
         }
+        if garrison_left > 0 && !over {
+            // A garrison battle won: the garrison occupies as after a skirmish (at least its
+            // survivors, up to three).
+            let max = self.occupy_max(b.from);
+            let min = garrison_left.min(3).min(max);
+            if min >= max {
+                self.finish_occupy(b.from, b.to, max, sink);
+            } else {
+                self.phase = Phase::Occupy { from: b.from, to: b.to, min };
+            }
+            return;
+        }
         if over {
+            if garrison_left > 0 {
+                let count = self.occupy_max(b.from);
+                let k = units::pick_moving(&self.movable_kinds(b.from), count);
+                self.move_kinds(b.from, b.to, &k);
+                sink.emit(|| Event::Moved { player: p, from: b.from, to: b.to, count, units: Some(k) });
+            }
             self.finish(EndReason::Conquest, sink);
         } else {
             self.phase = if self.hands[p as usize].len() >= self.rules.elimination_trade_hand { Phase::ForcedTrade } else { Phase::Attack };
@@ -3797,6 +3871,10 @@ impl GameState {
 
     fn end_battle_defended<D: Dice + ?Sized, S: EventSink>(&mut self, b: ArmyBattle, dice: &mut D, sink: &mut S) {
         sink.emit(|| Event::ArmyBattle { attacker: b.lead(), defender: b.defending_marshal, attacker_won: false });
+        if b.garrison.is_some() {
+            // The garrison fought its battle this turn: no new attack or move from there.
+            self.fresh[b.from as usize] = true;
+        }
         for &(id, _, _) in &b.attackers {
             if self.marshals[id as usize].units == 0 {
                 self.lose_in_battle(id, dice, sink);
@@ -3854,12 +3932,24 @@ impl GameState {
         let p = self.current;
         let (_, winner) = self.battle_kinds();
         let b = self.battle.clone().expect("in battle");
-        let fleeing = Self::sum_kinds(&b.attacker_units);
+        let fleeing = Self::attacker_side(&b);
         let (free, pursuit) = units::retreat_hits(&winner, false, &fleeing, &self.rules.units, dice);
-        let loss = units::allocate(&b.attacker_units, free + pursuit);
+        let parts = self.attacker_contribs();
+        let loss = units::allocate(&parts, free + pursuit);
         let mut pursuit_left = pursuit.min(loss.iter().map(units::total).sum());
+        let off = b.garrison.is_some() as usize;
+        if b.garrison.is_some() {
+            let l = loss[0];
+            let count = units::total(&l);
+            if count > 0 {
+                self.remove_kinds(b.from, &l);
+                let pu = pursuit_left.min(count);
+                pursuit_left -= pu;
+                sink.emit(|| Event::Pursuit { player: p, territory: b.from, count, pursuit: pu, by_unit: Some(l) });
+            }
+        }
         for (i, &(id, t, _)) in b.attackers.iter().enumerate() {
-            let l = loss[i];
+            let l = loss[off + i];
             let count = units::total(&l);
             if count == 0 {
                 continue;

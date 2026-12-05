@@ -800,6 +800,10 @@ pub struct AttackFrom {
     pub max_dice: u8,
     /// Units that attack (all but one; with marshals, the free garrison).
     pub units: u32,
+    /// Garrison battles (`battles.garrison`): the attack opens a battle in rounds (`nap.battle`
+    /// then carries the choices); `attack` with any dice and `blitz` are the same action.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub battle: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -949,7 +953,7 @@ impl Prompt {
                     let to: Vec<TerritoryId> =
                         s.map.neighbours(from).iter().copied().filter(|&t| s.owner[t as usize] != p && !s.attack_blocked(p, t)).collect();
                     if !to.is_empty() {
-                        out.attack.push(AttackFrom { from, to, max_dice: a.min(3) as u8, units: a });
+                        out.attack.push(AttackFrom { from, to, max_dice: a.min(3) as u8, units: a, battle: s.garrison_battles() });
                     }
                 }
                 out.can_end = Some("end_attack");

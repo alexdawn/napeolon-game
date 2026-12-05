@@ -346,6 +346,12 @@ pub struct BattleRules {
     /// after twice `marshals.return_turns`), otherwise captured (returns after
     /// `return_turns`).
     pub killed_on: u8,
+    /// Garrison battles (needs unit types): a garrison attack (`blitz`, or `attack` as the
+    /// same) opens an army battle instead of a skirmish: the attacker's armies within reach may
+    /// join, the defender joins and retreats by the standing rules, and after each round the
+    /// attacker presses on or retreats (a free round and pursuit). A garrison that attacked and
+    /// didn't take its target can't attack or move again that turn.
+    pub garrison: bool,
 }
 
 impl Default for BattleRules {
@@ -360,6 +366,7 @@ impl Default for BattleRules {
             pursuit_share: 0.25,
             pursuit_hit: 5,
             killed_on: 2,
+            garrison: false,
         }
     }
 }

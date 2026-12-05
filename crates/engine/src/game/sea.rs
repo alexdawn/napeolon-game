@@ -518,6 +518,7 @@ impl GameState {
             rounds: 0,
             landing: Some(party),
             walls: self.walls(to),
+            garrison: None,
         });
         if self.join_candidates().is_empty() {
             self.begin_fighting(dice, sink);
@@ -548,6 +549,9 @@ impl GameState {
             v.push(l.units);
             v.extend(l.armies.iter().map(|a| a.1));
         }
+        if let Some(g) = &b.garrison {
+            v.push(*g);
+        }
         v.extend(b.attacker_units.iter().copied());
         v
     }
@@ -557,6 +561,9 @@ impl GameState {
         let mut k = Self::sum_kinds(&b.attacker_units);
         if let Some(l) = &b.landing {
             units::add(&mut k, &l.total());
+        }
+        if let Some(g) = &b.garrison {
+            units::add(&mut k, g);
         }
         k
     }
@@ -653,6 +660,7 @@ impl GameState {
             rounds: 0,
             landing: Some(LandingParty { zone, ships: Vec::new(), units: party, armies: Vec::new() }),
             walls: self.walls(to),
+            garrison: None,
         });
         let mut a_k = party;
         while let Some(&m) = s.join_candidates().first() {
