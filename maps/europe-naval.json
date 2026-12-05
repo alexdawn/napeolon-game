@@ -1669,7 +1669,7 @@
       "Southern England": 7,
       "Northern England": 5,
       "Scotland": 2,
-      "Ireland": 1,
+      "Ireland": 3,
       "Wales": 1
      },
      "marshals": [
@@ -1685,8 +1685,8 @@
       },
       {
        "name": "Stuart",
-       "at": "Southern England",
-       "army": 1
+       "at": "Ireland",
+       "army": 2
       }
      ],
      "rookies": [

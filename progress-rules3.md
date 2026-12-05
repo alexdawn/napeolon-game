@@ -31,4 +31,4 @@ Baseline: `runs/rules3/batch0.sh` (master binary `arena-base` and map copy `euro
 - Rookies: `marshals.rookies` (+`rookie_turns` 2); slot keeps id, `Marshal::rookie` index into `NationDef::rookies`;
   `GameState::marshal_name`; event `marshal_rookie`. Levels: `level_wins` 2, `level_after_turn` (Marshal::earned -> pending at
   every turn end); `marshal_victory.no_level`.
-- Britain: Stuart at Southern England, army 1 (from Wellington's garrison; no new units).
+- Britain: Stuart in Ireland, army 2 (Ireland 1 -> 3 units). First tried at Southern England with 1 unit (no new units): Britain .386 -> adopted Ireland (+2 units): .417.
