@@ -22,3 +22,4 @@ Binaries: runs/battles/arena-base (master 4bbccdd). CARGO_TARGET_DIR=target-feat
 - Results so far (tools/battle_stats.py): g-garr TL 18% (old greedy), g-garr-go 32%, m-garr 31%, m-garr-go 57% (vs 44/81). sq3: TL same, Britain invaded less (79->65% tried), Channel British 24->44%.
 - batch5 (final greedy arena-garr2: garr2, garr2-mdie, garr2-inf2, garr2-sq3, g and m) running; batch3 m-sq3/m-sq2 running.
 - godot_check passes (213/240/117 checks).
+- All runs done and tabulated (docs/notes.md "Europe 1805: battle rules"); final binary = arena-garr2 games (checked identical). Tests: overflow workspace ok, viewer 81 ok, strategy-godot 22 ok, godot_check ok. plan.md paragraph added. DONE apart from the report.

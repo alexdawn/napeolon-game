@@ -576,6 +576,8 @@ Difficulty calibration and the learned evaluation assume cards, so redo both for
 - **To consider:** capitulation and peace terms instead of eliminating a major outright (a Risk-ism).
 (Branch `rules3` covers the first four.)
 
+**Battle rules round (2026-12-05, branch `battles`):** battles in the preset are not defender-favoured (marching attackers win ~85% with 7 greedy); long games come from diplomacy and the VP bar. **Garrison battles** (`battles.garrison`, now in the preset): a garrison attack is an army battle (joiners, press on / retreat, the garrison occupies when it wins, no second attack after a failure); with greedy judging them by the typed estimate (`greedy:garrison_odds`, default) games at the round limit fall from 44% to 32% (7 greedy) and from 81% to 57% (mixed), all nations within .35–.65 except Britain .347. Options measured, not adopted: infantry attack 2 (`units.infantry_attack`; shorter games but the Ottomans collapse with 7 greedy; with garrison battles the most even mixed field, a playtest candidate), the marshal die (`units.marshal_die`; same Ottoman problem), one naval unit type (`naval.squadrons`, capacity 3; Britain holds the Channel twice as often and is invaded less, recommended for the next naval playtest). Details: `docs/europe.md`, "Battle rules"; measurements: `docs/notes.md`, "Europe 1805: battle rules".
+
 **Godot playtest 1 (user, 2026-11-29):** the notes are in `godot-play-test.md`. Quick wins (UI only) are on branch `godot`. Rules changes held back for one design pass, closer to Shogun than Risk:
 - undo for purchases and movement until the first attack;
 - moving units between garrison and army;
