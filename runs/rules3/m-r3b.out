@@ -1,0 +1,7 @@
+scenario: 7 major seats (--players 4 ignored)
+210 games on 1 maps in 1349.52s (0 games/s), 191 hit the turn limit
+agent                                     games   wins    score     ±se    ms/game    draw     ±se decisive    (n)
+wolf                                        420      4    0.539   0.017     140.51   0.516   0.010    0.509     38
+mcts:eval=learned,iterations=100            420      1    0.538   0.014   49193.39   0.538   0.008    0.504     38
+greedy                                      630     14    0.448   0.014     140.60   0.464   0.009    0.491     57
+results: runs/rules3/m-r3b/results.csv

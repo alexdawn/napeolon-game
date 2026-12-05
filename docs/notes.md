@@ -1551,3 +1551,34 @@ Squadrons (capacity 3) make the Channel a real fight: invaders must win at sea w
 ### The final preset
 
 The diplomacy2 preset plus `battles.garrison`, with greedy's `garrison_odds` (default): the **g garr2** and **m garr2** rows above. TL 32%±2% / 57%±3% (was 44% / 81%), rounds 25.3 / 28.1, leader VP at round 30 6.51 / 6.16.
+
+## Europe 1805: rules round 3 (2026-12-05, branch `rules3`)
+
+Rules and agents: `docs/europe.md`, "Rules round 3". Runs: `runs/rules3/` (`run.sh`, `batch0.sh`..`batch4.sh`, `table.py`); statistics: `tools/rules3_stats.py LOGDIR` (place score per nation with its **standard error** over games, counters, overstays, access decisions, marshal fates). Fields as in `runs/diplomacy2`: **g** = 7 greedy, 600 games, seed 71; **m** = mixed (greedy, MCTS learned 100, wolf), 210 games, seed 72. Baseline = master (`arena-base`, map copy `europe-naval-base.json`). Standard errors: ~.013 per nation in g (.008 for Britain, whose scores vary less), ~.023 in m, so a difference between two g runs needs ~.035 to mean something (paired seeds help, but the games diverge quickly).
+
+| run | TL | rounds | France | Britain | Austria | Prussia | Russia | Spain | Ottomans | counters (acc.) | access ends / stayed | killed / rookies |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| g-base | 44% | 26.7 | .537 ± .013 | .393 ± .007 | .554 ± .013 | .626 ± .014 | .488 ± .015 | .447 ± .013 | .455 ± .015 | 0.00 (0.00) | 0.000 / 0.000 | 6.34 / 0.00 |
+| g-r3a (all rules, Stuart in S. England with 1) | 55% | 28.1 | .569 ± .013 | .386 ± .008 | .521 ± .014 | .622 ± .014 | .448 ± .016 | .437 ± .013 | .517 ± .015 | 0.50 (0.50) | 0.690 / 0.000 | 7.31 / 6.27 |
+| g-r3b (+ final overstay agents) | 55% | 28.1 | .569 ± .013 | .387 ± .008 | .521 ± .014 | .622 ± .014 | .448 ± .016 | .437 ± .013 | .517 ± .015 | 0.50 (0.50) | 0.690 / 0.000 | 7.31 / 6.27 |
+| g-norookie (r3b, dead stay dead) | 58% | 28.3 | .565 ± .013 | .382 ± .008 | .552 ± .013 | .624 ± .014 | .446 ± .016 | .422 ± .013 | .510 ± .015 | 0.50 (0.50) | 0.540 / 0.000 | 6.10 / 0.00 |
+| g-lw1 (r3b, 1 win a level, after the turn) | 46% | 26.9 | .499 ± .013 | .410 ± .008 | .548 ± .013 | .623 ± .014 | .477 ± .015 | .452 ± .013 | .491 ± .015 | 0.43 (0.43) | 1.505 / 0.000 | 7.61 / 6.63 |
+| g-oldlevels (r3b, 1 win, at once) | 50% | 27.1 | .505 ± .013 | .417 ± .008 | .529 ± .013 | .590 ± .014 | .474 ± .016 | .488 ± .013 | .497 ± .015 | 0.47 (0.47) | 1.337 / 0.000 | 7.72 / 6.62 |
+| g-stuart2 (Stuart in Ireland with 2) | 56% | 28.2 | .524 ± .013 | .417 ± .008 | .565 ± .014 | .602 ± .014 | .495 ± .016 | .437 ± .013 | .460 ± .014 | 0.57 (0.57) | 0.707 / 0.000 | 7.41 / 6.52 |
+| **g-stuart-se3 (preset: Stuart in S. England with 3)** | 56% | 28.1 | .562 ± .013 | .402 ± .008 | .530 ± .013 | .602 ± .014 | .487 ± .015 | .432 ± .013 | .486 ± .015 | 0.50 (0.50) | 0.670 / 0.000 | 7.25 / 6.35 |
+| m-base | 81% | 29.9 | .548 ± .024 | .360 ± .011 | .633 ± .024 | .548 ± .024 | .527 ± .024 | .470 ± .021 | .414 ± .024 | 0.00 (0.00) | 0.000 / 0.000 | 6.60 / 0.00 |
+| m-r3a | 90% | 30.5 | .579 ± .022 | .323 ± .012 | .611 ± .024 | .583 ± .024 | .480 ± .025 | .528 ± .019 | .395 ± .023 | 0.56 (0.56) | 0.443 / 0.000 | 7.34 / 6.52 |
+| m-r3b | 91% | 30.5 | .578 ± .022 | .321 ± .012 | .610 ± .024 | .588 ± .025 | .478 ± .025 | .527 ± .019 | .398 ± .023 | 0.57 (0.57) | 0.452 / 0.000 | 7.33 / 6.51 |
+| m-stuart2 (Stuart in Ireland with 2) | 90% | 30.6 | .545 ± .022 | .340 ± .013 | .610 ± .024 | .602 ± .023 | .529 ± .023 | .488 ± .021 | .385 ± .025 | 0.59 (0.59) | 0.562 / 0.000 | 7.87 / 7.03 |
+| **m-stuart-se3 (preset)** | 90% | 30.6 | .566 ± .024 | .353 ± .013 | .590 ± .023 | .599 ± .025 | .497 ± .024 | .509 ± .020 | .386 ± .024 | 0.58 (0.58) | 0.529 / 0.000 | 7.69 / 6.82 |
+| m-stuart2-lw1 (m-stuart2, 1 win a level, after the turn) | 80% | 29.7 | .517 ± .023 | .368 ± .012 | .627 ± .024 | .560 ± .025 | .551 ± .024 | .475 ± .021 | .401 ± .024 | 0.49 (0.49) | 0.867 / 0.000 | 8.66 / 7.50 |
+
+Mixed-field agents (preset, m-stuart-se3): greedy .454 ± .014, MCTS .532 ± .014, wolf .538 ± .017 (base: .420 / .584 / .537; m-stuart2: .463 / .513 / .542; m-stuart2-lw1: .428 / .580 / .529). **MCTS loses .05–.07 with 2 wins a level and gets it back with 1**: the learned evaluation was fitted to logs where every win is a level, and MCTS idling more (90% at the limit) fits that. Retraining the evaluation on the new rules is the fix if the slower levels stay.
+
+- **Counters:** ~0.55 a game (5% of offers), all accepted, asking ~2 points (1.8 g, 2.0 m). All accepted is by construction: an AI counters only with terms the proposer accepts by the same public rule. Offers outright accepted stay ~9.4–10 a game (AIs mostly offer what is accepted).
+- **Overstays** stay rare (0.015 a game g, 0.03 m; 0.012 before): greedy armies don't linger in partners' land, and hosting them now costs the host. The host-break rule (a host breaks with a partner whose overstaying armies cost it more than breaking) never fired; treaties broken stay at ~0.07 a game (g).
+- **Access ends:** 0.7 decisions a game (g), 0.56 (m); **no AI ever stayed regardless**. The guest armies are small when access ends (300 g games: 229 decisions, median 3 units, 15 empty, 3 of 10+) and the agents need p ≥ .85 and a province worth twice the breach. The mechanism is tested in `crates/engine/tests/rules3.rs`; it is a human's tool (or a future aggressive AI's).
+- **Marshals:** killed ~7.4 a game (6.3 before: rookies are more armies to lose), rookies ~6.5 a game (almost every killed marshal comes back; the rest die within 2 turns of the game end). Victories ~97 a game, levels spent fall from ~63 to ~36 (2 wins a level), movement levels from ~24 to ~8 (greedy buys supply first when over the forage limit).
+- **Game length:** greedy games reach the round limit in 56% instead of 44% (+1.5 rounds); mixed 90% instead of 81%. Isolation: the slower levels do it (g: r3b 55% vs lw1 46%, oldlevels 50%; m: 90% vs 80% with 1 win a level); rookies don't (norookie 58%). Leaving the round limit and `victory_vp` alone as asked; `victory_vp` 8 remains the lever (diplomacy2).
+- **Britain:** the third marshal at Southern England with 1 unit of Wellington's garrison changed nothing (.386, mixed .323); in Ireland with an army of 2 (Ireland 3 units instead of 1, +2 units) Britain goes to .417 (g) and .340 (m), but a marshal in Ireland stops Irish revolts; in Southern England with 3 (9 units there instead of 7, the same +2) .402 (g) and .353 (m), the same within the error. Adopted: Southern England with 3. Mixed Britain stays the lowest (.34; .36 before): its marshals win ~2 battles a game, so the slower levels and rookies hardly touch it. France and the Ottomans move most between runs (±.04), within ~2–3 SE of the baseline.
+- With the preset every nation stays within .35–.61 in both fields (g: .40–.60; m: .35–.60); no recalibration beyond Stuart's 2 units (target .35–.65; Britain mixed .353, .360 before).

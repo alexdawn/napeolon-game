@@ -8,7 +8,7 @@
 // snapshot (positions between turn ends come from events, unit counts may lag).
 
 export const ARMY_ICON = '⚔';
-export const ARMY_EVENT_KINDS = new Set(['army_moved', 'army_battle', 'marshal_victory', 'marshal_level', 'marshal_lost', 'marshal_placed', 'army_size', 'embarked', 'army_landed', 'marshal_lost_at_sea', 'army_expelled']);
+export const ARMY_EVENT_KINDS = new Set(['army_moved', 'army_battle', 'marshal_victory', 'marshal_level', 'marshal_lost', 'marshal_placed', 'army_size', 'embarked', 'army_landed', 'marshal_lost_at_sea', 'army_expelled', 'marshal_rookie', 'stayed_regardless']);
 
 function num(x) {
   const n = Number(x);
@@ -93,9 +93,22 @@ export function applyArmyEvent(state, ev) {
       if (m) { if (ev.skill === 'movement') m.movement = num(ev.level); else m.supply = num(ev.level); m.pending = Math.max(0, m.pending - 1); }
       break;
     case 'marshal_victory':
-      if (m) { m.wins += 1; m.pending += 1; }
+      // `no_level` (rules round 3: levels take several wins): a win without a level.
+      if (m) { m.wins += 1; if (!ev.no_level) m.pending += 1; }
       break;
     case 'army_battle':
+      break;
+    // Rules round 3: a rookie replaces a killed marshal (no levels; `marshal_placed` follows).
+    case 'marshal_rookie':
+      if (m) { m.movement = 1; m.supply = 0; m.wins = 0; m.pending = 0; m.name = ev.name; }
+      break;
+    // A guest staying regardless: the army's losses (it keeps its place if it won).
+    case 'stayed_regardless':
+      if (m) {
+        const lost = Array.isArray(ev.attacker_losses) ? ev.attacker_losses.map(num) : [0, 0, 0];
+        m.units = Math.max(0, m.units - lost[0] - lost[1] - lost[2]);
+        m.cavalry = Math.max(0, (m.cavalry || 0) - lost[1]); m.artillery = Math.max(0, (m.artillery || 0) - lost[2]);
+      }
       break;
   }
   return true;

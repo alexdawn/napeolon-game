@@ -164,14 +164,128 @@ fn hope_coin(s: &GameState, me: PlayerId, to: PlayerId) -> bool {
     h % HOPE_EVERY == 0
 }
 
-/// `Phase::Respond`: the acting seat's answer to the pending offer.
-pub fn respond_action(s: &GameState, legal: &[Action], att: Option<&AttitudeView>) -> Option<Action> {
+/// Does the proposer `o.from` accept the responder's counter `o` (`o.countered`)? By the same
+/// rule as any offer, with the payment now a cost to it: the deal less the payment improves
+/// its plan and it is friendly enough toward the responder, or it is desperate and the deal is
+/// not clearly bad.
+pub fn accepts_counter(s: &GameState, o: &Offer, att: Option<&AttitudeView>) -> bool {
+    let v = deal_value(s, o.from, o.to, o.deal, o.rounds) - o.payment as f64;
+    let least = if o.deal == TreatyKind::Trade { TRADE_FRIENDLINESS } else { ACCEPT_FRIENDLINESS };
+    let friendly = friendliness(s, o.from, o.to, att) >= least;
+    (v > 0.0 && friendly) || (desperate(s, o.from) && v > -1.0)
+}
+
+/// Is counter `o` reasonable for a human proposer: worth something to it on its own merits by
+/// the public rule (no "desperate" clause). AIs counter human offers only so.
+pub fn counter_reasonable_for_human(s: &GameState, o: &Offer) -> bool {
+    deal_value(s, o.from, o.to, o.deal, o.rounds) - (o.payment as f64) > 0.0
+}
+
+/// The responder's counter to offer `o` that it refuses as it stands, if one is nearly
+/// acceptable: the same deal asking for just enough payment (whole points, from the
+/// proposer's pool) and/or for fewer rounds, or another deal kind, that the responder would
+/// accept and the proposer would too by the public rule (`accepts_counter`); to a human
+/// proposer (`humans`, bit per seat) only terms good for it on their own merits. Of those,
+/// the terms best for the proposer (the smallest ask), the original deal kind first.
+pub fn counter_terms(s: &GameState, o: &Offer, att: Option<&AttitudeView>, humans: u32) -> Option<Action> {
+    if !s.counters_on() || o.countered {
+        return None;
+    }
+    let me = o.to;
+    let least = |d: TreatyKind| if d == TreatyKind::Trade { TRADE_FRIENDLINESS } else { ACCEPT_FRIENDLINESS };
+    let mut best: Option<(f64, Action)> = None;
+    let mut kinds = vec![o.deal];
+    kinds.extend(TreatyKind::ALL.into_iter().filter(|&d| d != o.deal));
+    for (i, &deal) in kinds.iter().enumerate() {
+        if friendliness(s, me, o.from, att) < least(deal) && !desperate(s, me) {
+            continue;
+        }
+        let mut lengths = vec![o.rounds, o.rounds.div_ceil(2), 2];
+        lengths.retain(|&r| (1..=o.rounds).contains(&r));
+        lengths.dedup();
+        for r in lengths {
+            // Just enough payment to make it worth taking (at least the offer's).
+            let mine = deal_value(s, me, o.from, deal, r);
+            let need = if mine + o.payment as f64 > 0.0 { o.payment } else { ((-mine).floor() as u32 + 1).max(o.payment) };
+            let c = Offer { deal, rounds: r, payment: need, countered: true, ..*o };
+            if s.counter_blocked(deal, r, need).is_some() {
+                continue;
+            }
+            let theirs = deal_value(s, o.from, me, deal, r) - need as f64;
+            let ok = if humans & (1u32 << o.from) != 0 { counter_reasonable_for_human(s, &c) } else { accepts_counter(s, &c, att) };
+            if !ok {
+                continue;
+            }
+            // Prefer the original deal kind (a small bonus), then the proposer's value.
+            let key = theirs + if i == 0 { 0.5 } else { 0.0 };
+            if best.is_none_or(|b| key > b.0) {
+                best = Some((key, Action::Counter { from: o.from, deal, rounds: r, payment: need }));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// `Phase::Respond`: the acting seat's answer to the pending offer: accept by the shared rule,
+/// else counter when nearly acceptable (`counter_terms`), else reject; a proposer answers a
+/// counter by `accepts_counter`. `humans`: the human seats (bit per seat).
+pub fn respond_action(s: &GameState, legal: &[Action], att: Option<&AttitudeView>, humans: u32) -> Option<Action> {
     if s.phase != Phase::Respond {
         return None;
     }
     let o = s.pending_offer()?;
-    let a = Action::Respond { from: o.from, accept: accepts(s, s.actor(), o, att) };
+    if o.countered {
+        let a = Action::Respond { from: o.to, accept: accepts_counter(s, o, att) };
+        return legal.contains(&a).then_some(a);
+    }
+    let accept = accepts(s, s.actor(), o, att);
+    if !accept {
+        if let Some(c) = counter_terms(s, o, att, humans) {
+            return Some(c);
+        }
+    }
+    let a = Action::Respond { from: o.from, accept };
     legal.contains(&a).then_some(a)
+}
+
+/// The worth of territory `t` to a power taking it, in greedy's target-value units: 1, plus 5
+/// for a victory city, plus its scaled province points per unit of income.
+pub fn territory_worth(s: &GameState, t: engine::TerritoryId) -> f64 {
+    let vp = if s.vp_cities().contains(&t) { 5.0 } else { 0.0 };
+    let pts = s.scenario.as_ref().map_or(0.0, |sc| sc.points.get(t as usize).copied().unwrap_or(0) as f64);
+    let scale = s.income_scale().unwrap_or(1) as f64;
+    1.0 + vp + pts / scale
+}
+
+/// `Phase::AccessEnd`: the guest's choice. Stay regardless only when the gain clearly beats
+/// the cost: the army beats the host's units there with p >= 0.85 and the territory's worth
+/// times p is more than twice the cost of a breach (`break_cost`) plus the army's expected
+/// losses; otherwise leave.
+pub fn access_end_action(s: &GameState, legal: &[Action]) -> Option<Action> {
+    if s.phase != Phase::AccessEnd {
+        return None;
+    }
+    let id = s.pending_access_end()?;
+    let leave = Action::AccessEnd { marshal: id, stay: false };
+    let stay = Action::AccessEnd { marshal: id, stay: true };
+    if !legal.contains(&stay) {
+        return Some(leave);
+    }
+    let m = &s.marshals[id as usize];
+    let t = m.territory?;
+    let host = s.owner[t as usize];
+    let mut def = s.kinds_at(t);
+    engine::units::sub(&mut def, &m.kinds());
+    let (p, loss) = engine::units::estimate(&m.kinds(), &def, true);
+    let gain = p * territory_worth(s, t);
+    let cost = break_cost(s, m.owner, host) + 0.5 * loss;
+    Some(if p >= 0.85 && gain > 2.0 * cost { stay } else { leave })
+}
+
+/// The heuristic agents' answers in the phases where the acting seat isn't the current
+/// player (`Phase::Respond`, `Phase::AccessEnd`).
+pub fn interlude_action(s: &GameState, legal: &[Action], att: Option<&AttitudeView>, humans: u32) -> Option<Action> {
+    respond_action(s, legal, att, humans).or_else(|| access_end_action(s, legal))
 }
 
 /// The offer an agent makes this turn, if any (at most one a turn, in the reinforce phase):
@@ -199,7 +313,7 @@ pub fn propose_action(s: &GameState, legal: &[Action], att: Option<&AttitudeView
         if v < PROPOSE_MARGIN {
             continue;
         }
-        let o = Offer { from: me, to, deal, rounds: r, payment, round: s.round };
+        let o = Offer { from: me, to, deal, rounds: r, payment, round: s.round, countered: false };
         if humans & (1u32 << to) != 0 {
             // A human seat: only what is good for it too, whatever the rule would let pass.
             if !reasonable_for_human(s, &o, att) {
@@ -297,6 +411,43 @@ pub fn break_cost(s: &GameState, me: PlayerId, q: PlayerId) -> f64 {
     r.break_unrest as f64 + 20.0 * r.break_beta + trade + revolt + counter
 }
 
+/// Should host `me` end its treaties with `q` because of `q`'s overstaying guests
+/// (`nations.overstay_host_unrest`: their unrest is `me`'s)? When the unrest still to come
+/// (each overstaying guest army, every round left of the access treaty), plus a revolt if it
+/// would reach the threshold, is worth more than breaking (`break_cost`) and the chance that
+/// a guest stays regardless (its army against our units there at p >= 0.5 doubles the cost).
+pub fn overstay_break(s: &GameState, me: PlayerId, q: PlayerId) -> bool {
+    let r = &s.rules.nations;
+    if !r.overstay_host_unrest || !r.breakable || !s.stay_on() || s.unrest_rule(me).is_none() {
+        return false;
+    }
+    let left = s.treaties_between(me, q).filter(|t| t.kind == TreatyKind::Access).map(|t| t.until.saturating_sub(s.round)).max().unwrap_or(0);
+    let mut per_turn = 0.0;
+    let mut risky = false;
+    for m in s.marshals.iter().filter(|m| m.owner == q && m.territory.is_some_and(|t| s.owner[t as usize] == me)) {
+        if !s.overstay(m).0 {
+            continue;
+        }
+        per_turn += r.guest_unrest as f64;
+        let t = m.territory.expect("guest");
+        let mut def = s.kinds_at(t);
+        engine::units::sub(&mut def, &m.kinds());
+        if engine::units::estimate(&m.kinds(), &def, true).0 >= 0.5 {
+            risky = true;
+        }
+    }
+    if per_turn == 0.0 {
+        return false;
+    }
+    let coming = per_turn * left as f64;
+    let revolt = match s.unrest_rule(me) {
+        Some((u, _)) if s.unrest[me as usize] as f64 + coming >= u.threshold as f64 => 10.0,
+        _ => 0.0,
+    };
+    let cost = break_cost(s, me, q) * if risky { 2.0 } else { 1.0 };
+    coming + revolt > cost
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,14 +472,14 @@ mod tests {
                 let legal = s.legal_actions();
                 if s.phase == Phase::Reinforce && s.nations.offered == 0 {
                     if let Some(Action::Offer { to, deal, rounds, payment }) = propose_action(&s, &legal, None, 0) {
-                        let o = Offer { from: s.current, to, deal, rounds, payment, round: s.round };
+                        let o = Offer { from: s.current, to, deal, rounds, payment, round: s.round, countered: false };
                         if !accepts(&s, to, &o, None) {
                             hopeful += 1;
                             assert!(hopeful_ok(&s, &o), "a hopeful offer is a modest ask");
                         }
                     }
                     if let Some(Action::Offer { to, deal, rounds, payment }) = propose_action(&s, &legal, None, u32::MAX) {
-                        let o = Offer { from: s.current, to, deal, rounds, payment, round: s.round };
+                        let o = Offer { from: s.current, to, deal, rounds, payment, round: s.round, countered: false };
                         assert!(reasonable_for_human(&s, &o, None), "only reasonable offers to humans");
                         to_humans += 1;
                     }

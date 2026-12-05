@@ -19,6 +19,9 @@ fn game(seed: u64) -> GameState {
     let n = map.scenario(Some("1805")).unwrap().seats() as u8;
     let mut r = RulesConfig::preset("napoleonic-europe").unwrap();
     r.nations.access_stay = true;
+    // The second diplomacy round's rules (rules round 3's options are tested in rules3.rs).
+    r.nations.overstay_host_unrest = false;
+    r.nations.access_end_choice = false;
     GameState::new(map, Arc::new(r), n, seed)
 }
 

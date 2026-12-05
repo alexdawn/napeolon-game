@@ -1641,6 +1641,20 @@
        "army": 6
       }
      ],
+     "rookies": [
+      "Ney",
+      "Murat",
+      "Soult",
+      "Lannes",
+      "Bernadotte",
+      "Augereau",
+      "Suchet",
+      "Marmont",
+      "Victor",
+      "Mortier",
+      "Junot",
+      "Bessières"
+     ],
      "ships": [
       {
        "kind": "fleet",
@@ -1652,7 +1666,7 @@
      "name": "Britain",
      "colour": "#c0392b",
      "territories": {
-      "Southern England": 7,
+      "Southern England": 9,
       "Northern England": 5,
       "Scotland": 2,
       "Ireland": 1,
@@ -1668,7 +1682,22 @@
        "name": "Moore",
        "at": "Northern England",
        "army": 4
+      },
+      {
+       "name": "Stuart",
+       "at": "Southern England",
+       "army": 3
       }
+     ],
+     "rookies": [
+      "Beresford",
+      "Hill",
+      "Graham",
+      "Picton",
+      "Craufurd",
+      "Paget",
+      "Hope",
+      "Abercromby"
      ],
      "ships": [
       {
@@ -1724,6 +1753,16 @@
        "at": "Illyria",
        "army": 5
       }
+     ],
+     "rookies": [
+      "Schwarzenberg",
+      "Hiller",
+      "Bellegarde",
+      "Kienmayer",
+      "Liechtenstein",
+      "Radetzky",
+      "Klenau",
+      "Hohenzollern"
      ]
     },
     {
@@ -1753,6 +1792,16 @@
        "at": "Saxony",
        "army": 4
       }
+     ],
+     "rookies": [
+      "Scharnhorst",
+      "Gneisenau",
+      "Yorck",
+      "Bülow",
+      "Kleist",
+      "Rüchel",
+      "Lestocq",
+      "Tauentzien"
      ]
     },
     {
@@ -1783,6 +1832,16 @@
        "at": "Kyiv and Volhynia",
        "army": 6
       }
+     ],
+     "rookies": [
+      "Barclay de Tolly",
+      "Wittgenstein",
+      "Buxhoeveden",
+      "Tormasov",
+      "Miloradovich",
+      "Raevsky",
+      "Dokhturov",
+      "Platov"
      ],
      "ships": [
       {
@@ -1822,6 +1881,16 @@
        "at": "Aragon and Catalonia",
        "army": 3
       }
+     ],
+     "rookies": [
+      "La Romana",
+      "Cuesta",
+      "Ballesteros",
+      "Reding",
+      "O'Donnell",
+      "Areizaga",
+      "Freire",
+      "Venegas"
      ],
      "ships": [
       {
@@ -1863,6 +1932,16 @@
        "at": "Albania and Epirus",
        "army": 4
       }
+     ],
+     "rookies": [
+      "Hurshid Pasha",
+      "Hüsrev Pasha",
+      "Celaleddin Pasha",
+      "Pehlivan Pasha",
+      "Derviş Pasha",
+      "Ahmed Pasha",
+      "Mehmed Ali",
+      "Ibrahim Pasha"
      ],
      "ships": [
       {

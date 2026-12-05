@@ -97,6 +97,11 @@ pub fn fmt_action(s: &GameState, a: &Action) -> String {
         Action::Respond { from, accept } => format!("{} seat {from}'s offer", if *accept { "accept" } else { "reject" }),
         Action::BreakTreaty { with } => format!("break the treaties with seat {with}"),
         Action::MarchThrough { marshal, via, to } => format!("march army {marshal} through {} to {}", n(via), n(to)),
+        Action::Counter { from, deal, rounds, payment } => {
+            let pay = if *payment > 0 { format!(" for {payment} points") } else { String::new() };
+            format!("counter seat {from}'s offer: {} for {rounds} rounds{pay}", deal.name())
+        }
+        Action::AccessEnd { marshal, stay } => format!("army {marshal} {}", if *stay { "stays regardless" } else { "leaves" }),
     }
 }
 
@@ -163,7 +168,7 @@ pub fn reform_action(s: &GameState, legal: &[Action]) -> Option<Action> {
 /// garrison territories about to rise (`uprising_garrison_action`). `att`: the seat's public
 /// attitudes, if it plays by them; `humans`: the human seats (`ActContext::humans`).
 pub fn scenario_action(s: &GameState, legal: &[Action], att: Option<&crate::attitudes::AttitudeView>, humans: u32) -> Option<Action> {
-    crate::diplomacy::respond_action(s, legal, att)
+    crate::diplomacy::interlude_action(s, legal, att, humans)
         .or_else(|| appease_action(s, legal))
         .or_else(|| reform_action(s, legal))
         .or_else(|| subsidy_action(s, legal, att))

@@ -98,6 +98,16 @@ pub enum Action {
     /// of a power that granted access, to `to` (a neighbour of `via`): a move if `to` is
     /// one's own, an attack otherwise. Uses two marches; the army doesn't stop in `via`.
     MarchThrough { marshal: MarshalId, via: TerritoryId, to: TerritoryId },
+    // Rules round 3.
+    /// Counter offers (`nations.counter_offers`), `Phase::Respond`: the responder answers the
+    /// offer of `from` with its own terms (`deal`, `rounds`, `payment` from `from`'s pool to
+    /// the responder). `from` then answers the counter (`Respond` with `from` = the
+    /// responder). One counter per offer.
+    Counter { from: PlayerId, deal: TreatyKind, rounds: u32, payment: u32 },
+    /// Access ends (`nations.access_end_choice`), `Phase::AccessEnd`: the guest army
+    /// `marshal` that lost its access leaves for the nearest own territory (`stay: false`),
+    /// or stays regardless (`stay: true`): a breach of treaty that turns it on the host there.
+    AccessEnd { marshal: MarshalId, stay: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,8 +204,15 @@ pub enum Event {
     /// After a `battle` in which an army took part: the attacking and defending marshals (if
     /// any) and whether the attacker took the territory. Informational.
     ArmyBattle { attacker: Option<MarshalId>, defender: Option<MarshalId>, attacker_won: bool },
-    /// A marshal won a battle and gains a level to spend.
-    MarshalVictory { player: PlayerId, marshal: MarshalId },
+    /// A marshal won a battle and gains a level to spend (from the next turn with
+    /// `marshals.level_after_turn`), unless `no_level`: the victory gave none (fewer than
+    /// `marshals.level_wins` since the last, or every skill at its maximum).
+    MarshalVictory {
+        player: PlayerId,
+        marshal: MarshalId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_level: bool,
+    },
     /// A level spent on a skill (its new level).
     MarshalLevel { player: PlayerId, marshal: MarshalId, skill: Skill, level: u8 },
     /// A marshal was lost (army destroyed, or its territory taken); its units there are gone
@@ -431,7 +448,36 @@ pub enum Event {
         until: u32,
         #[serde(default, skip_serializing_if = "is_zero")]
         payment: u32,
+        /// Counter offers: `player` (the original proposer) answered `from`'s counter.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        counter: bool,
     },
+    /// Counter offers: `player` answered the offer of `to` with other terms (`deal`,
+    /// `rounds`, `payment` from `to`'s pool); the game stays in `respond`, with `to` acting.
+    OfferCountered { player: PlayerId, to: PlayerId, deal: TreatyKind, rounds: u32, payment: u32 },
+    /// Access ends with a choice (`nations.access_end_choice`): guest army `marshal` of
+    /// `player` in `territory` of `host` lost its access. The game is in `access_end` with
+    /// `player` acting: it leaves (`army_expelled`) or stays regardless (`stayed_regardless`).
+    AccessLost { player: PlayerId, host: PlayerId, marshal: MarshalId, territory: TerritoryId },
+    /// `player`'s army `marshal` stayed in `territory` of `host` regardless: treaties with
+    /// `host` end (`treaty_broken` comes first, with the unrest), and the army fought the
+    /// host's units there to the end: losses `attacker_losses` (the army) and
+    /// `defender_losses` (the territory's other units), by type (`armies[territory]` falls by
+    /// both totals). `won`: the territory passes to `player`, holding the army's survivors
+    /// (lost host marshals get `marshal_lost`); otherwise the army is gone (`marshal_lost`).
+    StayedRegardless {
+        player: PlayerId,
+        host: PlayerId,
+        marshal: MarshalId,
+        territory: TerritoryId,
+        attacker_losses: Kinds,
+        defender_losses: Kinds,
+        won: bool,
+    },
+    /// Rookie marshals (`marshals.rookies`): killed marshal `marshal` of `player` is replaced
+    /// by a new commander, `name`, with no levels (a `marshal_placed` follows when he takes
+    /// the field).
+    MarshalRookie { player: PlayerId, marshal: MarshalId, name: String },
     /// Breakable treaties: `player` broke its treaties with `with` (`kinds`). Its unrest rose
     /// by `unrest` to `level`; every other major power's friendliness toward it falls.
     TreatyBroken { player: PlayerId, with: PlayerId, kinds: Vec<TreatyKind>, unrest: u32, level: u32 },
@@ -462,6 +508,10 @@ pub enum Event {
         level: u32,
         #[serde(default, skip_serializing_if = "is_zero_f")]
         beta: f64,
+        /// `nations.overstay_host_unrest`: `unrest` and `level` are the host's (its people
+        /// resent the foreign army), not `player`'s.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        host_unrest: bool,
     },
     /// Treasury: `player` ended placement keeping `amount` (its treasury is now `treasury`;
     /// `lost` points above the cap are gone).

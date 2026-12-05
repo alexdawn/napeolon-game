@@ -237,11 +237,29 @@ pub fn describe(st: &Step, r: &Replay) -> String {
                 None => format!("{} disbands in {} (access over)", nm.marshal(e, "marshal"), nm.terr(e, "from")),
             }),
             "overstay" => extras.push(format!(
-                "{} overstays in {} (unrest {}{})",
+                "{} overstays in {} ({}unrest {}{})",
                 nm.player(e, "player"),
                 nm.terr(e, "territory"),
+                if e.get("host_unrest").and_then(Value::as_bool) == Some(true) { format!("{}'s ", nm.player(e, "host")) } else { String::new() },
                 n_or_q(e, "level"),
                 if e.get("beta").and_then(Value::as_f64).unwrap_or(0.0) > 0.0 { format!(", {} less friendly", nm.player(e, "host")) } else { String::new() }
+            )),
+            // Rules round 3.
+            "offer_countered" => extras.push(format!(
+                "{} counters: a {}",
+                nm.player(e, "player"),
+                deal_text(e)
+            )),
+            "access_lost" => extras.push(format!(
+                "{}'s access to {} has ended: {} must leave or stay",
+                nm.player(e, "player"),
+                nm.player(e, "host"),
+                nm.marshal(e, "marshal")
+            )),
+            "marshal_rookie" => extras.push(format!(
+                "{} takes command for {} (a rookie)",
+                e.get("name").and_then(Value::as_str).unwrap_or("a new marshal"),
+                nm.player(e, "player")
             )),
             "marshal_lost" => extras.push(format!(
                 "{} {}",
@@ -411,13 +429,40 @@ fn body(a: &Value, evs: &[Value], player: u8, r: &Replay) -> String {
         "offer" => format!("{who} offers {} a {}", nm.player(a, "to"), deal_text(a)),
         "respond" => {
             let yes = a.get("accept").and_then(Value::as_bool) == Some(true);
-            let until = find("offer_answered").filter(|e| e.get("accepted").and_then(Value::as_bool) == Some(true)).and_then(|e| num(e, "until"));
+            let ans = find("offer_answered");
+            let until = ans.filter(|e| e.get("accepted").and_then(Value::as_bool) == Some(true)).and_then(|e| num(e, "until"));
+            let counter = ans.and_then(|e| e.get("counter")).and_then(Value::as_bool) == Some(true);
             format!(
-                "{who} {} {}'s offer{}",
+                "{who} {} {}'s {}{}",
                 if yes { "accepts" } else { "rejects" },
                 nm.player(a, "from"),
+                if counter { "counter" } else { "offer" },
                 until.map(|u| format!(" (until round {u})")).unwrap_or_default()
             )
+        }
+        "counter" => format!(
+            "{who} counters {}'s offer: a {}",
+            nm.player(a, "from"),
+            deal_text(a)
+        ),
+        "access_end" => {
+            let stay = a.get("stay").and_then(Value::as_bool) == Some(true);
+            match find("stayed_regardless") {
+                Some(e) if stay => {
+                    let won = e.get("won").and_then(Value::as_bool) == Some(true);
+                    let tot = |k: &str| e.get(k).and_then(Value::as_array).map_or(0, |v| v.iter().filter_map(Value::as_u64).sum::<u64>());
+                    format!(
+                        "{who}: {} stays in {} regardless, breaking with {} (lost {}, killed {}){}",
+                        nm.marshal(a, "marshal"),
+                        nm.terr(e, "territory"),
+                        nm.player(e, "host"),
+                        tot("attacker_losses"),
+                        tot("defender_losses"),
+                        if won { format!(" and takes {}", nm.terr(e, "territory")) } else { "; the army is destroyed".into() }
+                    )
+                }
+                _ => format!("{who}: {} {}", nm.marshal(a, "marshal"), if stay { "stays regardless" } else { "respects the end of access" }),
+            }
         }
         "break_treaty" => match find("treaty_broken") {
             Some(e) => format!("{who} breaks its treaties with {} (unrest +{}, now {})", nm.player(a, "with"), n_or_q(e, "unrest"), n_or_q(e, "level")),

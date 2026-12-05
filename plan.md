@@ -602,6 +602,8 @@ Difficulty calibration and the learned evaluation assume cards, so redo both for
 
 **Battle rules round (2026-12-05, branch `battles`, merged):** battles in the preset are not defender-favoured (marching attackers win ~85% with 7 greedy); long games come from diplomacy and the VP bar. **Garrison battles** (`battles.garrison`, now in the preset): a garrison attack is an army battle (joiners, press on / retreat, the garrison occupies when it wins, no second attack after a failure); with greedy judging them by the typed estimate (`greedy:garrison_odds`, default) games at the round limit fall from 44% to 32% (7 greedy) and from 81% to 57% (mixed), all nations within .35–.65 except Britain .347. Options measured, not adopted: infantry attack 2 (`units.infantry_attack`; shorter games but the Ottomans collapse with 7 greedy; with garrison battles the most even mixed field, a playtest candidate), the marshal die (`units.marshal_die`; same Ottoman problem), one naval unit type (`naval.squadrons`, capacity 3; Britain holds the Channel twice as often and is invaded less, recommended for the next naval playtest). Details: `docs/europe.md`, "Battle rules"; measurements: `docs/notes.md`, "Europe 1805: battle rules".
 
+**Rules round 3 (2026-12-05, branch `rules3`, not merged):** every item is a rule option, all in the preset. Counter offers (`nations.counter_offers`: one counter per offer, the proposer then accepts or rejects; AIs counter with the least payment or shortest term that makes the deal acceptable, and to human seats only with terms worth something to them); overstay unrest goes to the host (`nations.overstay_host_unrest`; the host keeps its friendliness penalty); when access ends a guest leaves or **stays regardless** (`nations.access_end_choice`: a breach plus an immediate typed battle to the end for the province it stands in, so no hostile armies share a province); a killed marshal returns 2 turns later as a named rookie (`marshals.rookies`, per-nation name lists; replaces `dead_stay_dead` in the preset); levels take 2 wins and apply after the turn (`marshals.level_wins`, `level_after_turn`); Britain's third marshal Stuart in Southern England with an army of 3 (+2 units). Greedy games run ~1.5 rounds longer (44% → 56% at the round limit, mostly from the slower levels); the mixed field goes from 81% to 90%. Every nation's mean placement stays within .35–.61 (Britain .40 greedy, .35 mixed). MCTS loses .05–.07 under the slower levels (its learned evaluation predates them). The AIs never stay regardless (the bar is high: p ≥ .85 for a province worth twice the breach, and guest armies are small when access ends, median 3 units). Details: `docs/europe.md`, "Rules round 3"; measurements: `docs/notes.md`, "Europe 1805: rules round 3".
+
 **Godot playtest 1 (user, 2026-11-29):** the notes are in `godot-play-test.md`. Quick wins (UI only) are on branch `godot`. Rules changes held back for one design pass, closer to Shogun than Risk:
 - undo for purchases and movement until the first attack;
 - moving units between garrison and army;
@@ -609,8 +611,8 @@ Difficulty calibration and the learned evaluation assume cards, so redo both for
 - one combined move-and-attack phase instead of a separate end-of-turn move;
 - provinces allowed to drop to 0 troops.
 - From playtest 2 (2026-12-01):
-  - marshal level-ups take effect after the turn, so a marshal can't snowball extra movement;
-  - level-ups are slower: more points per ability step (in Shogun it took about 3 level-ups before a general moved 2);
+  - marshal level-ups take effect after the turn, so a marshal can't snowball extra movement (done: rules round 3);
+  - level-ups are slower: more points per ability step (in Shogun it took about 3 level-ups before a general moved 2) (done: 2 wins a level, rules round 3);
   - garrison battles play like marshal battles: rounds with Continue/Retreat, instead of the classic 1–3 dice and blitz.
 
 **To playtest:**
