@@ -138,6 +138,10 @@ All tests pass, as of the diplomacy2 merge (2026-12-03): the overflow-checked wo
   `godot/scripts/europe.gd`.
 - **To try it:** `tools/godot_build.sh`, then `$GODOT --path godot` (or `-- --new-game`).
 - **Not done here (next round):** localisation, the map border/sea cleanup.
+- **Checks (at 56e2af5):** `cargo test --release -p strategy-godot` 26 pass; `-p play` passes;
+  `tools/godot_check.sh` 230 + 213 + 553; `node --test viewer/test/` 82 pass, 3 skipped; the
+  overflow-checked workspace passes; `tools/godot_export.sh` self-test ok (Europe map, sample
+  replay, a 3-round AI game).
 
 ## Next steps
 
