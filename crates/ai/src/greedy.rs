@@ -1098,6 +1098,10 @@ impl GreedyAgent {
         let mut best: Option<(f64, Action)> = None;
         for a in legal {
             let Action::BreakTreaty { with } = *a else { continue };
+            // A host whose people resent a partner's overstaying armies ends the treaty.
+            if crate::diplomacy::overstay_break(s, me, with) {
+                return Some(*a);
+            }
             if crate::util::friendliness(s, me, with, self.att.as_deref()) > 0.15 {
                 continue;
             }

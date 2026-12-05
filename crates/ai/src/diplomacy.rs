@@ -411,6 +411,43 @@ pub fn break_cost(s: &GameState, me: PlayerId, q: PlayerId) -> f64 {
     r.break_unrest as f64 + 20.0 * r.break_beta + trade + revolt + counter
 }
 
+/// Should host `me` end its treaties with `q` because of `q`'s overstaying guests
+/// (`nations.overstay_host_unrest`: their unrest is `me`'s)? When the unrest still to come
+/// (each overstaying guest army, every round left of the access treaty), plus a revolt if it
+/// would reach the threshold, is worth more than breaking (`break_cost`) and the chance that
+/// a guest stays regardless (its army against our units there at p >= 0.5 doubles the cost).
+pub fn overstay_break(s: &GameState, me: PlayerId, q: PlayerId) -> bool {
+    let r = &s.rules.nations;
+    if !r.overstay_host_unrest || !r.breakable || !s.stay_on() || s.unrest_rule(me).is_none() {
+        return false;
+    }
+    let left = s.treaties_between(me, q).filter(|t| t.kind == TreatyKind::Access).map(|t| t.until.saturating_sub(s.round)).max().unwrap_or(0);
+    let mut per_turn = 0.0;
+    let mut risky = false;
+    for m in s.marshals.iter().filter(|m| m.owner == q && m.territory.is_some_and(|t| s.owner[t as usize] == me)) {
+        if !s.overstay(m).0 {
+            continue;
+        }
+        per_turn += r.guest_unrest as f64;
+        let t = m.territory.expect("guest");
+        let mut def = s.kinds_at(t);
+        engine::units::sub(&mut def, &m.kinds());
+        if engine::units::estimate(&m.kinds(), &def, true).0 >= 0.5 {
+            risky = true;
+        }
+    }
+    if per_turn == 0.0 {
+        return false;
+    }
+    let coming = per_turn * left as f64;
+    let revolt = match s.unrest_rule(me) {
+        Some((u, _)) if s.unrest[me as usize] as f64 + coming >= u.threshold as f64 => 10.0,
+        _ => 0.0,
+    };
+    let cost = break_cost(s, me, q) * if risky { 2.0 } else { 1.0 };
+    coming + revolt > cost
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

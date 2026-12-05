@@ -32,8 +32,9 @@ const MAX_STEPS: u32 = 6;
 
 /// The cost to `me` of an army standing on `at` with `armies` units there against a forage
 /// limit of `limit` (standing access): nothing on its own land or where the territory is under
-/// threat; else the unrest of overstaying (at or over the limit, a point to appease each) and,
-/// over it, the host's friendliness lost (`guest_beta`, 20 points per 1.0 of friendliness).
+/// threat; else the unrest of overstaying (at or over the limit, a point to appease each; half
+/// that when the unrest is the host's, for the risk of losing access) and, over it, the host's
+/// friendliness lost (`guest_beta`, 20 points per 1.0 of friendliness).
 pub(crate) fn guest_cost(s: &GameState, me: engine::PlayerId, at: TerritoryId, armies: u32, limit: u32) -> f64 {
     if !s.stay_on() || s.owner[at as usize] == me || s.guest_threatened(at, me) {
         return 0.0;
@@ -41,7 +42,9 @@ pub(crate) fn guest_cost(s: &GameState, me: engine::PlayerId, at: TerritoryId, a
     let r = &s.rules.nations;
     let mut c = 0.0;
     if armies >= limit {
-        c += r.guest_unrest as f64;
+        // With `overstay_host_unrest` the unrest is the host's, not ours: what is left is the
+        // risk that the host ends our access (half a point).
+        c += if r.overstay_host_unrest { 0.5 * r.guest_unrest as f64 } else { r.guest_unrest as f64 };
     }
     if armies > limit {
         c += 20.0 * r.guest_beta;
