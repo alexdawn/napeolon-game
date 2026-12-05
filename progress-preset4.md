@@ -15,9 +15,9 @@ arena-main + europe-naval-main.json), batch1 (p4 + isolations, arena-p4).
 - [x] preset: units infantry_attack 2, supported_attack 2, marshal_die (rules.rs)
 - [x] map: Ottoman `reform` removed (naval_maps.py, rebuilt europe-naval.json)
 - [x] engine: NationDef.difficulty (enum easy/normal/hard/very_hard) + blurb
-- [ ] batch0 (g-main, m-main) running
-- [ ] batch1
-- [ ] stats tool (tools/preset4_stats.py: SE, win rate, VP@30, long-game distribution)
-- [ ] difficulty labels in naval_maps.py; expose in play list_maps / session seats / godot options
-- [ ] long games (G/M, max_rounds 100, vp 9 and 8)
-- [ ] fix tests; docs (europe.md, notes.md, rules-play.md, plan.md); test suites
+- [x] batch0, batch1, batch2 (all runs done)
+- [x] stats tool (tools/preset4_stats.py)
+- [x] difficulty labels in naval_maps.py; play list_maps / session seats / godot options nation_info
+- [x] long games
+- [x] tests fixed (balance.rs, scenario.rs), new tests (rules3.rs, play scripted.rs); docs written
+- [ ] final suites: ovf workspace, viewer node tests, strategy-godot

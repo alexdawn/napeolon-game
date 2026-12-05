@@ -1582,3 +1582,80 @@ Mixed-field agents (preset, m-stuart-se3): greedy .454 ± .014, MCTS .532 ± .01
 - **Game length:** greedy games reach the round limit in 56% instead of 44% (+1.5 rounds); mixed 90% instead of 81%. Isolation: the slower levels do it (g: r3b 55% vs lw1 46%, oldlevels 50%; m: 90% vs 80% with 1 win a level); rookies don't (norookie 58%). Leaving the round limit and `victory_vp` alone as asked; `victory_vp` 8 remains the lever (diplomacy2).
 - **Britain:** the third marshal at Southern England with 1 unit of Wellington's garrison changed nothing (.386, mixed .323); in Ireland with an army of 2 (Ireland 3 units instead of 1, +2 units) Britain goes to .417 (g) and .340 (m), but a marshal in Ireland stops Irish revolts; in Southern England with 3 (9 units there instead of 7, the same +2) .402 (g) and .353 (m), the same within the error. Adopted: Southern England with 3. Mixed Britain stays the lowest (.34; .36 before): its marshals win ~2 battles a game, so the slower levels and rookies hardly touch it. France and the Ottomans move most between runs (±.04), within ~2–3 SE of the baseline.
 - With the preset every nation stays within .35–.61 in both fields (g: .40–.60; m: .35–.60); no recalibration beyond Stuart's 2 units (target .35–.65; Britain mixed .353, .360 before).
+
+## Europe 1805: preset round 4 (2026-12-05, branch `preset4`)
+
+The user's decisions: infantry attack 2, the marshal die and no Ottoman reform penalty in the preset; then the full preset measured, difficulty labels, and long games. Rules: `docs/europe.md`, "Preset round 4". Runs: `runs/preset4/run.sh FIELD NAME RULES`. Fields as in `runs/battles`: **g** = 7 greedy, 600 games, seed 71; **m** = greedy / wolf / `mcts:eval=learned,iterations=100`, 210 games, seed 72; **G** / **M** = the same fields for long games (100 games; 9 deals × 7 seats = 63 games). Batches: `batch0.sh` (baseline: main 1dd471d, binary `arena-main` and map copy `europe-naval-main.json`), `batch1.sh` (the new preset `arena-p4` and isolations on the old map), `batch2.sh` (long games). Tables: `tools/preset4_stats.py RUN... [--md] [--long]` (place score, outright win rate and first-place share per nation, with standard errors over games; `--long` adds the round of the winner) and `tools/battle_stats.py`. Columns as in "battle rules": TL = share at the 30-round limit; rounds = mean `result.rounds` (one past the last round played); VP@n = the leader's VP at the end of round n (games still running); nation columns = mean place score ± SE.
+
+### The preset and isolations
+
+| run | games | TL | rounds | VP@10 | VP@20 | VP@30 | conq/round | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| g main (baseline) | 600 | 60%±2% | 28.4±0.2 | 4.46 | 5.51 | 5.87±0.07 | 4.64 | .655±.012 | .333±.008 | .639±.012 | .621±.014 | .430±.014 | .358±.013 | .464±.014 |
+| g inf 2 only (Ottoman reform kept) | 600 | 37%±2% | 25.9±0.2 | 4.72 | 5.71 | 6.23±0.09 | | .605±.012 | .377±.008 | .530±.013 | .608±.013 | .577±.015 | .484±.013 | .320±.015 |
+| g marshal die only (Ottoman reform kept) | 600 | 52%±2% | 27.1±0.2 | 4.89 | 5.77 | 6.06±0.07 | | .655±.011 | .346±.008 | .614±.013 | .676±.013 | .531±.014 | .361±.012 | .316±.014 |
+| g inf 2 + die, Ottoman reform kept | 600 | 39%±2% | 25.6±0.2 | 4.93 | 5.83 | 6.31±0.09 | | .572±.012 | .371±.008 | .540±.013 | .686±.013 | .533±.015 | .461±.012 | .337±.015 |
+| **g preset round 4** | 600 | 45%±2% | 26.7±0.2 | 4.76 | 5.72 | 6.11±0.08 | 7.60 | .569±.012 | .368±.008 | .532±.014 | .621±.014 | .498±.015 | .449±.013 | .463±.015 |
+| g preset, support 3 | 600 | 47%±2% | 26.7±0.2 | 4.86 | 5.75 | 6.05±0.09 | | .431±.013 | .417±.011 | .537±.013 | .646±.013 | .545±.015 | .404±.013 | .520±.014 |
+| m main (baseline) | 210 | 83%±3% | 30.1±0.2 | 3.92 | 4.79 | 5.47±0.10 | 3.15 | .629±.023 | .319±.012 | .596±.024 | .602±.024 | .502±.024 | .492±.019 | .360±.023 |
+| m inf 2 + die, Ottoman reform kept | 210 | 61%±3% | 28.2±0.3 | 4.49 | 5.47 | 5.68±0.12 | | .445±.024 | .392±.011 | .579±.025 | .589±.023 | .537±.025 | .499±.022 | .459±.024 |
+| **m preset round 4** | 210 | 57%±3% | 27.8±0.3 | 4.50 | 5.49 | 6.18±0.13 | 5.98 | .422±.022 | .425±.011 | .570±.025 | .567±.023 | .500±.027 | .511±.023 | .505±.024 |
+
+Outright win rate (sudden death or conquest) / first place (any game end):
+
+| run | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|
+| g main | 8%±1% / 20%±2% | 0% / 0% | 8%±1% / 22%±2% | 16%±1% / 28%±2% | 5%±1% / 13%±1% | 0% / 2%±1% | 4%±1% / 14%±1% |
+| **g preset round 4** | 5%±1% / 11%±1% | 0% / 0% | 6%±1% / 16%±1% | 22%±2% / 30%±2% | 12%±1% / 21%±2% | 0% / 3%±1% | 10%±1% / 20%±2% |
+| m main | 5%±1% / 25%±3% | 0% / 0% | 3%±1% / 24%±3% | 6%±2% / 27%±3% | 2%±1% / 12%±2% | 0% / 3%±1% | 1%±1% / 9%±2% |
+| **m preset round 4** | 2%±1% / 7%±2% | 0% / 0% | 8%±2% / 25%±3% | 13%±2% / 23%±3% | 10%±2% / 22%±3% | 0% / 4%±1% | 10%±2% / 18%±3% |
+
+Eliminated by the end (preset round 4): g France 10%, Britain 18%, Austria 20%, Prussia 16%, Russia 29%, Spain 30%, Ottomans 32%; m France 26%, Britain 0%, Austria 21%, Prussia 11%, Russia 29%, Spain 25%, Ottomans 27%.
+
+| run | army: n/game, att win, loss ratio, rounds | garrison: n/game, att win, ratio, rounds | att / def retreats | landings/game | Britain tried / won | Channel British |
+|---|---|---|---|---|---|---|
+| g main | 84.9, 79%, 0.73, 1.8 | 54.0, 89%, 0.80, 2.2 | 20.0 / 10.2 | 37.2 (41% won) | 81% / 64% | 23% |
+| g preset round 4 | 69.1, 80%, 0.66, 1.6 | 142.9, 91%, 0.65, 1.8 | 15.4 / 6.8 | 32.7 (55% won) | 87% / 70% | 23% |
+| m main | 73.9, 64%, 1.11, 1.9 | 85.3, 48%, 1.68, 2.0 | 54.1 / 10.5 | 18.2 (33% won) | 33% / 24% | 73% |
+| m preset round 4 | 68.0, 71%, 0.83, 1.5 | 162.8, 67%, 0.97, 1.7 | 41.5 / 8.0 | 15.6 (48% won) | 32% / 18% | 70% |
+
+Mixed field, place score by agent: main greedy .505±.014 / wolf .433±.016 / MCTS .560±.015; preset round 4 greedy .464±.013 / wolf .451±.017 / MCTS .603±.015.
+
+Findings:
+- **The baseline was long.** The two merged rounds together (garrison battles shortened games, rules round 3's slower levels lengthened them) reach the round limit in 60% (g) / 83% (m) of games, more than either alone (32% / 57% and 56% / 90%). France (.655) and Austria (.639) led, and Spain (.358), Britain (.333) and, in the mixed field, the Ottomans (.360) trailed.
+- **Infantry attack 2 and the marshal die** shorten games again: TL 60% → 45% (g), 83% → 57% (m). The leader's VP at round 30 rises 5.87 → 6.11 and 5.47 → 6.18, and conquests per round go from 4.6 to 7.6 (g). Garrison attacks are cheaper to win, so there are almost three times as many (54 → 143 a game, 91% won), and defending armies retreat less (10.2 → 6.8). Infantry 2 does most of the shortening (37% alone vs 52% for the die alone).
+- **The Ottomans:** as in the battle round, each rule alone drops them to .32 (g), and both together with the reform penalty to .337. Removing the penalty brings them to .463 (g) / .505 (m) and Prussia from .686 back to .621. **The Janissary decay stays**: with it the Ottomans are mid-table and win outright 10% of the time in both fields.
+- **Support:** `supported_attack` 3 (an artillery bonus on top of attack 2) made France fall from .569 to .431 and Britain rise to .417, with no change in length. The cause wasn't investigated: greedy France may buy artillery the bonus favours less than its enemies' (its unit mix wasn't measured). Kept at 2: no bonus.
+- **Balance:** every nation is within .37–.62 (g) and .42–.57 (m), the most even mixed field so far. Britain .368 / .425 (was .333 / .319). France in the mixed field fell from .629 to .422. A guess, not measured: cheaper attacks help MCTS most (.560 → .603), and France has the most neighbours to attack it.
+- **MCTS** is not broken by the new battle values (it gains .04). The learned evaluation still predates rules round 3 (refit deferred).
+- **Greedy speed** is unchanged: single-thread 40 games × 7 seats, seed 5: main 40 ms, preset round 4 32 ms per seat-game.
+
+### Long games (round limit 100)
+
+The final preset with `max_rounds` 100, sudden death at 9 VP (the preset) or 8 VP (`scenario_rules.victory_vp`): 100 greedy games (G, seed 71), 63 mixed games (M, seed 72). "Round of the winner" = the round at whose end a nation held the VP (`result.rounds` − 1). Quartiles over all games; every game had a winner by round 100.
+
+| run | winner by round: Q1 / median / Q3 | no winner by 30 | by 45 | by 60 | by 100 | rounds (mean) |
+|---|---|---|---|---|---|---|
+| G 9 VP | 22 / 29 / 39 | 41%±5% | 14%±3% | 1%±1% | 0% | 32.2±1.2 |
+| G 8 VP | 17 / 24 / 32 | 26%±4% | 8%±3% | 2%±1% | 0% | 27.0±1.1 |
+| M 9 VP | 25 / 36 / 45 | 60%±6% | 24%±5% | 10%±4% | 0% | 38.6±2.0 |
+| M 8 VP | 20 / 27 / 38 | 38%±6% | 14%±4% | 3%±2% | 0% | 31.3±1.7 |
+
+Winners (games): G 9 VP Prussia 32, Russia 20, Austria 19, Ottomans 16, France 10, Spain 3; G 8 VP Prussia 35, Russia 25, Austria 14, Ottomans 12, France 10, Spain 4; M 9 VP Austria 21, Russia 15, Ottomans 13, Prussia 9, Spain 3, France 2 (by agent: MCTS 31, greedy 19, wolf 13); M 8 VP Austria 19, Prussia 14, Russia 13, Ottomans 10, Spain 4, France 3 (MCTS 28, greedy 22, wolf 13). **Britain never won**, even with 100 rounds.
+
+Leader's VP at the end of round n (mean over games still running, count in brackets):
+
+| run | 10 | 20 | 30 | 40 | 45 | 50 | 60 |
+|---|---|---|---|---|---|---|---|
+| G 9 VP | 4.70 (100) | 5.80 (88) | 6.19 (47) | 6.50 (22) | 6.33 (15) | 7.00 (11) | 6.0 (1) |
+| G 8 VP | 4.70 (100) | 5.53 (68) | 5.68 (28) | 5.42 (12) | 6.00 (9) | 6.00 (3) | 6.5 (2) |
+| M 9 VP | 4.35 (63) | 5.23 (56) | 5.85 (39) | 6.13 (23) | 6.39 (18) | 6.07 (14) | 7.1 (8) |
+| M 8 VP | 4.40 (63) | 5.14 (50) | 5.63 (27) | 5.64 (14) | 5.11 (9) | 6.62 (8) | 5.5 (2) |
+
+- For the planned 40–45 rounds with seasons: at 9 VP, 86% (greedy) / 76% (mixed) of games would end by sudden death by round 45, and at 8 VP 92% / 86%. The games still running at 45 have a leader at ~6.3 VP, 2–3 cities short, and they creep up slowly (about +0.3 VP every 10 rounds): long stalemates, not near misses.
+- The long-game place scores (G 9 VP: France .593, Britain .398, Austria .515, Prussia .633, Russia .510, Spain .437, Ottomans .413; M 9 VP: .392 / .508 / .590 / .532 / .476 / .481 / .521; SE ~.03–.05) show the same pattern as the 30-round fields within their larger errors. Britain does better in long mixed games (.508) because others are eliminated around it.
+- Seasons will change pace (winter turns), so these are upper bounds on decisiveness per round, not a forecast.
+
+### Difficulty labels
+
+From the g and m preset rows (criteria and blurbs in `docs/europe.md`, "Difficulty labels"): Prussia Easy (.594 mean place, 22% / 13% outright wins), Austria Easy (.551, just over the line), Russia Normal (.499), France Normal (.496: .569 g but .422 m), Ottomans Normal (.484), Spain Hard (.480, but no outright wins in either field), Britain Very hard (.397, never wins). France and Britain were expected to be easy and are not, by this measure. Britain is the safest nation (never eliminated in the mixed field), but it can't win.

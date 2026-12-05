@@ -158,8 +158,8 @@ A named preset, so the arena, the play page and logs can say `--rules napoleonic
 | minors | turtle mode, **fortress capital +3** garrison and forage (round 5a) |
 | forage | on (map values, `start_of_turn` attrition) |
 | marshals | on (scenario positions; 3 a nation, 2 for Britain); marshals embark with their armies |
-| battles | on (joining by choice, retreat) |
-| units | on (cavalry 2, artillery 3, pursuit 2 dice at 3) |
+| battles | on (joining by choice, retreat; garrison battles since the battle rules round) |
+| units | on (cavalry 2, artillery 3, pursuit 2 dice at 3; since preset round 4 infantry attack 2 with no artillery bonus and the marshal die) |
 | naval | on (transport cost 1, **capacity 3**); trade zones; ships move in groups (phase 4) |
 | win | victory cities (section 3) with a named **game length**: short (sudden death at 7 VP), middle (9 VP, the default) or total domination (no sudden death); else conquest or the round limit (VP, territories, armies) |
 | reform | risky: 90% success (round 4) |
@@ -409,6 +409,36 @@ The user's brief after the second diplomacy round and the Godot playtest notes. 
 - Levels and rookies need nothing new (rookies are ordinary marshals; greedy spends levels when the engine offers them).
 
 **Prompt** (`crates/play`, `diplomacy`): `respond` has `counter` (these are counter terms, answered by the proposer) and `answer_to` (the `from` of the `respond` action); `counter` (absent once countered) lists the deals, `max_rounds` and `max_payment` a counter may use; `access_end` names the army, host, territory, units and defenders, `can_stay`, the estimated `p_win`, the breach's `unrest`/`unrest_after`/`revolt`/`friendliness_loss`, and `leave_to`; `stays` and `guests` carry `host_unrest`. Marches (`nap.marches`) carry the marshal's `name`, `earned` (levels usable next turn) and `wins_to_level`.
+
+## Preset round 4 (2026-12-05, branch `preset4`): infantry attack, marshal die, Ottomans, difficulty labels
+
+User decisions applied to `napoleonic-europe` (measurements: `docs/notes.md`, "Europe 1805: preset round 4"):
+
+| change | where | note |
+|---|---|---|
+| Infantry attack **2** (`units.infantry_attack` 2) | preset | `units.supported_attack` is 2 as well: **no artillery bonus** for infantry. The battle round found the bonus adds nothing measurable; with the full preset, support 3 cost France .14 with 7 greedy (.569 → .431) and changed little else, so the simplest rule stays. Artillery keeps its own attack 2 and salvo. |
+| **Marshal die** on (`units.marshal_die`) | preset | The attacking lead marshal rolls one die at 3, a defending marshal one at 2, in every melee round of an army battle (also a garrison battle with a joined army). |
+| **No Ottoman reform penalty** | scenario data (`tools/mapbuild/naval_maps.py`) | The Ottomans no longer start at −1 income until a reform of 4. Russia's reform (−2 for 6) stays. The Ottomans' **Janissary decay** (−2 until a reform of 10, `politics.decay`) stays and now applies alone from the start: with the change the Ottomans place .463 (7 greedy) / .505 (mixed); without it .337 / .459 under the new battle values, so the decay is not the problem. |
+
+Infantry attack 2 and the marshal die each sank the Ottomans with 7 greedy in the battle round (.23–.30). With both on and the reform penalty kept they place .337; removing the penalty brings them to .463 and Prussia back from .686 to .621.
+
+### Difficulty labels
+
+Every major has a `difficulty` (`easy`, `normal`, `hard`, `very_hard`) and a one-line `blurb` in the scenario data (`NationDef`). The engine ignores them. They are for a start screen and show in the play API's map list (`scenarios[].nations[]`: `nation`, `colour`, `difficulty`, `difficulty_label`, `blurb`), in a scenario session's `seats[]`, and in the Godot `options()` as `scenarios[].nation_info` (`nations` stays the list of names). The labels say how hard it is to **win** with the nation against the agents, not how hard it is to survive.
+
+**Criteria.** Base: the nation's mean place score averaged over the 7-greedy field (600 games) and the mixed field (210 games) with the final preset. **Easy** ≥ .55, **Normal** .47–.55, **Hard** .42–.47, **Very hard** < .42. Then one step harder if the nation wins outright (sudden death or conquest) in under 2% of games in both fields. Re-derive them after a balance change (`tools/preset4_stats.py RUN...`).
+
+| nation | place g / m (mean) | outright wins g / m | label | blurb |
+|---|---|---|---|---|
+| Prussia | .621 / .567 (.594) | 22% / 13% | Easy | Compact and rich on the north German plain, neutral at first by treaty: the most frequent winner. |
+| Austria | .532 / .570 (.551) | 6% / 8% | Easy | A rich heartland with fortress lines, three marshals and coalition treaties that keep its flanks quiet early. |
+| Russia | .498 / .500 (.499) | 12% / 10% | Normal | Vast, far from danger and rich in men, but slow: its reform costs a whole turn's income. |
+| France | .569 / .422 (.496) | 5% / 2% | Normal | The strongest army and the best marshals, but every neighbour is an enemy and few cities fall to it for good. |
+| Ottomans | .463 / .505 (.484) | 10% / 10% | Normal | A sprawling empire with room to grow, held back by Janissary decay and restless Balkan provinces. |
+| Spain | .449 / .511 (.480) | 0% / 0% | Hard (Normal, +1 for no wins) | Far from the action and in decay: it must save 15 for a reform and rarely reaches enough cities to win. |
+| Britain | .368 / .425 (.397) | 0% / 0% | Very hard | An island fortress with the strongest navy: almost never conquered, but with few cities in reach it almost never wins. |
+
+Britain and France were expected to be easy. Britain is easy to **survive** with: it is never eliminated in the mixed field and has a safe home. But it has never won outright in any measured run, even with a 100-round limit, because few victory cities are within its reach. France places well against greedy (.569) but poorly in the mixed field (.422), and it rarely wins outright. Austria is just over the Easy line (.551).
 
 ## Round 4 decisions (user, 2026-11-28: answers to the phase 3 measurements)
 
