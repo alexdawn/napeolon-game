@@ -24,7 +24,7 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
 
 ## Armies and garrisons
 
-- **Armies** are led by **marshals** (three per power, two for Britain). An army marches one
+- **Armies** are led by **marshals** (three per power). An army marches one
   province per march; most marshals march once a turn. Marching into an enemy province starts
   a **battle**.
 - **Garrisons** are the units not in an army. They can attack a neighbour (a **skirmish**) and
@@ -62,14 +62,18 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
   lost.
 - **Skirmishes** (garrison attacks) are fought at once.
 - Win and you move in with every survivor. A marshal whose army is destroyed is captured
-  (back in 3 turns) or killed (gone for good).
+  (back in 3 turns) or killed (a new marshal takes his place 2 turns later: see **Marshals**).
 
 ## Marshals
 
-- Each battle a marshal wins gives him a **level**. Choose:
+- Every **2 battles** a marshal wins give him a **level**, ready from your **next turn** (a
+  victory can't buy an extra march in the same turn). Choose:
   - **+movement**: one more march a turn (up to 4);
   - **+supply**: a bigger forage train (+2 units fed, up to +10).
 - The level-up window opens when one is ready; you can also decide later in the turn.
+- A **killed** marshal is replaced 2 turns later by a **rookie**: a new commander from your
+  nation's history (Ney, Beresford, Schwarzenberg, Gneisenau, Barclay de Tolly, La Romana,
+  Hurshid Pasha...) with no levels and an empty army, at your largest province.
 
 ## Forage
 
@@ -121,6 +125,26 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
 - **Minor powers** hold the middle of Europe; their capitals are fortresses (+3 defenders).
 - Losing a home province costs you its points and its home bonus; a conqueror gains only its
   base points.
+
+## Diplomacy
+
+- **Offers** (once a turn to each power): peace (no attacks on each other), military access
+  (armies may march through and stand in the other's land) or trade, for some rounds, with a
+  payment as a sweetener. The other power answers at once.
+- **Counter offers:** answering an offer you may propose other terms instead: another kind
+  of treaty, fewer rounds, or a payment to you. The proposer then accepts or rejects; there
+  is only one counter per offer. Computer players counter only with terms that are still good
+  for you by the same rule they use themselves.
+- **Breaking a treaty** costs 3 unrest and every power's goodwill.
+- **Armies abroad:** with access your army may stop in the partner's land and help defend it.
+  If it stands there at or over the province's forage limit while no enemy is near, the
+  **host's** people resent it: the host's unrest rises by 1 each turn, and over the limit the
+  host likes you less.
+- **When access ends** (it runs out, or the host breaks the treaty) each of your armies in the
+  host's land must choose: **leave** for your nearest province, or **stay regardless**. Staying
+  is a breach of treaty (3 unrest, everyone's goodwill, every treaty with the host ends), and
+  your army at once fights the host's units in that province to the end: win and the province
+  is yours, lose and the army is gone. You can't stay in the host's last province.
 
 ## Keys
 
