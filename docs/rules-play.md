@@ -190,5 +190,7 @@ host's last province.
 
 ## Keys
 
-E finish the phase · Esc cancel · Enter confirm · S skip to your turn · G forage · I income ·
-T trail · H rules · D diplomacy · M menu · F fit the map
+E finish the phase · Esc cancel · Enter confirm · S skip to your turn · G supply · I income ·
+T trail · H rules · D diplomacy · L show or hide the log · M menu · F fit the map. The top bar's
+icons show their keys when you hover them; a click on an army in the footer bar centres the map
+on it and selects it.
