@@ -566,6 +566,16 @@ Difficulty calibration and the learned evaluation assume cards, so redo both for
 
 **Second diplomacy round (2026-12-03, branch `diplomacy2`, merged 2026-12-03):** the long games are not stalemates: conquest runs steadily at ~8.5 territories a round, but peace offers keep ~30% of major borders quiet and 9 VP takes ~33 rounds (greedy) or ~39 (mixed, where MCTS idles). Agent fixes (treaty-aware threats and targets, MCTS naval moves filtered by greedy) bring greedy games from 52% to 44% at the round limit and lift the Ottomans to ~.45; the mixed field stays at ~80% (MCTS idles more without its wasted transports). Proposed, not adopted: `victory_vp` 8 (34% / 52% at the limit) or a longer limit with seasons. AIs may now make modest offers to other AIs that can be refused, never to human seats (`Agent::is_human`, `ActContext::humans`). Standing access (`nations.access_stay`, in the preset: overstay unrest 1, friendliness −0.05 over the forage limit when unthreatened; expelled to the nearest own land when access ends). Details: `docs/europe.md`, "Standing access, offer risk, long games"; measurements: `docs/notes.md`, "Europe 1805: long games, offer risk, standing access".
 
+**After the second diplomacy round (user, 2026-12-05):**
+- **Counter offers** (one counter per offer).
+- **Guest overstay:** the unrest goes to the host, not the guest.
+- **When access ends,** the guest chooses: leave, or stay regardless as an aggressive act (Napoleon in Spain, 1808).
+- **Marshals:** a dead marshal returns 2 turns later as a new rookie with no levels, replacing "dead stay dead". Britain gets a 3rd marshal. Level-ups take effect after the turn and are slower.
+- **Game length:** seasons with 40–45 rounds, preferred to 8 VP.
+- **To study:** why conquest is slow. The candidates are the anti-snowball rules, the defensive advantages, even skill in the all-greedy field, and MCTS idling late in the game.
+- **To consider:** capitulation and peace terms instead of eliminating a major outright (a Risk-ism).
+(Branch `rules3` covers the first four.)
+
 **Godot playtest 1 (user, 2026-11-29):** the notes are in `godot-play-test.md`. Quick wins (UI only) are on branch `godot`. Rules changes held back for one design pass, closer to Shogun than Risk:
 - undo for purchases and movement until the first attack;
 - moving units between garrison and army;
