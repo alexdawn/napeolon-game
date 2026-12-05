@@ -585,6 +585,21 @@ Difficulty calibration and the learned evaluation assume cards, so redo both for
 
 **AI to check (playtest 3):** Masséna sat on Sardinia (a dead end next to Provence) all game. Is this MCTS idling late in the game (known), or does some evaluation value a safe last marshal? This joins the late-game MCTS idling job.
 
+**Next round decisions (user, 2026-12-05):**
+- **Penalty for inactive marshals:** a marshal not moved or reinforced pays a penalty that scales with his power (army size, levels). Leaving a marshal idle wastes resources and shouldn't be a free strategy. Design it with the late-game MCTS idling job, e.g. upkeep, desertion or unrest per idle turn. Exempt armies standing guard in a threatened province?
+- **Map:**
+  - generalise the Europe province borders (topology-preserving simplification, e.g. Visvalingam or Douglas-Peucker on shared arcs);
+  - precompute sea zone polygons with a cleanup that keeps narrow straits clean and shortens sea borders (the Danish straits, Gibraltar);
+  - rename the "X and Y" provinces.
+- **Localisation file:** move user-facing strings (province, nation and marshal names, UI text, log sentences) to a localisation file keyed by id, so the user can clean up the names.
+- **Godot UI:**
+  - show and hide the log;
+  - a simple/full toggle on the score table, the simple one compact;
+  - a footer bar with each marshal and army's stats, where clicking focuses and zooms the map on it;
+  - top-menu icons, with shortcut keys in tooltips;
+  - the treasury always visible.
+- **Tag, then specialise:** tag the generic state once the current branches merge (`generic-engine-v1` on master). After that, strip the non-Napoleonic rule variants and maps from the Godot game. The engine and arena keep them, and the tag is the way back for generic scenario testing or another setting.
+
 **Godot playtest 1 (user, 2026-11-29):** the notes are in `godot-play-test.md`. Quick wins (UI only) are on branch `godot`. Rules changes held back for one design pass, closer to Shogun than Risk:
 - undo for purchases and movement until the first attack;
 - moving units between garrison and army;
