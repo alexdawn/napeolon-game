@@ -1948,11 +1948,7 @@
        "kind": "fleet",
        "sea": "Aegean Sea"
       }
-     ],
-     "reform": {
-      "penalty": 1,
-      "cost": 4
-     }
+     ]
     },
     {
      "name": "Sweden",

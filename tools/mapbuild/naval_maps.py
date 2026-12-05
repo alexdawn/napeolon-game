@@ -546,8 +546,9 @@ EUROPE_1805 = {
             "Moldavia": 1, "Wallachia": 1},
             marshals=[("Mustafa Bayraktar", "Rumelia", 5), ("Kör Yusuf Pasha", "Anatolia", 4),
                       ("Ali Pasha", "Albania and Epirus", 4)],
-            ships=[("fleet", "Aegean Sea", 1)],
-            reform={"penalty": 1, "cost": 4}),
+            # No reform penalty since preset round 4 (user decision; it was -1 income until 4 points
+            # were paid); the Janissary decay (politics, below) stays.
+            ships=[("fleet", "Aegean Sea", 1)]),
         _minor("Sweden", "#8c8c8c", {"Sweden": 3, "Finland": 2},
                goal={"targets": ["Norway"], "ratio": 2.0, "max_extra": 1}),
         _minor("Denmark", "#9a9a9a", {"Denmark": 3, "Norway": 2}),
