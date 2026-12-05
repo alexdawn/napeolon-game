@@ -299,6 +299,14 @@ Games on a map with sea zones (see `docs/rules-naval.md`) write `"version": 2, "
 - **`turn_end.armies`** includes armies aboard ships.
 - An elimination writes a `ship_sunk` for each of the eliminated player's ships, after `eliminated`.
 
+### Battle rules round (2026-12-05, branch `battles`)
+
+Rule options (`header.rules`; `docs/europe.md`, "Battle rules"). No new action or event kinds; what changes is how existing lines read:
+
+- **`battles.garrison`** (garrison battles): a garrison attack opens an army battle. The legal-action list offers `blitz` for it (`attack`, any dice, is accepted as the same). The `blitz` line holds the first round (or nothing, if a `join` phase follows: `join_battle` / `continue_battle` lines as for an army attack); later rounds are `continue_battle` lines, a retreat a `retreat_battle` line. Each round's `battle` event has `from` = the garrison's territory, and `attacker_losses` / `by_unit.attacker` are the garrison's losses there (joined armies' losses come as `army_losses`). An attacker's retreat writes `pursuit` on `from` for the garrison's losses; the end writes `army_battle` (`attacker` null unless an army joined: then the first joined army) and, on a win, `conquered` followed by the garrison's `moved` (at once or after an `occupy` line). A garrison that attacked and didn't conquer can't attack or move again that turn.
+- **`naval.squadrons`** (one naval unit type): only `fleet` ships exist (`ship_kind: "fleet"`; a scenario's starting transports are left out). Fleets take cargo (`loaded`, `embarked`, `cargo_changed`, `unloaded`, `landing_started` name fleet ids), and a sunk fleet's `ship_sunk.cargo` is lost with it. `naval.squadron_capacity` is the cargo per fleet.
+- **`units.infantry_attack`, `units.supported_attack`, `units.marshal_die`**: combat values only; the events are unchanged (the marshal die's hits are part of the melee phase's `battle` losses).
+
 ### `result`
 
 ```json

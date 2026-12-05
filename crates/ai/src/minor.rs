@@ -154,6 +154,8 @@ pub fn choose(s: &GameState, legal: &[Action]) -> Action {
             .or_else(|| pick(&|a| *a == Action::EndTurn))
             .unwrap_or(legal[0]),
         Phase::Fortify => pick(&|a| *a == Action::EndTurn).unwrap_or(legal[0]),
+        // Garrison battles: press on while the odds hold.
+        Phase::Battle if s.battle_p_win() >= 0.3 => pick(&|a| *a == Action::ContinueBattle).unwrap_or(legal[0]),
         Phase::Battle => pick(&|a| *a == Action::RetreatBattle).unwrap_or(legal[0]),
         Phase::Join => pick(&|a| *a == Action::ContinueBattle).unwrap_or(legal[0]),
         _ => legal[0],

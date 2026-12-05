@@ -272,6 +272,10 @@ fn body(a: &Value, evs: &[Value], player: u8, r: &Replay) -> String {
             Some(n) => format!("{who} trades cards for {n} armies"),
             None => format!("{who} trades cards"),
         },
+        // Garrison battles (`battles.garrison`): the garrison opens a battle in rounds.
+        "blitz" | "attack" if r.rules.pointer("/battles/garrison").and_then(Value::as_bool) == Some(true) => {
+            format!("{who} attacks {} from {} with the garrison", nm.terr(a, "to"), nm.terr(a, "from"))
+        }
         "attack" => format!(
             "{who} attacks {} from {}{}",
             nm.terr(a, "to"),

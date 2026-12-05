@@ -102,6 +102,10 @@ pub struct GreedyConfig {
     /// our coasts.
     #[serde(skip_serializing_if = "is_true")]
     pub fleet_jobs: bool,
+    /// Garrison battles (`battles.garrison`): judge garrison attacks by the typed estimate of
+    /// the battle with the defender's standing joiners, not the Risk table on counts.
+    #[serde(skip_serializing_if = "is_true")]
+    pub garrison_odds: bool,
     /// Multi-turn invasion plans on maps with seas (`greedy_invasion`). `false` gives the
     /// earlier naval play.
     #[serde(skip_serializing_if = "is_true")]
@@ -267,6 +271,7 @@ impl Default for GreedyConfig {
             sea_threat_weight: 1.0,
             projection_weight: PROJECTION_WEIGHT,
             fleet_jobs: true,
+            garrison_odds: true,
             invasions: true,
             inv_launch_p: INV_LAUNCH_P,
             inv_hold: 1.0,
@@ -334,6 +339,9 @@ fn argmax(cands: &[Scored]) -> usize {
     }
     best
 }
+
+/// `garrison_odds`: count odds below this skip the typed garrison-battle estimate.
+const GARRISON_PREFILTER: f64 = 0.4;
 
 impl GreedyAgent {
     pub fn new(cfg: GreedyConfig) -> Self {
@@ -406,10 +414,29 @@ impl GreedyAgent {
         (p * v - self.cfg.loss_cost * expected_loss, p)
     }
 
+    /// `(score, P(win))` of a garrison attack from `from` on `to`: under garrison battles the
+    /// typed estimate of the battle with the defender's standing joiners (`garrison_odds`),
+    /// else `blitz_score` on counts.
+    pub(crate) fn garrison_score(&self, s: &GameState, from: TerritoryId, to: TerritoryId, why: Option<&mut Vec<String>>) -> (f64, f64) {
+        if self.cfg.garrison_odds && s.garrison_battles() {
+            // A cheap filter first: attacks the count odds call hopeless stay out (joining
+            // defenders only lower the odds).
+            let quick = self.blitz_score(s, s.attack_units(from), to, None);
+            if quick.1 < GARRISON_PREFILTER {
+                return quick;
+            }
+            let (a, d, dm) = s.preview_garrison_battle(from, to);
+            let (p, loss) = engine::units::estimate_with(&a, &d, true, &s.combat_with(false, dm));
+            let v = self.target_value(s, to, why);
+            return (p * v - self.cfg.loss_cost * loss, p);
+        }
+        self.blitz_score(s, s.attack_units(from), to, why)
+    }
+
     /// Score and P(win) of a blitz action, with an optional note.
     fn scored_blitz(&self, s: &GameState, from: TerritoryId, to: TerritoryId, explain: bool) -> (f64, f64, Option<String>) {
         let mut why = explain.then(Vec::new);
-        let (score, p) = self.blitz_score(s, s.attack_units(from), to, why.as_mut());
+        let (score, p) = self.garrison_score(s, from, to, why.as_mut());
         let note = why.map(|w| format!("P(win)={p:.2} {}", w.join(", ")));
         (score, p, note)
     }
@@ -983,7 +1010,7 @@ impl GreedyAgent {
                     }
                 }
                 Action::Blitz { from, to } => {
-                    let (score, p) = self.blitz_score(s, s.attack_units(from), to, None);
+                    let (score, p) = self.garrison_score(s, from, to, None);
                     if p >= self.cfg.attack_threshold {
                         score
                     } else {

@@ -361,6 +361,10 @@ pub struct BuildInfo {
     pub fleet_cost: u32,
     pub transport_cost: u32,
     pub zones: Vec<BuildZone>,
+    /// Squadrons (`naval.squadrons`): only fleets are built, and each carries this many units
+    /// (0: the classic fleets and transports).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub squadron_capacity: u32,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -389,7 +393,8 @@ pub struct ShipInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub units: Option<Kinds>,
     pub cargo: u32,
-    /// Transport capacity (0 for fleets).
+    /// Units it can carry: transport capacity, 0 for fleets (squadrons, `naval.squadrons`:
+    /// fleets carry and transports don't exist).
     pub capacity: u32,
     pub moves_left: u8,
     /// Loaded this turn: can't unload until next turn.
@@ -472,7 +477,7 @@ fn landing_odds(s: &GameState, party: Kinds, to: TerritoryId) -> Landing {
         Landing {
             attackers: na,
             defenders: nd,
-            p_win: r4(engine::units::p_win(&a, &d, true)),
+            p_win: r4(engine::units::p_win_with(&a, &d, true, &s.march_combat(to))),
             expected_left: r4(battle_odds().expected_survivors(na, nd.max(1)).0),
             attacker_kinds: Some(a),
             defender_kinds: Some(d),
@@ -614,7 +619,7 @@ fn build_info(s: &GameState, p: PlayerId) -> Option<BuildInfo> {
         .filter_map(|z| {
             let f = s.build_factor(z, p)?;
             let kinds: Vec<ShipKind> =
-                [ShipKind::Fleet, ShipKind::Transport].into_iter().filter(|&k| s.pool >= f * s.ship_cost(k)).collect();
+                s.buildable_kinds().iter().copied().filter(|&k| s.pool >= f * s.ship_cost(k)).collect();
             (!kinds.is_empty()).then(|| BuildZone { zone: z, kinds, cost_factor: f, sinks: enemy_transports(s, z, p) })
         })
         .collect();
@@ -622,6 +627,7 @@ fn build_info(s: &GameState, p: PlayerId) -> Option<BuildInfo> {
         fleet_cost: s.ship_cost(ShipKind::Fleet),
         transport_cost: s.ship_cost(ShipKind::Transport),
         zones,
+        squadron_capacity: if s.rules.naval.squadrons { s.cargo_cap() } else { 0 },
     })
 }
 
@@ -677,12 +683,12 @@ fn group_infos(s: &GameState, p: PlayerId) -> Vec<GroupInfo> {
 
 /// The seat's ships; with `options`, what each can do now (mirrors `GameState::check`).
 fn ship_infos(s: &GameState, p: PlayerId, options: bool) -> Vec<ShipInfo> {
-    let cap = s.rules.naval.transport_capacity;
+    let cap = s.cargo_cap();
     s.ships
         .iter()
         .filter(|sh| sh.owner == p)
         .map(|sh| {
-            let transport = sh.kind == ShipKind::Transport;
+            let transport = s.carrier(sh.kind);
             let mut info = ShipInfo {
                 ship: sh.id,
                 kind: sh.kind,
@@ -733,7 +739,7 @@ fn ship_infos(s: &GameState, p: PlayerId, options: bool) -> Vec<ShipInfo> {
                     if s.check(&Action::MoveShip { ship: sh.id, to: z }).is_err() {
                         continue;
                     }
-                    if transport {
+                    if sh.kind == ShipKind::Transport {
                         if !s.enemy_fleets_in(z, p) {
                             info.moves.push(ShipMove { to: z, battle: None, sinks: 0 });
                         }
@@ -800,6 +806,10 @@ pub struct AttackFrom {
     pub max_dice: u8,
     /// Units that attack (all but one; with marshals, the free garrison).
     pub units: u32,
+    /// Garrison battles (`battles.garrison`): the attack opens a battle in rounds (`nap.battle`
+    /// then carries the choices); `attack` with any dice and `blitz` are the same action.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub battle: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -949,7 +959,7 @@ impl Prompt {
                     let to: Vec<TerritoryId> =
                         s.map.neighbours(from).iter().copied().filter(|&t| s.owner[t as usize] != p && !s.attack_blocked(p, t)).collect();
                     if !to.is_empty() {
-                        out.attack.push(AttackFrom { from, to, max_dice: a.min(3) as u8, units: a });
+                        out.attack.push(AttackFrom { from, to, max_dice: a.min(3) as u8, units: a, battle: s.garrison_battles() });
                     }
                 }
                 out.can_end = Some("end_attack");

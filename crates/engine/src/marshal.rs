@@ -48,6 +48,11 @@ pub struct ArmyBattle {
     /// defending infantry that take the hits on the target before its own units.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub walls: u32,
+    /// A garrison battle (`battles.garrison`): the attacking garrison units of `from` still in
+    /// the battle, by type. They fight from where they stand, like joined armies; `attackers`
+    /// then holds only the armies that joined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub garrison: Option<Kinds>,
 }
 
 /// The units landing from the sea in an army battle (`ArmyBattle::landing`). They have left

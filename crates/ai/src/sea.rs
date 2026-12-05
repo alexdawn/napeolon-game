@@ -148,15 +148,19 @@ impl SeaMap {
         let ns = s.map.num_seas();
         let np = s.num_players as usize;
         let mut fleets = vec![0u32; np * ns];
-        let cap = s.rules.naval.transport_capacity;
+        let cap = s.cargo_cap();
         let mut carriers = Vec::new();
         for sh in &s.ships {
+            if sh.kind == ShipKind::Fleet {
+                fleets[sh.owner as usize * ns + sh.zone as usize] += 1;
+            }
+            // Carriers: transports, or fleets under `naval.squadrons`.
             match sh.kind {
-                ShipKind::Fleet => fleets[sh.owner as usize * ns + sh.zone as usize] += 1,
-                ShipKind::Transport if sh.cargo > 0 => {
+                k if !s.carrier(k) => {}
+                _ if sh.cargo > 0 => {
                     carriers.push(Carrier { owner: sh.owner, zone: sh.zone, armies: sh.cargo, ready: false })
                 }
-                ShipKind::Transport => {
+                _ => {
                     let spare = s
                         .map
                         .sea_coasts(sh.zone)

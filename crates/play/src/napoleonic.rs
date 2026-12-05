@@ -104,6 +104,10 @@ pub struct BattleInfo {
     /// Fortresses: walls still standing in this battle, part of `defender_kinds` (0: none).
     #[serde(skip_serializing_if = "is_zero")]
     pub walls: u32,
+    /// A garrison battle (`battles.garrison`): the attacking garrison units of `from` still in
+    /// the battle, by type (part of `attacker_kinds`; `attackers` lists only joined armies).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub garrison: Option<Kinds>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -231,7 +235,7 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
                     } else {
                         let (a, d) = s.preview_battle_kinds(m.id, t);
                         let p_win = if s.units_on() {
-                            units::p_win(&a, &d, true)
+                            units::p_win_with(&a, &d, true, &s.march_combat(t))
                         } else {
                             crate::prompt::battle_odds().p_win(units::total(&a), units::total(&d).max(1))
                         };
@@ -305,6 +309,7 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
                 units: units::total(&l.total()),
             }),
             walls: b.walls,
+            garrison: b.garrison,
         });
     }
     if placing && s.scenario.is_some() {

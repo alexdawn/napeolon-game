@@ -518,7 +518,9 @@ export function makeNamer(map, header, setup = null) {
     return pl && pl.name ? pl.name : `Seat ${p}`;
   };
   const sea = (z) => seaNameOf(map, z);
-  return { terr, player, sea };
+  // Garrison battles (`battles.garrison`): a garrison attack opens a battle in rounds.
+  const garrisonBattles = !!(header && header.rules && header.rules.battles && header.rules.battles.garrison);
+  return { terr, player, sea, garrisonBattles };
 }
 
 const VERBS = {
@@ -588,8 +590,12 @@ export function describeAction(line, namer) {
       body = `${who} trades cards${tr && tr.armies != null ? ` for ${tr.armies} armies` : ''}`;
       break;
     }
-    case 'attack': body = `${who} attacks ${terr(a.to)} from ${terr(a.from)}${a.dice ? ` with ${a.dice} dice` : ''}`; break;
-    case 'blitz': body = `${who} blitzes ${terr(a.to)} from ${terr(a.from)}`; break;
+    case 'attack':
+    case 'blitz':
+      if (namer.garrisonBattles) body = `${who} attacks ${terr(a.to)} from ${terr(a.from)} with the garrison`;
+      else if (a.kind === 'attack') body = `${who} attacks ${terr(a.to)} from ${terr(a.from)}${a.dice ? ` with ${a.dice} dice` : ''}`;
+      else body = `${who} blitzes ${terr(a.to)} from ${terr(a.from)}`;
+      break;
     case 'occupy': {
       const mv = evs.find((e) => e.kind === 'moved');
       body = `${who} moves ${a.count ?? '?'} into ${mv ? terr(mv.to) : 'conquered territory'}`;

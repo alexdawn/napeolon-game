@@ -228,13 +228,13 @@ pub fn join_action(s: &GameState, legal: &[Action], join: impl Fn(u32, u32, u32)
 /// armies are all infantry (they never raise other types); the defender is whatever stands
 /// on `to`, by type.
 pub fn typed_attack_p(s: &GameState, att: u32, to: TerritoryId) -> Option<f64> {
-    s.units_on().then(|| engine::units::p_win(&[att, 0, 0], &s.defence_kinds(to), true))
+    s.units_on().then(|| engine::units::p_win_with(&[att, 0, 0], &s.defence_kinds(to), true, &s.march_combat(to)))
 }
 
 /// Unit types: the typed P(win) of a garrison blitz from `from` to `to` (every free garrison
 /// unit, by type), or `None` with unit types off.
 pub fn typed_blitz_p(s: &GameState, from: TerritoryId, to: TerritoryId) -> Option<f64> {
-    s.units_on().then(|| engine::units::p_win(&s.attack_kinds(from), &s.defence_kinds(to), true))
+    s.units_on().then(|| engine::units::p_win_with(&s.attack_kinds(from), &s.defence_kinds(to), true, &s.combat()))
 }
 
 /// Unit types: `battle_action` by the typed odds of the current battle (`battle_p_win`):
@@ -268,7 +268,8 @@ pub fn join_action_typed(s: &GameState, legal: &[Action], join: impl Fn(f64, f64
     if let Some((m, _)) = best {
         let mut with = a;
         engine::units::add(&mut with, &s.commit_kinds(m, s.spare_units(m)));
-        if join(engine::units::p_win(&a, &d, true), engine::units::p_win(&with, &d, true)) {
+        let c = s.battle_combat();
+        if join(engine::units::p_win_with(&a, &d, true, &c), engine::units::p_win_with(&with, &d, true, &c)) {
             return Some(Action::JoinBattle { marshal: m });
         }
     }

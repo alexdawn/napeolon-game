@@ -82,7 +82,11 @@ fn walls_count_only_with_the_rule_and_for_the_right_holder() {
 
 /// France blitzes Switzerland (3 infantry) from Burgundy with 4 infantry; every die hits.
 fn blitz_switzerland(fortresses: bool) -> (GameState, Vec<Event>) {
-    let mut s = game_with(|r| r.scenario_rules.fortresses = fortresses);
+    // The skirmish rules (garrison battles off), fought to the end at once.
+    let mut s = game_with(|r| {
+        r.scenario_rules.fortresses = fortresses;
+        r.battles.garrison = false;
+    });
     let (burgundy, swiss) = (tid(&s, "Burgundy and Lyonnais"), tid(&s, "Switzerland"));
     assert_eq!(s.current, seat(&s, "France"));
     assert_eq!(s.armies[swiss as usize], 3);

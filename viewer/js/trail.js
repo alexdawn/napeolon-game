@@ -93,12 +93,17 @@ export function buildTrail(actions, { turnStart, from, to, current, fade = 'stro
           m.parts.push({ idx: i, step, count: Number(e.count) || 0, source: e.source ?? 'pool' });
           break;
         }
-        case 'battle':
-          if (atk && e.from === atk.from && e.to === atk.to) {
-            atk.attackerLosses += Number(e.attacker_losses) || 0;
-            atk.defenderLosses += Number(e.defender_losses) || 0;
+        case 'battle': {
+          // Garrison battles (`battles.garrison`): later rounds come in continue_battle lines.
+          const m = atk && e.from === atk.from && e.to === atk.to ? atk
+            : a.kind === 'continue_battle' || a.kind === 'join_battle' ? marks.get(`attack:${e.from}>${e.to}`) : null;
+          if (m) {
+            if (m !== atk) touch(m, i, step);
+            m.attackerLosses += Number(e.attacker_losses) || 0;
+            m.defenderLosses += Number(e.defender_losses) || 0;
           }
           break;
+        }
         case 'conquered': {
           const m = marks.get(`attack:${e.from}>${e.to}`);
           if (m) m.conquered = true;

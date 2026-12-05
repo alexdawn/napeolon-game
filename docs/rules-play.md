@@ -27,8 +27,9 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
 - **Armies** are led by **marshals** (three per power, two for Britain). An army marches one
   province per march; most marshals march once a turn. Marching into an enemy province starts
   a **battle**.
-- **Garrisons** are the units not in an army. They can attack a neighbour (a **skirmish**) and
-  move one province a turn. A province you attack from keeps one unit behind.
+- **Garrisons** are the units not in an army. They can attack a neighbour (a **battle**, as an
+  army's) and move one province a turn. A province you attack from keeps one unit behind, and
+  a garrison that attacked and didn't take its target can't attack or move again that turn.
 - Click an army's tag (gold ring) to select it, then a green province to march or a red one to
   attack. Dragging a counter onto a target does the same.
 
@@ -53,14 +54,14 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
   | artillery | 2 | 2 |
 
 - Artillery fires a salvo before the first round. Losses are taken infantry first, cavalry last.
-- **Battles** (an army attacking) go round by round. After each round you **press on** or
-  **retreat**. Retreating costs a free round of enemy fire, then **pursuit**: each enemy
-  cavalry rolls two dice hitting on 3.
+- **Battles** (an army or a garrison attacking) go round by round. After each round you
+  **press on** or **retreat**. Retreating costs a free round of enemy fire, then **pursuit**:
+  each enemy cavalry rolls two dice hitting on 3. A garrison fights from where it stands; if it
+  wins, it moves in (at least its survivors, up to three, or as many as you choose).
 - **Marching to the guns:** before the fight, your other armies within reach may **join**
   (they fight from where they stand and can't move again this turn). The defender's armies
   nearby join automatically when it is in danger, and its armies retreat when the battle is
   lost.
-- **Skirmishes** (garrison attacks) are fought at once.
 - Win and you move in with every survivor. A marshal whose army is destroyed is captured
   (back in 3 turns) or killed (gone for good).
 
