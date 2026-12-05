@@ -58,6 +58,24 @@ fn the_preset_has_the_round_3_options_and_britain_three_marshals() {
     }
 }
 
+/// Preset round 4: infantry attack 2 (no support bonus), the marshal die, no Ottoman reform
+/// penalty (Russia's and the Janissary decay stay), and a difficulty label for every major.
+#[test]
+fn the_preset_has_the_round_4_battle_values_and_difficulty_labels() {
+    let s = game(1);
+    let u = &s.rules.units;
+    assert_eq!((u.infantry_attack, u.supported_attack, u.marshal_die), (2, 2, true));
+    let sc = s.scenario.as_ref().unwrap();
+    let (russia, ottomans) = (seat(&s, "Russia"), seat(&s, "Ottomans"));
+    assert!(sc.reform[russia as usize].is_some());
+    assert!(sc.reform[ottomans as usize].is_none());
+    assert!(sc.politics.decay[ottomans as usize].is_some(), "Janissary decay");
+    for (p, n) in sc.def.nations.iter().enumerate() {
+        assert_eq!(n.difficulty.is_some(), !s.is_minor(p as PlayerId), "{}", n.name);
+        assert_eq!(n.blurb.is_some(), n.difficulty.is_some());
+    }
+}
+
 #[test]
 fn a_counter_offer_is_answered_by_the_proposer() {
     let mut s = game(2);

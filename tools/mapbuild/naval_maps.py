@@ -428,6 +428,20 @@ ROOKIES = {
 }
 
 
+# Difficulty labels (preset round 4; docs/europe.md, "Difficulty labels"): how hard each major is
+# to win with against the agents, from its mean place score and outright win rate over the
+# 7-greedy and mixed fields (runs/preset4 g-p4 and m-p4), with a one-line reason for a start screen.
+DIFFICULTY = {
+    "France": ("normal", "The strongest army and the best marshals, but every neighbour is an enemy and few cities fall to it for good."),
+    "Britain": ("very_hard", "An island fortress with the strongest navy: almost never conquered, but with few cities in reach it almost never wins."),
+    "Austria": ("easy", "A rich heartland with fortress lines, three marshals and coalition treaties that keep its flanks quiet early."),
+    "Prussia": ("easy", "Compact and rich on the north German plain, neutral at first by treaty: the most frequent winner."),
+    "Russia": ("normal", "Vast, far from danger and rich in men, but slow: its reform costs a whole turn's income."),
+    "Spain": ("hard", "Far from the action and in decay: it must save 15 for a reform and rarely reaches enough cities to win."),
+    "Ottomans": ("normal", "A sprawling empire with room to grow, held back by Janissary decay and restless Balkan provinces."),
+}
+
+
 def _nation(name, colour, territories, marshals=(), ships=(), **extra):
     d = {"name": name, "colour": colour, "territories": territories}
     if marshals:
@@ -437,6 +451,8 @@ def _nation(name, colour, territories, marshals=(), ships=(), **extra):
     if ships:
         d["ships"] = [{"kind": k, "sea": z, "count": c} if c > 1 else {"kind": k, "sea": z} for k, z, c in ships]
     d.update(extra)
+    if name in DIFFICULTY:
+        d["difficulty"], d["blurb"] = DIFFICULTY[name]
     return d
 
 

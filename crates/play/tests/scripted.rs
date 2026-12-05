@@ -411,6 +411,33 @@ fn scenario_rules_on_top_of_a_preset() {
     assert!(play::session::parse_rules(Some(&json!({"preset": "napoleonic-europe", "scenario_rules": {"lenght": "total"}}))).is_err());
 }
 
+/// Difficulty labels (preset round 4): the start screen's scenario info lists each major with
+/// its difficulty and blurb, and a scenario session's seats carry their nation's.
+#[test]
+fn scenario_nations_carry_difficulty_labels() {
+    let app = App::new(root(), tmp_dir("difficulty"));
+    let maps = app.list_maps();
+    let eu = maps.iter().find(|m| m["file"] == "maps/europe-naval.json").unwrap();
+    let nations = eu["scenarios"][0]["nations"].as_array().unwrap();
+    assert_eq!(nations.len(), 7);
+    let labels = ["easy", "normal", "hard", "very_hard"];
+    for n in nations {
+        assert!(labels.contains(&n["difficulty"].as_str().unwrap()), "{n}");
+        assert!(!n["blurb"].as_str().unwrap().is_empty());
+    }
+    let britain = nations.iter().find(|n| n["nation"] == "Britain").unwrap();
+    assert_eq!(britain["difficulty_label"], "Very hard");
+    let req: NewGame = serde_json::from_value(json!({"map": "maps/europe-naval.json", "seed": 1,
+        "seats": (0..7).map(|i| if i == 1 { json!({"type": "human"}) } else { json!({"type": "ai", "spec": "greedy"}) }).collect::<Vec<_>>(),
+        "rules": {"preset": "napoleonic-europe"}})).unwrap();
+    let s = Session::start("d".into(), &root(), &req, None).unwrap();
+    assert_eq!(s.nations[1]["nation"], "Britain");
+    assert_eq!(s.nations[1]["difficulty"], "very_hard");
+    assert_eq!(s.nations[7]["minor"], true);
+    assert!(s.nations[7].get("difficulty").is_none());
+    s.abandon();
+}
+
 /// Abandoning stops the game thread: at a human prompt at once, and in an AI-only stretch at
 /// the next log line. The session then reports "abandoned" and takes no actions.
 #[test]

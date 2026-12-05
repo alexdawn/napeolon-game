@@ -118,10 +118,12 @@ fn reform_removes_the_penalty() {
     let mut s = game_with(|r| r.scenario_rules.reform_success = 1.0);
     let russia = seat(&s, "Russia");
     let ottomans = seat(&s, "Ottomans");
-    // Russia: 7 territories (3) + Russian Empire (5) - 2; Ottomans: 3 + 5 - 1.
+    // Russia: 7 territories (3) + Russian Empire (5) - 2; Ottomans: 3 + 5, no reform penalty
+    // since preset round 4 (and no decay without `nations.decay`).
     assert_eq!(s.reinforcement(russia), 6);
-    assert_eq!(s.reinforcement(ottomans), 7);
+    assert_eq!(s.reinforcement(ottomans), 8);
     assert!(s.reform_open(russia).is_some());
+    assert!(s.reform_open(ottomans).is_none());
     // Play to Russia's turn with the first legal non-attacking actions.
     let mut dice = RngDice::for_game(1);
     while s.current != russia {
@@ -284,7 +286,7 @@ fn trade_vp_counts_trade_zones() {
 fn risky_reform_can_fail_and_costs_scale() {
     let s = game_with(|r| r.scenario_rules.reform_cost_factor = 2.0);
     assert_eq!(s.reform_open(seat(&s, "Russia")).unwrap().cost, 12);
-    assert_eq!(s.reform_open(seat(&s, "Ottomans")).unwrap().cost, 8);
+    assert!(s.reform_open(seat(&s, "Ottomans")).is_none(), "no Ottoman reform penalty since preset round 4");
     let mut fails = 0;
     for seed in 0..40 {
         let mut s = game_with(|r| r.scenario_rules.reform_success = 0.5);
@@ -631,7 +633,7 @@ fn region_bonuses_can_be_switched_off() {
 #[test]
 fn province_income_pays_base_values_and_a_home_bonus() {
     let mut s = economy(|_| {});
-    let want = [("France", 10), ("Britain", 5 + 3), ("Austria", 7), ("Prussia", 8), ("Russia", 8 - 2), ("Spain", 5 + 1), ("Ottomans", 8 - 1)];
+    let want = [("France", 10), ("Britain", 5 + 3), ("Austria", 7), ("Prussia", 8), ("Russia", 8 - 2), ("Spain", 5 + 1), ("Ottomans", 8)];
     for (name, inc) in want {
         assert_eq!(s.reinforcement(seat(&s, name)), inc, "{name}");
     }
