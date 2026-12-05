@@ -122,6 +122,37 @@ pub struct NationDef {
     /// rebel seat named here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unrest: Option<UnrestDef>,
+    /// How hard the nation is to play well, for a start screen (preset round 4,
+    /// `docs/europe.md`, "Difficulty labels"): from its win rate and mean placement against the
+    /// agents. Data only; the engine doesn't use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty: Option<NationDifficulty>,
+    /// One line on why the nation plays as it does ("an island fortress with the strongest
+    /// navy"), shown with `difficulty`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blurb: Option<String>,
+}
+
+/// A nation's difficulty label (`NationDef::difficulty`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NationDifficulty {
+    Easy,
+    Normal,
+    Hard,
+    VeryHard,
+}
+
+impl NationDifficulty {
+    /// The label a UI shows ("Very hard").
+    pub fn label(self) -> &'static str {
+        match self {
+            NationDifficulty::Easy => "Easy",
+            NationDifficulty::Normal => "Normal",
+            NationDifficulty::Hard => "Hard",
+            NationDifficulty::VeryHard => "Very hard",
+        }
+    }
 }
 
 /// Domestic unrest (`docs/europe.md`, "Domestic unrest"). At the start of each of the nation's

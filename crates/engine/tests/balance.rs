@@ -170,8 +170,9 @@ fn scaled_income_pays_points_and_carries_the_rest() {
     let mut s = game_with(|r| r.scenario_rules.income_scale = 5);
     // Points: France 31 + 11 home x 2 = 53 -> 10 (3 carried); Britain 16 + 10 = 26 -> 5, + 3
     // trade; Austria 23 + 10 = 33 -> 6; Prussia 28 + 12 = 40 -> 8; Russia 26 + 14 = 40 -> 8,
-    // - 2 until reformed; Spain 16 + 12 = 28 -> 5, + 1 trade; Ottomans 27 + 16 = 43 -> 8, - 1.
-    let want = [("France", 10), ("Britain", 8), ("Austria", 6), ("Prussia", 8), ("Russia", 6), ("Spain", 6), ("Ottomans", 7)];
+    // - 2 until reformed; Spain 16 + 12 = 28 -> 5, + 1 trade; Ottomans 27 + 16 = 43 -> 8 (no reform penalty since
+    // preset round 4).
+    let want = [("France", 10), ("Britain", 8), ("Austria", 6), ("Prussia", 8), ("Russia", 6), ("Spain", 6), ("Ottomans", 8)];
     let france = seat(&s, "France");
     assert_eq!(s.pool, 10, "France's first turn has started");
     assert_eq!(s.income_carry[france as usize], 3);

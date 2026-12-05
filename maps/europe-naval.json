@@ -1660,7 +1660,9 @@
        "kind": "fleet",
        "sea": "Bay of Biscay"
       }
-     ]
+     ],
+     "difficulty": "normal",
+     "blurb": "The strongest army and the best marshals, but every neighbour is an enemy and few cities fall to it for good."
     },
     {
      "name": "Britain",
@@ -1725,7 +1727,9 @@
       "leader_rise": 1,
       "threshold": 6,
       "armies": 3
-     }
+     },
+     "difficulty": "very_hard",
+     "blurb": "An island fortress with the strongest navy: almost never conquered, but with few cities in reach it almost never wins."
     },
     {
      "name": "Austria",
@@ -1763,7 +1767,9 @@
       "Radetzky",
       "Klenau",
       "Hohenzollern"
-     ]
+     ],
+     "difficulty": "easy",
+     "blurb": "A rich heartland with fortress lines, three marshals and coalition treaties that keep its flanks quiet early."
     },
     {
      "name": "Prussia",
@@ -1802,7 +1808,9 @@
       "Rüchel",
       "Lestocq",
       "Tauentzien"
-     ]
+     ],
+     "difficulty": "easy",
+     "blurb": "Compact and rich on the north German plain, neutral at first by treaty: the most frequent winner."
     },
     {
      "name": "Russia",
@@ -1852,7 +1860,9 @@
      "reform": {
       "penalty": 2,
       "cost": 6
-     }
+     },
+     "difficulty": "normal",
+     "blurb": "Vast, far from danger and rich in men, but slow: its reform costs a whole turn's income."
     },
     {
      "name": "Spain",
@@ -1901,7 +1911,9 @@
        "kind": "fleet",
        "sea": "Western Mediterranean"
       }
-     ]
+     ],
+     "difficulty": "hard",
+     "blurb": "Far from the action and in decay: it must save 15 for a reform and rarely reaches enough cities to win."
     },
     {
      "name": "Ottomans",
@@ -1949,10 +1961,8 @@
        "sea": "Aegean Sea"
       }
      ],
-     "reform": {
-      "penalty": 1,
-      "cost": 4
-     }
+     "difficulty": "normal",
+     "blurb": "A sprawling empire with room to grow, held back by Janissary decay and restless Balkan provinces."
     },
     {
      "name": "Sweden",
