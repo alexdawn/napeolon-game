@@ -417,6 +417,17 @@ index).
   `strategy.gdextension`, a Windows preset.
 - Animation tweens; dice animation in the battle panel; defender prompts (engine gap).
 
+## Check status (2026-12-05, master merge + playtest 3, code at 21f85e0+checks fix)
+
+- `cargo test --release -p strategy-godot`: 25 pass (new: `texts_name_unit_types`,
+  `diplomacy_for_matches_the_prompt`).
+- `cargo test --release -p play`: all pass (stay marches checked in the diplomacy prompt test).
+- `tools/godot_check.sh`: 240 + 213 + 202 checks pass (the play check now includes
+  `playtest3_checks`; its count varies a little with the games).
+- `node --test viewer/test/`: 78 pass, 3 skipped.
+- `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true cargo test --release --workspace`: passes (new
+  engine tests `fire_by_type_matches_the_phase_hits`, `army_battle_rounds_log_their_phases`).
+
 ## Check status (2026-12-03, the diplomacy screen, at a23f6a7)
 
 - `cargo test --release -p strategy-godot`: 22 pass (new: board treaties against the engine in
