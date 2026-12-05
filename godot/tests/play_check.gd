@@ -695,6 +695,8 @@ func playtest3_checks(scene: Node, europe: Dictionary, runs_dir: String) -> void
 	scene.set_log_filter("battles", true)
 	# News: the play scene's stack matches the lines shown.
 	var ref := NewsStack.new()
+	ref.cities = scene._cities
+	ref.minors = scene._minors
 	ref.reset(scene.session.state(0).alive)
 	for k in range(1, scene.shown + 1):
 		ref.feed(scene.session.line(k), k, false)
@@ -729,6 +731,9 @@ func playtest3_checks(scene: Node, europe: Dictionary, runs_dir: String) -> void
 	scene.abandon()
 	# P7. The replay viewer: the side panel ends at the bottom bar, the chart is not hidden,
 	# eliminated factions leave the table, news follows the position.
+	# A desktop-sized window (headless defaults to a tiny one).
+	var old_size := root.size
+	root.size = Vector2i(1600, 900)
 	var rv: Node = load("res://scenes/replay.tscn").instantiate()
 	root.add_child(rv)
 	await process_frame
@@ -751,6 +756,7 @@ func playtest3_checks(scene: Node, europe: Dictionary, runs_dir: String) -> void
 	rv.seek(0)
 	check(rv.news.shown_items().is_empty(), "replay: no news at the start")
 	rv.queue_free()
+	root.size = old_size
 	await process_frame
 
 
