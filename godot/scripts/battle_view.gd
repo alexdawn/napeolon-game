@@ -134,7 +134,7 @@ static func _label(size: int, colour: Color, align: HorizontalAlignment, h: floa
 
 
 ## Show a battle. `info`: {key, title, sub, odds (percent, or -1), sides: [{head, rows:
-## [[name, units, note]], total, kinds ([inf, cav, art] shown with icons, or a text), walls}] × 2, rounds: [[attacker lost, defender lost]],
+## [[name, units, note]], total, kinds ([inf, cav, art] shown with icons, or a text), walls}] × 2, rounds: [[attacker lost, defender lost, attacker kinds?, defender kinds?]],
 ## loss_colours: [Color, Color] (each side's losses), heads: [String, String], note,
 ## title_colour?}. Rounds beyond those shown before (same key) animate.
 func show_battle(info: Dictionary) -> void:
@@ -174,14 +174,16 @@ func show_battle(info: Dictionary) -> void:
 		var r: Array = rounds[i]
 		var lab := _cell("Round %d" % (i + 1), 110.0, DIM)
 		rounds_grid.add_child(lab)
-		var a := _cell(str(int(r[0])), 220.0, lc[0])
-		var d := _cell(str(int(r[1])), 220.0, lc[1])
+		var ta := loss_text(int(r[0]), r[2] if r.size() > 2 else null)
+		var td := loss_text(int(r[1]), r[3] if r.size() > 3 else null)
+		var a := _cell(ta, 220.0, lc[0])
+		var d := _cell(td, 220.0, lc[1])
 		rounds_grid.add_child(a)
 		rounds_grid.add_child(d)
 		if i >= start and pace > 0.0:
 			var delay := pace * (i - start)
-			_animate_cell(a, int(r[0]), delay, lc[0])
-			_animate_cell(d, int(r[1]), delay, lc[1])
+			_animate_cell(a, int(r[0]), delay, lc[0], ta)
+			_animate_cell(d, int(r[1]), delay, lc[1], td)
 			_animate_row_label(lab, delay)
 	_show_dice(info, rounds.size() > start and start >= 0, heads)
 	_rounds_shown = rounds.size()
@@ -308,8 +310,26 @@ func _set_total(i: int, v: int) -> void:
 		tw2.tween_property(l, "modulate", Color.WHITE, 0.6)
 
 
-## A new round's number: hidden, then counts up from 0 with a pop and a flash.
-func _animate_cell(l: Label, v: int, delay: float, colour: Color) -> void:
+## A round's losses: "3" without unit types; with them "2 infantry, 1 cavalry" (short names
+## when all three types are hit; playtest 3).
+static func loss_text(n: int, kinds) -> String:
+	if kinds == null or not (kinds is Array) or n == 0:
+		return str(n)
+	var full := ["infantry", "cavalry", "artillery"]
+	var short := ["inf", "cav", "art"]
+	var parts := PackedStringArray()
+	var types := 0
+	for k in 3:
+		types += int(int(kinds[k]) > 0)
+	for k in 3:
+		if int(kinds[k]) > 0:
+			parts.append("%d %s" % [int(kinds[k]), full[k] if types < 3 else short[k]])
+	return ", ".join(parts)
+
+
+## A new round's number: hidden, then counts up from 0 with a pop and a flash; ends on
+## `final` (the losses by type) when given.
+func _animate_cell(l: Label, v: int, delay: float, colour: Color, final := "") -> void:
 	l.text = "0"
 	l.modulate = Color(1, 1, 1, 0)
 	l.pivot_offset = Vector2(l.custom_minimum_size.x * 0.5, ROW_H * 0.5)
@@ -320,6 +340,8 @@ func _animate_cell(l: Label, v: int, delay: float, colour: Color) -> void:
 	tw.parallel().tween_property(l, "scale", Vector2(1.7, 1.7), 0.08)
 	tw.tween_method(func(x: float): l.text = str(roundi(x)), 0.0, float(v), maxf(0.15, pace * 0.6))
 	tw.parallel().tween_property(l, "scale", Vector2.ONE, maxf(0.2, pace * 0.7)).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	if final != "" and final != str(v):
+		tw.tween_callback(func(): l.text = final)
 	tw.tween_property(l, "modulate", Color.WHITE, 0.3)
 	if v > 0:
 		l.add_theme_color_override("font_color", colour)

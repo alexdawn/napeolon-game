@@ -148,7 +148,6 @@ var value_legend_lo: Label
 var value_legend_hi: Label
 var levelup_layer: Control  ## the level-up window (playtest 2)
 var levelup_box: VBoxContainer
-var _levelup_later := {}  ## "seat:turn" -> true: "Decide later" pressed
 var show_ai_battles := true  ## other seats' battles play back in the modal
 var _watch_hold := 0.0  ## seconds the playback waits for a watched battle
 var _watch_close := false  ## close the watched battle when the wait is over
@@ -166,6 +165,15 @@ var respond_label: Label
 var respond_detail: Label
 var respond_box: HBoxContainer
 var _last_action := {}  ## the action of the last line shown (hot-seat cover texts)
+## Playtest 3: the log filter. Every line shown is kept in `_entries` ({md, text, seat, colour,
+## tooltip, cats}); the list shows those whose categories are on (or all with "All").
+const LOG_CATS := [["battles", "Battles", "Battles between marshals"], ["territory", "Territory", "Provinces changing hands (conquests, revolts, uprisings, liberation)"],
+	["marshals", "Marshals", "Marshals killed or captured"], ["defeats", "Defeats", "Factions defeated"],
+	["diplomacy", "Diplomacy", "Offers, treaties signed and broken, subsidies, guests sent home"]]
+var log_filter := {"all": false, "battles": true, "territory": true, "marshals": true, "defeats": true, "diplomacy": true}
+var _entries: Array = []
+var log_filter_box: HBoxContainer
+var news: NewsStack
 
 
 func _ready() -> void:
@@ -240,12 +248,17 @@ func _begin(s: GameSession) -> String:
 	_ui_prompt_id = -2
 	saved_steps = -1
 	watching = humans.is_empty()
+	if skip_btn != null:
+		skip_btn.visible = not watching
 	battle_track = {}
+	_clear(battle_box)
 	battle_layer.visible = false
 	menu_layer.visible = false
 	_end_armed = false
 	_drag_from = -1
 	log_list.clear()
+	_entries.clear()
+	news.reset([])
 	result_box.visible = false
 	cover.visible = false
 	var md := MapData.load(s.map_path(), "")
@@ -321,6 +334,9 @@ func _setup_board() -> void:
 	set_income(income_on)
 	_build_legend()
 	_draw_position(0)
+	news.cities = _cities
+	news.minors = _minors
+	news.reset(state.get("alive", []))
 	# Minor powers don't count as players (playtest).
 	status.text = "%s · %s · %d players%s · log %s" % [data.get_name(), hd.ruleset, majors,
 		" + %d minors" % _minors.size() if not _minors.is_empty() else "", session.log_file()]
@@ -387,16 +403,31 @@ func _update_value_layer() -> void:
 		var g := _gradient(INCOME_GRADIENT)
 		var r := view.set_value_layer(_income, g)
 		_show_value_legend("Province points (%d make 1)" % int(_hd.income_scale) if SI.scaled(_hd) else "Province income", g, r)
+		view.badges.set_layer(_income, false)
 	elif forage_on and not _forage.is_empty():
+		# Playtest 3: supply = forage available minus the units there; shortfalls in red.
 		var g := _gradient(FORAGE_GRADIENT)
+		var sup := supply_values()
 		var f := PackedInt32Array()
-		for v in _forage:
-			f.append(mini(v, 12))
+		for v in sup:
+			f.append(clampi(v, -6, 6))
 		var r := view.set_value_layer(f, g)
-		_show_value_legend("Forage (units fed)", g, r)
+		_show_value_legend("Supply: forage − units (red: short)", g, r)
+		view.badges.set_layer(sup, true)
 	else:
 		view.set_value_layer(PackedInt32Array(), null)
 		value_legend.visible = false
+		view.badges.set_layer(PackedInt32Array())
+
+
+## Supply per territory: the units its forage feeds (armies' trains included) minus the units
+## on it; negative where units go hungry and take attrition.
+func supply_values() -> PackedInt32Array:
+	var out := PackedInt32Array()
+	var armies: PackedInt32Array = state.get("armies", PackedInt32Array())
+	for t in mini(armies.size(), _forage.size()):
+		out.append(_forage[t] - armies[t])
+	return out
 
 
 func _show_value_legend(title: String, g: Gradient, r: Vector2i) -> void:
@@ -527,14 +558,13 @@ func advance(delta: float) -> void:
 func show_line(k: int) -> void:
 	var l := session.line(k)
 	_last_action = l.get("action", {}) if l.get("action") is Dictionary else {}
-	var i := log_list.add_item(str(l.text), _seat_icon(int(l.player)))
-	log_list.set_item_metadata(i, {"k": k})
-	if _is_battle_line(l):
-		log_list.set_item_custom_fg_color(i, Color("#f2c46b"))
-	log_list.select(i)
-	# Follow the newest line (deferred: the list lays out the new item first).
-	log_list.ensure_current_is_visible.call_deferred()
+	var entry := {"md": {"k": k}, "text": str(l.text), "seat": int(l.player), "cats": line_cats(l),
+		"colour": Color("#f2c46b") if _is_battle_line(l) else null}
+	_entries.append(entry)
+	if _log_passes(entry.cats):
+		_add_log_item(entry)
 	line_label.text = str(l.text)
+	news.feed(l, k)
 	for e in l.get("events", []):
 		if str(e.get("kind", "")) == "turn_started":
 			_drawn[int(e.get("player", -1))] = int(e.get("treasury", 0)) if e.get("treasury") != null else 0
@@ -567,6 +597,24 @@ func _collapse_battle_log() -> void:
 	var ks: Array = battle_track.get("lines", [])
 	if ks.size() < 2:
 		return
+	# The entries: the battle's lines become one summary (their categories together).
+	var at := -1
+	var cats := []
+	for j in range(_entries.size() - 1, -1, -1):
+		var md: Dictionary = _entries[j].md
+		if md.has("k") and ks.has(int(md.k)):
+			for c in _entries[j].cats:
+				if not cats.has(c):
+					cats.append(c)
+			_entries.remove_at(j)
+			at = j
+	var summary := {"md": {"summary": true, "ks": ks.duplicate(), "expanded": false}, "text": _battle_summary_text(),
+		"seat": int(battle_track.get("attacker", -1)), "cats": cats, "colour": Color("#f2c46b"), "tooltip": "Click to show the battle's lines"}
+	if at >= 0:
+		_entries.insert(at, summary)
+	if not log_filter.all:
+		_rebuild_log()
+		return
 	var first := -1
 	for i in range(log_list.item_count - 1, -1, -1):
 		var md = log_list.get_item_metadata(i)
@@ -575,14 +623,7 @@ func _collapse_battle_log() -> void:
 			first = i
 	if first < 0:
 		return
-	var rounds: Array = battle_track.get("rounds", [])
-	var la := 0
-	var ld := 0
-	for r in rounds:
-		la += int(r[0])
-		ld += int(r[1])
-	var head: String = _result_head()[0]
-	var text := "▸ ⚔ %s · %d round%s, losses %d / %d" % [head, rounds.size(), "" if rounds.size() == 1 else "s", la, ld]
+	var text := _battle_summary_text()
 	var i := log_list.add_item(text, _seat_icon(int(battle_track.get("attacker", -1))))
 	log_list.set_item_metadata(i, {"summary": true, "ks": ks.duplicate(), "expanded": false})
 	log_list.set_item_custom_fg_color(i, Color("#f2c46b"))
@@ -590,6 +631,105 @@ func _collapse_battle_log() -> void:
 	log_list.move_item(i, first)
 	log_list.select(first)
 	log_list.ensure_current_is_visible.call_deferred()
+
+
+func _battle_summary_text() -> String:
+	var rounds: Array = battle_track.get("rounds", [])
+	var la := 0
+	var ld := 0
+	for r in rounds:
+		la += int(r[0])
+		ld += int(r[1])
+	var head: String = _result_head()[0]
+	return "▸ ⚔ %s · %d round%s, losses %d / %d" % [head, rounds.size(), "" if rounds.size() == 1 else "s", la, ld]
+
+
+## Playtest 3: a line's log categories (for the filter): battles between marshals, territory
+## changes, marshals killed or captured, factions defeated, diplomacy.
+static func line_cats(l: Dictionary) -> Array:
+	var out := []
+	for e in l.get("events", []):
+		var c := ""
+		match str(e.get("kind", "")):
+			"army_battle":
+				if e.get("attacker") != null and e.get("defender") != null:
+					c = "battles"
+			"conquered", "revolt", "liberated":
+				c = "territory"
+			"uprising":
+				c = "territory" if bool(e.get("taken", false)) else ""
+			"landed":
+				c = "territory" if bool(e.get("conquered", false)) else ""
+			"marshal_lost":
+				c = "marshals"
+			"eliminated":
+				c = "defeats"
+			"offer_made", "offer_answered", "treaty_broken", "subsidy", "army_expelled", "overstay":
+				c = "diplomacy"
+		if c != "" and not out.has(c):
+			out.append(c)
+	var ak := str((l.get("action", {}) as Dictionary).get("kind", "")) if l.get("action") is Dictionary else ""
+	if ak in ["offer", "respond", "break_treaty", "subsidy"] and not out.has("diplomacy"):
+		out.append("diplomacy")
+	return out
+
+
+func _log_passes(cats: Array) -> bool:
+	if log_filter.all:
+		return true
+	for c in cats:
+		if log_filter.get(c, false):
+			return true
+	return false
+
+
+func _add_log_item(entry: Dictionary, follow := true) -> void:
+	var i := log_list.add_item(str(entry.text), _seat_icon(int(entry.seat)))
+	log_list.set_item_metadata(i, (entry.md as Dictionary).duplicate())
+	if entry.get("colour") != null:
+		log_list.set_item_custom_fg_color(i, entry.colour)
+	if entry.has("tooltip"):
+		log_list.set_item_tooltip(i, str(entry.tooltip))
+	if follow:
+		log_list.select(i)
+		# Follow the newest line (deferred: the list lays out the new item first).
+		log_list.ensure_current_is_visible.call_deferred()
+
+
+## The log list again from the entries, for the current filter.
+func _rebuild_log() -> void:
+	log_list.clear()
+	for e in _entries:
+		if _log_passes(e.cats):
+			var md: Dictionary = e.md
+			if md.get("summary", false):
+				md.expanded = false
+			_add_log_item(e, false)
+	if log_list.item_count > 0:
+		log_list.select(log_list.item_count - 1)
+		log_list.ensure_current_is_visible.call_deferred()
+
+
+## Turn a filter toggle on or off ("all": every line).
+func set_log_filter(cat: String, on: bool) -> void:
+	log_filter[cat] = on
+	if cat != "all" and on:
+		log_filter.all = false
+	_sync_filter_buttons()
+	_rebuild_log()
+
+
+func _sync_filter_buttons() -> void:
+	if log_filter_box == null:
+		return
+	for b in log_filter_box.get_children():
+		if b is Button:
+			(b as Button).set_pressed_no_signal(bool(log_filter.get(str(b.get_meta("cat", "")), false)))
+
+
+## Lines the log would show with the filter (for tests).
+func log_shown_count() -> int:
+	return log_list.item_count
 
 
 ## Expand or fold a battle summary in the log.
@@ -619,12 +759,9 @@ func _on_log_clicked(index: int, _at: Vector2, _button: int) -> void:
 ## Lines the log shows (a folded battle counts its lines).
 func log_line_count() -> int:
 	var n := 0
-	for i in log_list.item_count:
-		var md = log_list.get_item_metadata(i)
-		if md is Dictionary and md.get("summary", false):
-			n += 0 if md.expanded else (md.ks as Array).size()
-		else:
-			n += 1
+	for e in _entries:
+		var md: Dictionary = e.md
+		n += (md.ks as Array).size() if md.get("summary", false) else 1
 	return n
 
 
@@ -665,6 +802,14 @@ func _draw_position(p: int) -> void:
 		if income_on:
 			view.badges.set_income(_income)
 			_update_value_layer()
+	# Forage as of the lines received (the prompt's is only fresh on the human's turn).
+	var fnow: PackedInt32Array = session.forage_now()
+	if not fnow.is_empty() and fnow != _forage:
+		_forage = fnow
+		if forage_on:
+			view.badges.set_forage(_forage)
+	if forage_on:
+		_update_value_layer()
 	_update_treaties()
 	_update_piece_marks()
 	_update_legend()
@@ -688,9 +833,12 @@ func _update_piece_marks() -> void:
 	var armies: PackedInt32Array = state.get("armies", PackedInt32Array())
 	if not _forage.is_empty():
 		for t in mini(owner.size(), _forage.size()):
-			if is_human(owner[t]) and armies[t] > _forage[t]:
+			# The human's territories (every seat's when watching after a surrender).
+			if (is_human(owner[t]) or humans.is_empty()) and armies[t] > _forage[t]:
 				warn[t] = true
 	view.badges.set_warnings(warn)
+	# Playtest 3: a skull and crossbones where units take attrition, besides the glow.
+	view.badges.set_skulls(warn)
 	var dim := {}
 	var spent := {}
 	if can_act() and str(prompt.phase) == "attack" and prompt.get("marches") != null:
@@ -1985,7 +2133,9 @@ func _track_battle(l: Dictionary) -> bool:
 		match str(e.kind):
 			"battle":
 				if int(e.get("to", -1)) == int(bt.to):
-					(bt.rounds as Array).append([int(e.attacker_losses), int(e.defender_losses)])
+					var bu0 = e.get("by_unit")
+					(bt.rounds as Array).append([int(e.attacker_losses), int(e.defender_losses)]
+						+ ([bu0.attacker, bu0.defender] if bu0 != null else []))
 					# The round's dice: the engine's phases, or dice consistent with the losses.
 					var ph: Array = e.get("phases", [])
 					if ph.is_empty():
@@ -2322,11 +2472,18 @@ func _close_watch() -> void:
 ## Watch-mode controls under the buttons: skip the AI's battles, or stop showing them.
 func _battle_extra(on: bool) -> void:
 	battle_view.extra.visible = on
+	# Watching after a surrender there is no turn of yours to skip to (playtest 3).
+	var sk := battle_view.extra.get_node_or_null("SkipTurn")
+	if sk != null:
+		sk.visible = not watching
 	if not on or battle_view.extra.get_child_count() > 0:
 		return
-	battle_view.extra.add_child(_button("Skip to my turn (S)", func():
+	var skb := _button("Skip to my turn (S)", func():
 		skipping = true
-		_close_watch(), "Play the rest of the AI moves at once"))
+		_close_watch(), "Play the rest of the AI moves at once")
+	skb.name = "SkipTurn"
+	skb.visible = not watching
+	battle_view.extra.add_child(skb)
 	var cb := CheckBox.new()
 	cb.text = "Show AI battles"
 	cb.button_pressed = show_ai_battles
@@ -2492,11 +2649,10 @@ func _prompt_level_ups(p: Dictionary) -> void:
 
 
 ## Playtest 2: a level-up opens a window (so it isn't missed): each marshal's choice with
-## what it does; "Decide later" leaves the choice in the side panel for the rest of the turn.
+## what it does. Playtest 3: no "Decide later"; the window stays until every choice is made.
 func _show_levelup_modal(p: Dictionary) -> void:
 	var lus: Array = p.get("level_ups", [])
-	var key := "%d:%d" % [int(p.seat), int(p.turn)]
-	if lus.is_empty() or _levelup_later.has(key) or battle_layer.visible:
+	if lus.is_empty() or battle_layer.visible:
 		levelup_layer.visible = false
 		return
 	_clear(levelup_box)
@@ -2535,10 +2691,12 @@ func _show_levelup_modal(p: Dictionary) -> void:
 			b.custom_minimum_size = Vector2(200, 64)
 			b.name = "LevelUp_" + skill
 			row.add_child(b)
-	var later := _button("Decide later", func():
-		_levelup_later[key] = true
-		levelup_layer.visible = false, "Close this window; the choice stays in the side panel this turn")
-	levelup_box.add_child(later)
+	var must := Label.new()
+	must.text = "The choice is made now."
+	must.add_theme_font_size_override("font_size", 13)
+	must.add_theme_color_override("font_color", Color(0.75, 0.72, 0.64))
+	must.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	levelup_box.add_child(must)
 	levelup_layer.visible = true
 
 
@@ -2891,7 +3049,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_ENTER, KEY_KP_ENTER:
 			confirm()
 		KEY_S:
-			skipping = true
+			skipping = not watching
 		KEY_T:
 			view.trail.visible_trail = not view.trail.visible_trail
 			view.trail.queue_redraw()
@@ -3030,7 +3188,9 @@ func province_lines(t: int) -> PackedStringArray:
 			lines.append("⚖ " + why)
 	if t < _forage.size():
 		var over: bool = state.armies[t] > _forage[t] and is_human(o)
-		lines.append("Forage: feeds %d%s" % [_forage[t], " (over the limit: attrition)" if over else ""])
+		var sup := _forage[t] - int(state.armies[t])
+		lines.append("Supply: %s (feeds %d, %d units here)%s" % ["+%d" % sup if sup >= 0 else "−%d" % -sup, _forage[t], int(state.armies[t]),
+			" · short: attrition at turn end" if over else ""])
 	var seas := data.territory_seas(t)
 	if not seas.is_empty():
 		var sn := PackedStringArray()
@@ -3132,8 +3292,9 @@ func _update_legend() -> void:
 			k += 1
 		if _has_vp and k < row.size():
 			(row[k] as Label).text = str(state.vp[s])
-		# Seats with nothing on the board (scenario rebels before they rise) are hidden.
-		var present: bool = int(state.territories[s]) > 0 or int(state.army_totals[s]) > 0 or is_human(s)
+		# Seats with nothing on the board (scenario rebels before they rise) and eliminated
+		# factions are hidden (playtest 3); an eliminated human stays, greyed.
+		var present: bool = alive and (int(state.territories[s]) > 0 or int(state.army_totals[s]) > 0) or is_human(s)
 		for c in row:
 			c.modulate = Color(1, 1, 1, 1.0 if alive else 0.4)
 			c.visible = present
@@ -3178,7 +3339,7 @@ func _build_ui() -> void:
 	row.add_child(speed_pick)
 	skip_btn = _button("Skip to my turn (S)", func(): skipping = true)
 	row.add_child(skip_btn)
-	row.add_child(_button("Forage (G)", func(): set_forage(not forage_on), "Armies each territory can feed (Napoleonic rules)"))
+	row.add_child(_button("Supply (G)", func(): set_forage(not forage_on), "Supply: units each territory can feed minus the units there (Napoleonic rules); red where they go hungry"))
 	row.add_child(_button("Income (I)", func(): set_income(not income_on), "Each province's income (scenario maps)"))
 	row.add_child(_button("Rules (H)", show_rules))
 	diplo_btn = _button("Diplomacy (D)", toggle_diplomacy, "Treaties, relations, offers, subsidies (scenario games)")
@@ -3247,6 +3408,23 @@ func _build_ui() -> void:
 	hand_box = VBoxContainer.new()
 	col.add_child(hand_box)
 	col.add_child(HSeparator.new())
+	# Playtest 3: log filter toggles (default: the important lines).
+	log_filter_box = HBoxContainer.new()
+	log_filter_box.add_theme_constant_override("separation", 2)
+	col.add_child(log_filter_box)
+	for spec in [["all", "All", "Every line"]] + LOG_CATS:
+		var fb := Button.new()
+		fb.text = spec[1]
+		fb.toggle_mode = true
+		fb.tooltip_text = spec[2]
+		fb.focus_mode = Control.FOCUS_NONE
+		fb.add_theme_font_size_override("font_size", 11)
+		fb.set_meta("cat", spec[0])
+		fb.name = "Log_" + spec[0]
+		var cat: String = spec[0]
+		fb.toggled.connect(func(on: bool): set_log_filter(cat, on))
+		log_filter_box.add_child(fb)
+	_sync_filter_buttons()
 	log_list = ItemList.new()
 	log_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	log_list.add_theme_font_size_override("font_size", 13)
@@ -3292,6 +3470,15 @@ func _build_ui() -> void:
 	epad.add_child(end_btn)
 
 	_build_value_legend(ui)
+	# Playtest 3: the news stack at the map's left edge (over the map, under the modals).
+	news = NewsStack.new()
+	news.name = "News"
+	news.offset_right = -PANEL_W
+	news.offset_bottom = -BOTTOM_H
+	news.nation = nation_name
+	news.terr = func(t: int) -> String: return data.territory_name(t) if data != null else str(t)
+	news.colour = seat_colour
+	ui.add_child(news)
 	_build_battle_modal(ui)
 	_build_levelup_modal()
 	_build_menu_modal()

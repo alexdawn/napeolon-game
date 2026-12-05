@@ -80,6 +80,16 @@ pub struct Client {
     pub error: Option<String>,
     /// Actions replayed from the forked log (0 for a new game).
     pub prefix: usize,
+    /// The full log on disk (with the seed), for `state_now`.
+    pub log: PathBuf,
+    /// `diplomacy_for`'s last answer: (action lines, seat, value).
+    dip_cache: Option<(usize, i64, Value)>,
+    /// The engine's state, kept in step with the lines received (the seed stays here, never
+    /// in what GDScript gets): views of seats whose prompt isn't live (diplomacy after a
+    /// surrender, supply during other turns). None until the setup line, or if it fell out of
+    /// step (then `state_now` reads the log on disk).
+    shadow: Option<(engine::GameState, engine::RngDice)>,
+    seed: Option<u64>,
 }
 
 impl Client {
@@ -88,9 +98,9 @@ impl Client {
         let map = Arc::new(Map::load(&map_path).map_err(|e| format!("map: {e}"))?);
         let log = new_log_path(runs_dir);
         let id = log.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let session = Session::start(id, root, req, Some(log)).map_err(|e| e.to_string())?;
+        let session = Session::start(id, root, req, Some(log.clone())).map_err(|e| e.to_string())?;
         let prefix = req.fork.as_ref().map_or(0, |f| f.actions);
-        Ok(Client { session, map, map_path, replay: None, header: None, since: 0, error: None, prefix })
+        Ok(Client { session, map, map_path, replay: None, header: None, since: 0, error: None, prefix, log, dip_cache: None, shadow: None, seed: None })
     }
 
     /// Take the lines the session has published since the last call. Returns how many action
@@ -100,7 +110,11 @@ impl Client {
         self.since = snap.total;
         let before = self.replay.as_ref().map_or(0, |r| r.len());
         for (i, l) in snap.lines.into_iter().enumerate() {
+            if l.get("type").and_then(Value::as_str) == Some("header") {
+                self.seed = l.get("seed").and_then(Value::as_u64);
+            }
             let l = client_line(l);
+            self.shadow_line(&l);
             match l.get("type").and_then(Value::as_str) {
                 Some("header") => self.header = Some(l),
                 Some("setup") => match &self.header {
@@ -119,6 +133,99 @@ impl Client {
         }
         self.replay.as_ref().map_or(0, |r| r.len()) - before
     }
+}
+
+impl Client {
+    /// Keep the shadow state in step: the setup line creates it, action lines apply.
+    fn shadow_line(&mut self, l: &Value) {
+        match l.get("type").and_then(Value::as_str) {
+            Some("setup") => {
+                self.shadow = (|| {
+                    let h = self.header.as_ref()?;
+                    let seed = self.seed?;
+                    let rules: engine::RulesConfig = serde_json::from_value(h.get("rules")?.clone()).ok()?;
+                    let np = h.get("players")?.as_array()?.len() as u8;
+                    Some((engine::GameState::new(self.map.clone(), Arc::new(rules), np, seed), engine::RngDice::for_game(seed)))
+                })();
+            }
+            Some("action") => {
+                let ok = self.shadow.as_mut().is_some_and(|(st, dice)| {
+                    serde_json::from_value::<Action>(l["action"].clone()).ok().is_some_and(|a| st.apply(a, dice, &mut ()).is_ok())
+                });
+                if !ok {
+                    self.shadow = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The game state now: the shadow state, or rebuilt from the full log on disk (its seed
+    /// and actions; a line still being written is skipped).
+    pub fn state_now(&self) -> Result<engine::GameState, String> {
+        if let Some((st, _)) = &self.shadow {
+            return Ok(st.clone());
+        }
+        let text = std::fs::read_to_string(&self.log).map_err(|e| format!("{}: {e}", self.log.display()))?;
+        state_from_log(&text, self.map.clone())
+    }
+
+    /// Forage limits per territory now (the units each feeds, armies' trains included), as the
+    /// prompt's `forage`; empty without the forage rules.
+    pub fn forage_now(&self) -> Vec<u32> {
+        let Some((st, _)) = &self.shadow else { return Vec::new() };
+        if !st.rules.forage.enabled {
+            return Vec::new();
+        }
+        (0..st.map.num_territories() as engine::TerritoryId).map(|t| st.forage_limit(t).min(999)).collect()
+    }
+
+    /// The `diplomacy` block of the prompt `seat` would get now (null without the diplomacy
+    /// rules), cached per number of lines received.
+    pub fn diplomacy_for(&mut self, seat: i64) -> Result<Value, String> {
+        let n = self.replay.as_ref().map_or(0, |r| r.len());
+        if let Some((k, s, v)) = &self.dip_cache {
+            if *k == n && *s == seat {
+                return Ok(v.clone());
+            }
+        }
+        let owned;
+        let st = match &self.shadow {
+            Some((st, _)) => st,
+            None => {
+                owned = self.state_now()?;
+                &owned
+            }
+        };
+        if seat < 0 || seat as usize >= st.num_players as usize {
+            return Err(format!("no seat {seat}"));
+        }
+        let p = play::prompt::Prompt::new(st, seat as engine::PlayerId);
+        let v = p.diplomacy.as_ref().map(|d| serde_json::to_value(d).unwrap_or(Value::Null)).unwrap_or(Value::Null);
+        self.dip_cache = Some((n, seat, v.clone()));
+        Ok(v)
+    }
+}
+
+/// Re-simulate a log's text (header with seed and rules, setup, action lines) into the game
+/// state after its last complete action line.
+pub fn state_from_log(text: &str, map: Arc<Map>) -> Result<engine::GameState, String> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let header: Value = serde_json::from_str(lines.next().ok_or("empty log")?).map_err(|e| e.to_string())?;
+    let seed = header["seed"].as_u64().ok_or("no seed")?;
+    let rules: engine::RulesConfig = serde_json::from_value(header.get("rules").cloned().ok_or("no rules")?).map_err(|e| format!("rules: {e}"))?;
+    let np = header["players"].as_array().ok_or("no players")?.len() as u8;
+    let mut state = engine::GameState::new(map, Arc::new(rules), np, seed);
+    let mut dice = engine::RngDice::for_game(seed);
+    for l in lines {
+        let Ok(v) = serde_json::from_str::<Value>(l) else { break };
+        if v.get("type").and_then(Value::as_str) != Some("action") {
+            continue;
+        }
+        let a: Action = serde_json::from_value(v["action"].clone()).map_err(|e| format!("action: {e}"))?;
+        state.apply(a, &mut dice, &mut ()).map_err(|e| format!("seq {}: {e:?}", v["seq"]))?;
+    }
+    Ok(state)
 }
 
 fn new_log_path(runs_dir: &Path) -> PathBuf {
@@ -289,6 +396,31 @@ impl GameSession {
             Ok(Err(e)) => GString::from(e.as_str()),
             Err(p) => GString::from(format!("panic: {}", panic_text(p)).as_str()),
         }
+    }
+
+    /// The `diplomacy` block of the prompt `seat` would get now (Dictionary), rebuilt from the
+    /// game so far: for the diplomacy screen outside that seat's turn, and when watching after
+    /// a surrender (current friendliness, only living powers). Null without the diplomacy
+    /// rules or on an error.
+    #[func]
+    fn diplomacy_for(&mut self, seat: i64) -> Variant {
+        let Some(c) = &mut self.client else { return Variant::nil() };
+        match catch_unwind(AssertUnwindSafe(|| c.diplomacy_for(seat))) {
+            Ok(Ok(v)) => json_to_variant(&v),
+            Ok(Err(e)) => {
+                godot_warn!("diplomacy_for({seat}): {e}");
+                Variant::nil()
+            }
+            Err(_) => Variant::nil(),
+        }
+    }
+
+    /// Forage limits per territory as of the lines received (what the prompt's `forage` says
+    /// on the human's turn), for the supply layer and attrition marks at any time; empty
+    /// without the forage rules.
+    #[func]
+    fn forage_now(&self) -> PackedInt32Array {
+        self.client.as_ref().map(|c| c.forage_now().into_iter().map(|x| x as i32).collect()).unwrap_or_default()
     }
 
     /// Stop the game (the thread ends at its next line or human prompt). The log so far stays
@@ -522,6 +654,54 @@ mod tests {
         }
         let disk = std::fs::read_to_string(&file).unwrap();
         assert!(disk.contains("\"seed\":3"));
+        let _ = std::fs::remove_dir_all(&runs);
+    }
+
+    /// Europe with diplomacy: at each human prompt, `diplomacy_for` (the state rebuilt from the
+    /// log on disk) gives the prompt's own diplomacy block, and for an AI seat it lists only
+    /// living majors.
+    #[test]
+    fn diplomacy_for_matches_the_prompt() {
+        let root = root();
+        let runs = std::env::temp_dir().join(format!("godot-dip-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&runs);
+        let mut seats = vec![json!({"type": "human", "name": "Ann"})];
+        for _ in 0..6 {
+            seats.push(json!({"type": "ai", "spec": "greedy"}));
+        }
+        let req: NewGame = serde_json::from_value(json!({"map": "maps/europe-naval.json", "seed": 5,
+            "rules": {"preset": "napoleonic-europe"}, "seats": seats}))
+        .unwrap();
+        let mut c = Client::start(&root, &runs, &req).unwrap();
+        let mut rng = Rng::new(4);
+        let t0 = Instant::now();
+        let mut checked = 0;
+        while checked < 6 {
+            c.pull();
+            let snap = c.session.snapshot(c.since, None);
+            assert!(!snap.finished, "{:?}", snap.error);
+            if let Some(p) = snap.prompt.filter(|_| snap.total == c.since) {
+                // The log on disk is flushed line by line; wait until it holds every line.
+                let want = serde_json::to_value(p.diplomacy.as_ref().unwrap()).unwrap();
+                let got = c.diplomacy_for(p.seat as i64).unwrap();
+                assert_eq!(got, want, "diplomacy at line {}", c.since);
+                assert!(c.shadow.is_some(), "the shadow state keeps up");
+                assert_eq!(c.forage_now(), p.nap.forage, "forage now at line {}", c.since);
+                let other = c.diplomacy_for(3).unwrap();
+                let st = c.state_now().unwrap();
+                for w in other["powers"].as_array().unwrap() {
+                    assert!(st.alive[w["seat"].as_u64().unwrap() as usize]);
+                }
+                checked += 1;
+                let all: Vec<Action> = p.all_actions().into_iter().filter(|a| !matches!(a, Action::Offer { .. } | Action::BreakTreaty { .. })).collect();
+                let a = all[rng.below(all.len() as u32) as usize];
+                c.session.submit(a, None, Some(snap.prompt_id)).unwrap();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(t0.elapsed() < Duration::from_secs(120), "game took too long");
+        }
+        c.session.abandon();
         let _ = std::fs::remove_dir_all(&runs);
     }
 }

@@ -17,18 +17,38 @@ fn plural(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// Units by type in words (playtest 3): "2 infantry, 1 cavalry"; "0" when empty.
 fn kinds_text(k: Option<&Value>) -> String {
     let Some(a) = k.and_then(Value::as_array) else { return "?".into() };
-    let parts: Vec<String> = a
-        .iter()
-        .zip(["i", "c", "a"])
-        .filter_map(|(n, l)| n.as_u64().filter(|&n| n > 0).map(|n| format!("{n}{l}")))
-        .collect();
+    let n: Vec<u64> = (0..3).map(|i| a.get(i).and_then(Value::as_u64).unwrap_or(0)).collect();
+    kinds_words(&[n[0], n[1], n[2]])
+}
+
+fn kinds_words(k: &[u64; 3]) -> String {
+    let parts: Vec<String> = k.iter().zip(["infantry", "cavalry", "artillery"]).filter(|(n, _)| **n > 0).map(|(n, l)| format!("{n} {l}")).collect();
     if parts.is_empty() {
         "0".into()
     } else {
-        parts.join(" ")
+        parts.join(", ")
     }
+}
+
+/// The summed `by_unit` of a line's battle events, if they carry one: (attacker, defender).
+fn battle_kinds(evs: &[Value]) -> Option<([u64; 3], [u64; 3])> {
+    let (mut a, mut d) = ([0u64; 3], [0u64; 3]);
+    let mut any = false;
+    for b in evs.iter().filter(|b| b.get("kind").and_then(Value::as_str) == Some("battle")) {
+        let Some(u) = b.get("by_unit") else { continue };
+        any = true;
+        for (side, out) in [("attacker", &mut a), ("defender", &mut d)] {
+            if let Some(x) = u.get(side).and_then(Value::as_array) {
+                for i in 0..3 {
+                    out[i] += x.get(i).and_then(Value::as_u64).unwrap_or(0);
+                }
+            }
+        }
+    }
+    any.then_some((a, d))
 }
 
 /// Diplomacy round: "trade treaty for 5 rounds (+3 points)".
@@ -153,7 +173,15 @@ pub fn describe(st: &Step, r: &Replay) -> String {
                     al += num(b, "attacker_losses").unwrap_or(0);
                     dl += num(b, "defender_losses").unwrap_or(0);
                 }
-                extras.push(format!("lost {al}, killed {dl}"))
+                extras.push(match battle_kinds(evs) {
+                    // Unit types (playtest 3): "lost 2 infantry, 1 cavalry; killed 3 infantry".
+                    Some((a, d)) => format!(
+                        "lost {}; killed {}",
+                        if al == 0 { "none".into() } else { kinds_words(&a) },
+                        if dl == 0 { "none".into() } else { kinds_words(&d) }
+                    ),
+                    None => format!("lost {al}, killed {dl}"),
+                })
             }
             "conquered" => {
                 if !matches!(kind, "occupy" | "occupy_units") {
@@ -228,7 +256,12 @@ pub fn describe(st: &Step, r: &Replay) -> String {
             "landing_ended" if e.get("conquered").and_then(Value::as_bool) != Some(true) => {
                 extras.push("the landing is thrown back".into())
             }
-            "attrition" => extras.push(format!("{} lost {} to attrition on {}", nm.player(e, "player"), n_or_q(e, "count"), nm.terr(e, "territory"))),
+            "attrition" => extras.push(format!(
+                "{} lost {} to attrition on {}",
+                nm.player(e, "player"),
+                if e.get("by_unit").is_some() { kinds_text(e.get("by_unit")) } else { n_or_q(e, "count") },
+                nm.terr(e, "territory")
+            )),
             "retreat" => extras.push(format!("{} retreated", nm.player(e, "player"))),
             "revolt" => extras.push(format!("revolt in {}", nm.terr(e, "territory"))),
             // Standing access (second diplomacy round).
@@ -267,7 +300,17 @@ fn body(a: &Value, evs: &[Value], player: u8, r: &Replay) -> String {
     let find = |k: &str| evs.iter().find(|e| e.get("kind").and_then(Value::as_str) == Some(k));
     let kind = a.get("kind").and_then(Value::as_str).unwrap_or("?");
     match kind {
-        "place" => format!("{who} places {} on {}", n_or_q(a, "count"), nm.terr(a, "territory")),
+        // With unit types the `placed` event names the type (absent: infantry); playtest 3:
+        // "France places 1 infantry in Lombardy".
+        "place" => {
+            let placed = find("placed");
+            let unit = placed.and_then(|e| e.get("unit")).and_then(Value::as_str);
+            if unit.is_some() || r.rules.pointer("/units/enabled").and_then(Value::as_bool) == Some(true) {
+                format!("{who} places {} {} in {}", n_or_q(a, "count"), unit.unwrap_or("infantry"), nm.terr(a, "territory"))
+            } else {
+                format!("{who} places {} on {}", n_or_q(a, "count"), nm.terr(a, "territory"))
+            }
+        }
         "trade_cards" => match find("cards_traded").and_then(|e| num(e, "armies")) {
             Some(n) => format!("{who} trades cards for {n} armies"),
             None => format!("{who} trades cards"),

@@ -48,6 +48,15 @@ var fortresses := {}
 ## dashed pale-blue ring while an army is selected.
 var access := {}
 const ACCESS := Color("#8fc3ea")
+## Playtest 3: a value layer's number per territory, drawn large over the province while the
+## counters shrink (income: province points; supply: forage available minus units, signed,
+## shortfalls in red). Empty: off.
+var layer_values := PackedInt32Array()
+var layer_signed := false
+const LAYER_SHRINK := 0.62
+## Playtest 3: territories whose units take attrition (over the forage limit): a skull and
+## crossbones beside the counter, with the red glow.
+var skulls := {}
 var offset_px := Vector2.ZERO  # from the label point, in screen pixels
 var zoom := 1.0
 
@@ -106,7 +115,29 @@ func set_income(inc: PackedInt32Array) -> void:
 func radius(t: int) -> float:
 	var text := str(counts[t]) if t >= 0 and t < counts.size() else ""
 	var r := RADIUS_PX + maxf(0.0, text.length() - 2) * 3.5
-	return r * ARMY_SCALE if marshals.has(t) else r
+	r = r * ARMY_SCALE if marshals.has(t) else r
+	return r * LAYER_SHRINK if not layer_values.is_empty() else r
+
+
+func set_layer(values: PackedInt32Array, signed := false) -> void:
+	layer_values = values
+	layer_signed = signed
+	queue_redraw()
+
+
+func set_skulls(sk: Dictionary) -> void:
+	skulls = sk
+	queue_redraw()
+
+
+## The text a value layer shows on t ("" for none): "7", or "+3" / "−2" when signed.
+func layer_text(t: int) -> String:
+	if t < 0 or t >= layer_values.size():
+		return ""
+	var v := layer_values[t]
+	if not layer_signed:
+		return str(v) if v > 0 else ""
+	return "+%d" % v if v > 0 else ("−%d" % -v if v < 0 else "0")
 
 
 func set_rings(r: Dictionary) -> void:
@@ -196,7 +227,8 @@ func set_zoom(z: float) -> void:
 
 ## Map position of territory t's badge centre.
 func badge_position(t: int) -> Vector2:
-	return data.data.territory_label_point(t) + offset_px / zoom
+	var p := data.data.territory_label_point(t) + offset_px / zoom
+	return p + _layer_offset() / zoom if not layer_values.is_empty() else p
 
 
 func _draw() -> void:
@@ -209,6 +241,11 @@ func _draw() -> void:
 		var text := str(counts[t])
 		var r := radius(t)
 		var army := marshals.has(t)
+		var layer_on := not layer_values.is_empty()
+		if layer_on:
+			# The layer's number large at the province's centre; the counter small below it.
+			draw_set_transform(data.data.territory_label_point(t) + offset_px / zoom, 0.0, inv)
+			_layer_number(t, font)
 		draw_set_transform(badge_position(t), 0.0, inv)
 		var col: Color = colours[t] if t < colours.size() else Color.GRAY
 		if dimmed.has(t):
@@ -231,7 +268,7 @@ func _draw() -> void:
 			draw_arc(Vector2.ZERO, r, 0, TAU, 32, RING, 1.5, true)
 		var size := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, FONT_PX)
 		var fg := Color.WHITE if col.get_luminance() < 0.62 else Color("#1d1d1b")
-		var fpx := int(round(FONT_PX * (1.25 if army else 1.0)))
+		var fpx := int(round(FONT_PX * (1.25 if army else 1.0) * (LAYER_SHRINK + 0.1 if layer_on else 1.0)))
 		size = font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, fpx)
 		draw_string(font, Vector2(-size.x * 0.5, (font.get_ascent(fpx) - font.get_descent(fpx)) * 0.5), text,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, fpx, fg)
@@ -242,14 +279,16 @@ func _draw() -> void:
 			_star(Vector2(-r - 5.0, -r + 3.0), 6.5)
 		if fortresses.has(t):
 			_tower(Vector2(r + 7.0, -r + 4.0), fortresses[t], font)
-		if t < income.size() and income[t] > 0:
+		if skulls.has(t):
+			_skull(Vector2(-r - 9.0, r - 4.0))
+		if not layer_on and t < income.size() and income[t] > 0:
 			var it := "+%d" % income[t]
 			var isz := font.get_string_size(it, HORIZONTAL_ALIGNMENT_CENTER, -1, 11)
 			var ir := Rect2(-isz.x * 0.5 - 4, -r - 18, isz.x + 8, 14)
 			draw_rect(ir, Color("#f6eed6"))
 			draw_rect(ir, Color("#8a6d1f"), false, 1.0)
 			draw_string(font, Vector2(-isz.x * 0.5, -r - 7), it, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#5b4512"))
-		if t < forage.size():
+		if not layer_on and t < forage.size():
 			var ft := "≤%d" % forage[t]
 			var fcol := Color("#e34948") if counts[t] > forage[t] else Color("#2a6d3c")
 			var fs := font.get_string_size(ft, HORIZONTAL_ALIGNMENT_CENTER, -1, 10)
@@ -260,6 +299,42 @@ func _draw() -> void:
 		if marshals.has(t):
 			_army_tags(t, r, marshals[t], font, has_bar)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+## Map position of territory t's badge centre with a value layer on (moved below the number).
+func _layer_offset() -> Vector2:
+	return Vector2(0, 21)
+
+
+## A value layer's number, large, outlined, at the transform's origin.
+func _layer_number(t: int, font: Font) -> void:
+	var txt := layer_text(t)
+	if txt == "":
+		return
+	var px := 22
+	var neg := layer_signed and layer_values[t] < 0
+	var col := Color("#c0392b") if neg else (Color("#1e6b34") if layer_signed else Color("#5b3a08"))
+	var sz := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, px)
+	var pos := Vector2(-sz.x * 0.5, -6.0)
+	draw_string_outline(font, pos, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, px, 5, Color(1, 0.98, 0.92, 0.95))
+	draw_string(font, pos, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, px, col)
+
+
+## A small skull and crossbones (units taking attrition).
+func _skull(c: Vector2) -> void:
+	var bone := Color("#f4efe1")
+	var edge := Color("#1d1d1b")
+	for d in [Vector2(1, 1), Vector2(1, -1)]:
+		var a: Vector2 = c + Vector2(-5.5, -5.5 + 3.0) * d + Vector2(0, 2.5)
+		var b: Vector2 = c + Vector2(5.5, 5.5 + 3.0) * d + Vector2(0, 2.5)
+		draw_line(a, b, edge, 3.6, true)
+		draw_line(a, b, bone, 2.0, true)
+	draw_circle(c + Vector2(0, -1.5), 5.2, edge)
+	draw_circle(c + Vector2(0, -1.5), 4.3, bone)
+	draw_rect(Rect2(c + Vector2(-2.5, 1.5), Vector2(5, 3)), bone)
+	draw_circle(c + Vector2(-1.7, -2.0), 1.2, edge)
+	draw_circle(c + Vector2(1.7, -2.0), 1.2, edge)
+	draw_line(c + Vector2(0, 0.5), c + Vector2(0, 2.0), edge, 1.0)
 
 
 ## The counter under the mouse: {territory, army} (army: index into marshals[t].names, or -1

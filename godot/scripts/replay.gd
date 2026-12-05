@@ -66,6 +66,11 @@ var pos_label: Label
 var play_btn: Button
 var speed_pick: OptionButton
 var legend: GridContainer
+var news: NewsStack
+var legend_scroll: ScrollContainer  ## the players table, scrolling past LEGEND_MAX_H
+var side_panel: PanelContainer
+var bottom_panel: PanelContainer
+const LEGEND_MAX_H := 300.0
 var treaty_label: Label  ## treaties in force at the shown position (balance round)
 var _hd := {}
 var _legend_rows: Array = []  # per seat: [swatch, name, terr, armies, cards]
@@ -164,6 +169,7 @@ func open_log(path: String) -> String:
 	if not _has_attitudes and tabs.current_tab == TAB_ATTITUDES:
 		tabs.current_tab = TAB_LOG
 	_build_legend()
+	_fill_news(hd)
 	_fill_retry_seats()
 	retry_btn.disabled = not replay.can_retry()
 	retry_btn.tooltip_text = RETRY_TIP if replay.can_retry() else RETRY_OFF_TIP
@@ -178,6 +184,30 @@ func open_log(path: String) -> String:
 	pos = -1
 	seek(0)
 	return ""
+
+
+## Playtest 3: the news of the whole log, shown up to the position (`news.set_upto`).
+func _fill_news(hd: Dictionary) -> void:
+	news.cities = _cities
+	news.minors = {}
+	for i in (hd.players as Array).size():
+		if bool(hd.players[i].get("minor", false)):
+			news.minors[i] = true
+	news.upto = 0
+	news.reset(replay.state(0).alive)
+	for k in range(1, replay.step_count() + 1):
+		news.feed(replay.line(k), k, false)
+
+
+## The nation's short name for the news ("France").
+func nation_name(s: int) -> String:
+	var ps: Array = _hd.get("players", [])
+	var short := str(ps[s].get("short", "")) if s >= 0 and s < ps.size() else ""
+	if short == "":
+		short = _names[s] if s >= 0 and s < _names.size() else "?"
+	if short.ends_with(")") and short.contains(" ("):
+		short = short.substr(0, short.rfind(" ("))
+	return short
 
 
 ## Seat colours: the scenario's nation colours when the log has them, else the seat palette.
@@ -223,6 +253,7 @@ func seek(p: int) -> void:
 	treaty_label.visible = not tl.is_empty()
 	treaty_label.text = "⚖ At peace (no attacks between them):\n  " + "\n  ".join(tl) if not tl.is_empty() else ""
 	chart_view.set_position_marker(p)
+	news.set_upto(p)
 	_update_tab()
 	_update_result()
 	slider.set_value_no_signal(p)
@@ -532,6 +563,20 @@ func _build_legend() -> void:
 		_legend_rows.append(row)
 
 
+func _fit_side_panel() -> void:
+	if side_panel == null or bottom_panel == null:
+		return
+	var h := maxf(BOTTOM_H, bottom_panel.size.y)
+	side_panel.offset_bottom = -h
+	if camera != null:
+		camera.margins = Rect2(0, TOP_H, PANEL_W, h)
+
+
+func _fit_legend() -> void:
+	if legend_scroll != null:
+		legend_scroll.custom_minimum_size.y = minf(legend.get_combined_minimum_size().y, LEGEND_MAX_H)
+
+
 func _cell(text: String, right: bool, colour := Color.WHITE) -> Label:
 	var l := Label.new()
 	l.text = text
@@ -554,8 +599,10 @@ func _update_legend() -> void:
 		(row[4] as Label).text = str(state.cards[s])
 		if row.size() > 5:
 			(row[5] as Label).text = str(state.vp[s])
+		# Playtest 3: eliminated factions (and rebel seats not risen yet) leave the table.
 		for c in row:
-			c.modulate = Color(1, 1, 1, 1.0 if alive else 0.4)
+			c.modulate = Color.WHITE
+			c.visible = alive
 
 
 func _build_ui() -> void:
@@ -613,7 +660,9 @@ func _build_ui() -> void:
 	panel.offset_left = -PANEL_W
 	panel.offset_top = TOP_H
 	panel.offset_bottom = -BOTTOM_H
+	panel.clip_contents = true
 	ui.add_child(panel)
+	side_panel = panel
 	var pad := MarginContainer.new()
 	for side in ["left", "right", "top", "bottom"]:
 		pad.add_theme_constant_override("margin_" + side, 8)
@@ -623,9 +672,16 @@ func _build_ui() -> void:
 	players_head = Label.new()
 	players_head.text = "Players"
 	col.add_child(players_head)
+	# Playtest 3: the table scrolls past LEGEND_MAX_H (20 seats in Europe) so the tabs below,
+	# the chart included, keep their room.
+	legend_scroll = ScrollContainer.new()
+	legend_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	col.add_child(legend_scroll)
 	legend = GridContainer.new()
 	legend.columns = 5
-	col.add_child(legend)
+	legend.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	legend.minimum_size_changed.connect(_fit_legend)
+	legend_scroll.add_child(legend)
 	treaty_label = Label.new()
 	treaty_label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	treaty_label.add_theme_font_size_override("font_size", 12)
@@ -656,6 +712,7 @@ func _build_ui() -> void:
 	col.add_child(HSeparator.new())
 	tabs = TabContainer.new()
 	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tabs.custom_minimum_size = Vector2(0, 240)
 	tabs.focus_mode = Control.FOCUS_NONE
 	col.add_child(tabs)
 	log_list = ItemList.new()
@@ -675,7 +732,7 @@ func _build_ui() -> void:
 	chart_box.add_child(metric_pick)
 	chart_view = ChartView.new()
 	chart_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	chart_view.custom_minimum_size = Vector2(0, 200)
+	chart_view.custom_minimum_size = Vector2(0, 150)
 	chart_view.seek_requested.connect(func(p: int): seek(p))
 	chart_box.add_child(chart_view)
 	attitude_tree = Tree.new()
@@ -694,7 +751,12 @@ func _build_ui() -> void:
 	var bottom := PanelContainer.new()
 	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	bottom.offset_top = -BOTTOM_H
+	bottom.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	ui.add_child(bottom)
+	bottom_panel = bottom
+	# Playtest 3: the side panel ends where the bottom bar really starts (its rows can be
+	# taller than BOTTOM_H with the theme's fonts), so the chart isn't hidden behind it.
+	bottom.resized.connect(_fit_side_panel)
 	var bcol := VBoxContainer.new()
 	bottom.add_child(bcol)
 	line_label = Label.new()
@@ -737,6 +799,16 @@ func _build_ui() -> void:
 	pos_label = Label.new()
 	pos_label.custom_minimum_size = Vector2(190, 0)
 	ctl.add_child(pos_label)
+
+	# Playtest 3: the news stack at the map's left edge.
+	news = NewsStack.new()
+	news.name = "News"
+	news.offset_right = -PANEL_W
+	news.offset_bottom = -BOTTOM_H
+	news.nation = nation_name
+	news.terr = func(t: int) -> String: return data.territory_name(t) if data != null else str(t)
+	news.colour = seat_colour
+	ui.add_child(news)
 
 	tooltip = PanelContainer.new()
 	tooltip.visible = false

@@ -1544,6 +1544,28 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Playtest 3: with unit types the text names them ("France places 1 infantry in …",
+    /// "lost 2 infantry, 1 cavalry; killed …"), and army battle rounds carry their phases.
+    #[test]
+    fn texts_name_unit_types() {
+        let f = crate::fixtures::FIXTURES.iter().find(|f| f.name == "europe-preset").unwrap();
+        let text = f.play(&root()).unwrap();
+        let dir = std::env::temp_dir().join(format!("replay-units-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = f.write(&text, &dir).unwrap();
+        let r = Replay::open(&path, None, Some(&root())).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let texts: Vec<&str> = r.steps.iter().map(|st| st.text.as_str()).collect();
+        let places = texts.iter().filter(|t| t.contains(" places ")).count();
+        let typed = |t: &&&str| t.contains(" infantry in ") || t.contains(" cavalry in ") || t.contains(" artillery in ");
+        let bad: Vec<_> = texts.iter().filter(|t| t.contains(" places ")).filter(|t| !typed(t)).take(3).collect();
+        assert!(places > 0 && bad.is_empty(), "{bad:?}");
+        assert!(texts.iter().any(|t| t.contains("; killed ") && t.contains("infantry")), "typed battle losses");
+        assert!(!texts.iter().any(|t| t.contains("lost ") && t.contains(", killed ")), "untyped battle losses with unit types on");
+        let phased = r.steps.iter().flat_map(|st| st.events.iter()).filter(|e| s(e, "kind") == "battle" && e.get("phases").is_some()).count();
+        assert!(phased > 0, "battle phases in the log");
+    }
+
     /// The balance-round fields of a Europe preset log: fortresses, named treaties and their
     /// end in the text, and scaled province points and carry against the engine's own state.
     #[test]

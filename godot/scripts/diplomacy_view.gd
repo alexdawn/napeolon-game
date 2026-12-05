@@ -2,8 +2,9 @@
 ## treaties, military access and unrest, and per power the diplomacy actions the prompt allows
 ## now: propose peace or access (rounds, optional payment), pay a subsidy, break a treaty (with
 ## its cost and a confirmation). Driven by the prompt's `diplomacy` block (`play::prompt`), so
-## it shows only what the rules offer; outside the human's turn it shows the last one seen,
-## read-only.
+## it shows only what the rules offer; outside the human's turn (and when watching after a
+## surrender) it shows that seat's block rebuilt from the game now
+## (`GameSession.diplomacy_for`), read-only.
 class_name DiplomacyView
 extends ColorRect
 
@@ -96,10 +97,21 @@ func refresh() -> void:
 	var on := live()
 	var d: Dictionary = play.prompt.diplomacy if on else last_dip
 	var seat := int(play.prompt.seat) if on else last_seat
+	if not on and seat >= 0 and play.session != null:
+		# Outside that seat's turn (and when watching after a surrender), the stored block is
+		# stale: rebuild it from the game now (current friendliness, living powers only).
+		var fresh = play.session.diplomacy_for(seat)
+		if fresh is Dictionary:
+			d = fresh
+	var gone := seat >= 0 and seat < (play.state.get("alive", []) as Array).size() and not bool(play.state.alive[seat])
 	play._clear(body)
 	play._clear(editor)
 	var rnd := int(play.state.get("round", 0))
 	title.text = "Diplomacy · %s%s" % [play.nation_name(seat) if seat >= 0 else "", " · round %d" % rnd if rnd > 0 else ""]
+	if gone:
+		summary.text = "%s is out of the game." % play.nation_name(seat)
+		note.text = ""
+		return
 	if d.is_empty():
 		summary.text = "No diplomacy in this game (the diplomacy rules are off)."
 		note.text = ""
