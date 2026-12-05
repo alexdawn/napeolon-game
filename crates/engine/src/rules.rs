@@ -610,14 +610,17 @@ impl RulesConfig {
     /// `napoleonic-europe`: the 1805 scenario on `europe-naval` (`docs/europe.md`, section 2)
     /// with fixed cards, forage, marshals, battles and unit types, transports of 3, and the
     /// 30-round limit, victory cities with the middle game length, risky reform (90%) and
-    /// permanent marshal death; and since round 5a the province economy: no region bonuses,
-    /// province income with the home bonus, no cards, minors turtling in fortress capitals
-    /// (+3). City-only recruiting stays an option (`docs/europe.md`, "Economy"). Since phase 4
-    /// the treasury is on (no cap): an unspent pool can be banked for later turns. Since the
+    /// permanent marshal death (since rules round 3: rookies replace killed marshals); and
+    /// since round 5a the province economy: no region bonuses, province income with the home
+    /// bonus, no cards, minors turtling in fortress capitals (+3). City-only recruiting stays
+    /// an option (`docs/europe.md`, "Economy"). Since phase 4 the treasury is on (no cap): an
+    /// unspent pool can be banked for later turns. Since the
     /// balance round: fortresses, scaled province income (5 points a unit), and every nation
     /// mechanic of phase 5b plus treaties (`docs/europe.md`, "Balance round"); since the
     /// diplomacy rounds offers, breakable treaties, general subsidies, passive unrest and
-    /// standing access (`docs/europe.md`, "Diplomacy", "Standing access").
+    /// standing access (`docs/europe.md`, "Diplomacy", "Standing access"); since rules round 3
+    /// counter offers, overstay unrest for the host, staying regardless when access ends, and
+    /// slower level-ups after the turn (`docs/europe.md`, "Rules round 3").
     /// `napoleonic-europe-short`, `-middle` (the same as the plain name) and `-total` pick the
     /// game length (`GameLength`).
     pub fn preset(name: &str) -> Option<RulesConfig> {
@@ -635,7 +638,9 @@ impl RulesConfig {
             max_rounds: 30,
             naval: NavalRules { transport_capacity: 3, ..Default::default() },
             forage: ForageRules { enabled: true, ..Default::default() },
-            marshals: MarshalRules { enabled: true, dead_stay_dead: true, ..Default::default() },
+            // Rules round 3: killed marshals return as rookies after 2 turns (instead of
+            // staying dead), levels take 2 victories and count from after the turn.
+            marshals: MarshalRules { enabled: true, rookies: true, rookie_turns: 2, level_wins: 2, level_after_turn: true, ..Default::default() },
             battles: BattleRules { enabled: true, ..Default::default() },
             units: UnitRules { enabled: true, ..Default::default() },
             scenario_rules: ScenarioRules {
@@ -672,6 +677,11 @@ impl RulesConfig {
                 access_stay: true,
                 guest_unrest: 1,
                 guest_beta: 0.05,
+                // Rules round 3: counter offers; overstaying angers the host's people (its
+                // unrest); when access ends a guest may stay regardless (a breach).
+                counter_offers: true,
+                overstay_host_unrest: true,
+                access_end_choice: true,
                 ..Default::default()
             },
             ..Default::default()

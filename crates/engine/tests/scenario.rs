@@ -316,7 +316,9 @@ fn game_lengths_and_preset_choices() {
     let r = RulesConfig::preset("napoleonic-europe").unwrap();
     assert_eq!(r.scenario_rules.length, Some(GameLength::Middle));
     assert_eq!(r.scenario_rules.reform_success, 0.9);
-    assert!(r.marshals.dead_stay_dead);
+    // Rules round 3: rookies replace killed marshals (dead_stay_dead stays an option).
+    assert!(r.marshals.rookies && !r.marshals.dead_stay_dead);
+    assert_eq!((r.marshals.level_wins, r.marshals.level_after_turn), (2, true));
     assert_eq!(r.marshals.battle_dice, 0);
     assert!(!r.scenario_rules.unrest);
     assert_eq!(RulesConfig::preset("napoleonic-europe-middle").unwrap(), r);

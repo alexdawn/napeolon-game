@@ -348,10 +348,92 @@ EUROPE_DROP = [
 
 # The 1805 scenario on europe-naval (docs/europe.md, section 1): seven major powers, then the
 # minor powers (one seat each, run by the `minor` agent). Territory -> starting armies.
+# Rookie marshals (rule `marshals.rookies`, rules round 3): the commanders who replace killed
+# marshals, in order of appointment.
+ROOKIES = {
+    "France": [
+        "Ney",
+        "Murat",
+        "Soult",
+        "Lannes",
+        "Bernadotte",
+        "Augereau",
+        "Suchet",
+        "Marmont",
+        "Victor",
+        "Mortier",
+        "Junot",
+        "Bessières"
+    ],
+    "Britain": [
+        "Beresford",
+        "Hill",
+        "Graham",
+        "Picton",
+        "Craufurd",
+        "Paget",
+        "Hope",
+        "Abercromby"
+    ],
+    "Austria": [
+        "Schwarzenberg",
+        "Hiller",
+        "Bellegarde",
+        "Kienmayer",
+        "Liechtenstein",
+        "Radetzky",
+        "Klenau",
+        "Hohenzollern"
+    ],
+    "Prussia": [
+        "Scharnhorst",
+        "Gneisenau",
+        "Yorck",
+        "Bülow",
+        "Kleist",
+        "Rüchel",
+        "Lestocq",
+        "Tauentzien"
+    ],
+    "Russia": [
+        "Barclay de Tolly",
+        "Wittgenstein",
+        "Buxhoeveden",
+        "Tormasov",
+        "Miloradovich",
+        "Raevsky",
+        "Dokhturov",
+        "Platov"
+    ],
+    "Spain": [
+        "La Romana",
+        "Cuesta",
+        "Ballesteros",
+        "Reding",
+        "O'Donnell",
+        "Areizaga",
+        "Freire",
+        "Venegas"
+    ],
+    "Ottomans": [
+        "Hurshid Pasha",
+        "Hüsrev Pasha",
+        "Celaleddin Pasha",
+        "Pehlivan Pasha",
+        "Derviş Pasha",
+        "Ahmed Pasha",
+        "Mehmed Ali",
+        "Ibrahim Pasha"
+    ],
+}
+
+
 def _nation(name, colour, territories, marshals=(), ships=(), **extra):
     d = {"name": name, "colour": colour, "territories": territories}
     if marshals:
         d["marshals"] = [{"name": n, "at": t, "army": a} for n, t, a in marshals]
+    if name in ROOKIES:
+        d["rookies"] = ROOKIES[name]
     if ships:
         d["ships"] = [{"kind": k, "sea": z, "count": c} if c > 1 else {"kind": k, "sea": z} for k, z, c in ships]
     d.update(extra)
@@ -432,7 +514,8 @@ EUROPE_1805 = {
             ships=[("fleet", "Bay of Biscay", 1)]),
         _nation("Britain", "#c0392b", {
             "Southern England": 7, "Northern England": 5, "Scotland": 2, "Ireland": 1, "Wales": 1},
-            marshals=[("Wellington", "Southern England", 5), ("Moore", "Northern England", 4)],
+            # Stuart (Maida, 1806): Britain's third marshal (rules round 3).
+            marshals=[("Wellington", "Southern England", 5), ("Moore", "Northern England", 4), ("Stuart", "Southern England", 1)],
             ships=[("fleet", "English Channel", 2), ("transport", "English Channel", 2), ("fleet", "North Sea", 1),
                    ("fleet", "North Atlantic", 1)],
             # Domestic unrest (rule `scenario_rules.unrest`; docs/europe.md, "Domestic unrest").

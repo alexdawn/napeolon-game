@@ -1524,7 +1524,7 @@ mod tests {
         let mut s = GameState::new(map, rules, n, 3);
         let mut dice = RngDice::for_game(3);
         let mut rng = engine::Rng::new(7);
-        let (mut responds, mut steps) = (0, 0);
+        let (mut responds, mut steps, mut counters) = (0, 0, 0);
         while !s.is_over() && s.round < 4 && steps < 3000 {
             let seat = s.actor();
             let p = Prompt::new(&s, seat);
@@ -1532,7 +1532,16 @@ mod tests {
             // The diplomacy actions (the classic parts of the prompt don't cover Europe's
             // typed raises, marshals and battles).
             let dip = |a: &Action| {
-                matches!(a, Action::Offer { .. } | Action::Respond { .. } | Action::BreakTreaty { .. } | Action::MarchThrough { .. } | Action::Subsidy { .. })
+                matches!(
+                    a,
+                    Action::Offer { .. }
+                        | Action::Respond { .. }
+                        | Action::Counter { .. }
+                        | Action::AccessEnd { .. }
+                        | Action::BreakTreaty { .. }
+                        | Action::MarchThrough { .. }
+                        | Action::Subsidy { .. }
+                )
                     || matches!(a, Action::MarchArmy { to, .. } if s.can_stay(s.current, *to))
             };
             // Standing access: every guest listed is a guest, of the right seat.
@@ -1551,8 +1560,14 @@ mod tests {
             }
             if s.phase == Phase::Respond {
                 let o = d.respond.as_ref().expect("the offer to answer");
-                assert_eq!((p.seat, p.current, o.to, o.from), (seat, s.current, seat, s.current));
-                assert_ne!(seat, s.current);
+                // A counter is answered by the proposer (the current player) itself.
+                if o.counter {
+                    assert_eq!((p.seat, p.current, o.from, o.answer_to), (seat, s.current, seat, o.to));
+                    counters += 1;
+                } else {
+                    assert_eq!((p.seat, p.current, o.to, o.from, o.answer_to), (seat, s.current, seat, s.current, s.current));
+                    assert_ne!(seat, s.current);
+                }
                 responds += 1;
             } else {
                 assert!(d.respond.is_none());
@@ -1567,6 +1582,7 @@ mod tests {
             steps += 1;
         }
         assert!(responds > 0);
+        let _ = counters;
     }
 
     #[test]

@@ -634,10 +634,12 @@ impl GameState {
     /// `AccessEnd`: guest army `id` leaves (as an expulsion) or stays regardless; the turn
     /// resumes once no decision is left.
     pub(super) fn access_choice<D: Dice + ?Sized, S: EventSink>(&mut self, id: MarshalId, stay: bool, dice: &mut D, sink: &mut S) {
-        self.nations.ousted.retain(|&x| x != id);
         if stay {
+            // Still queued while it breaks the treaties, so the breach doesn't expel it.
             self.stay_regardless(id, dice, sink);
+            self.nations.ousted.retain(|&x| x != id);
         } else {
+            self.nations.ousted.retain(|&x| x != id);
             self.expel(id, sink);
         }
         if self.phase == super::Phase::GameOver {
