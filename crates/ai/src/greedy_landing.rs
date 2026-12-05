@@ -223,7 +223,7 @@ impl GreedyAgent {
     fn empties(&self, s: &GameState, z: SeaId) -> Vec<ShipId> {
         s.ships
             .iter()
-            .filter(|x| x.owner == s.current && x.zone == z && x.kind == ShipKind::Transport && x.cargo == 0 && x.marshal.is_none() && !x.moved)
+            .filter(|x| x.owner == s.current && x.zone == z && s.carrier(x.kind) && x.cargo == 0 && x.marshal.is_none() && !x.moved)
             .map(|x| x.id)
             .collect()
     }
@@ -234,7 +234,7 @@ impl GreedyAgent {
             return None;
         }
         let dist = sea_distances(s);
-        let cap = s.rules.naval.transport_capacity;
+        let cap = s.cargo_cap();
         for m in s.marshals.iter().filter(|m| m.owner == s.current && m.territory.is_some()) {
             let t = m.territory.unwrap();
             if s.map.coast_seas(t).is_empty() {
@@ -251,7 +251,7 @@ impl GreedyAgent {
             }
             let need = units::total(&self.shippable(s, m.id)).div_ceil(cap) as usize;
             if self.empties(s, z).len() < need {
-                let a = Action::Build { zone: z, ship_kind: ShipKind::Transport };
+                let a = Action::Build { zone: z, ship_kind: s.carrier_kind() };
                 if legal.contains(&a) {
                     return Some(a);
                 }
@@ -295,7 +295,7 @@ impl GreedyAgent {
                 continue;
             }
             let empties = self.empties(s, z);
-            let cap = s.rules.naval.transport_capacity;
+            let cap = s.cargo_cap();
             let need = units::total(&self.shippable(s, m.id)).div_ceil(cap) as usize;
             // Most of the army must fit (it boards its best units).
             if empties.len() * cap as usize * 4 < units::total(&self.shippable(s, m.id)) as usize * 3 || need == 0 {

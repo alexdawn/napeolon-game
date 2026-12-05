@@ -596,7 +596,7 @@ impl GameState {
         }
         if self.map.has_seas()
             && (0..self.map.num_seas() as SeaId)
-                .any(|z| self.build_factor(z, p).is_some_and(|f| self.pool >= f * self.ship_cost(ShipKind::Transport).min(self.ship_cost(ShipKind::Fleet))))
+                .any(|z| self.build_factor(z, p).is_some_and(|f| self.buildable_kinds().iter().any(|&k| self.pool >= f * self.ship_cost(k))))
         {
             return true;
         }
@@ -740,6 +740,9 @@ impl GameState {
         }
         if self.map.has_seas() {
             for &(p, kind, zone) in sc.ships.iter() {
+                if kind == ShipKind::Transport && self.rules.naval.squadrons {
+                    continue;
+                }
                 let id = self.next_ship_id;
                 self.next_ship_id += 1;
                 self.ships.push(Ship::new(id, p, kind, zone));
@@ -778,6 +781,27 @@ impl GameState {
     /// Under city-only recruiting, an own city must touch the sea (`build_factor`).
     pub fn can_build_in(&self, z: SeaId, p: PlayerId) -> bool {
         self.build_factor(z, p).is_some()
+    }
+
+    /// Does a ship of `kind` carry units? Transports, or fleets under `naval.squadrons`.
+    pub fn carrier(&self, kind: ShipKind) -> bool {
+        if self.rules.naval.squadrons { kind == ShipKind::Fleet } else { kind == ShipKind::Transport }
+    }
+
+    /// The kind of ship that carries units (`carrier`).
+    pub fn carrier_kind(&self) -> ShipKind {
+        if self.rules.naval.squadrons { ShipKind::Fleet } else { ShipKind::Transport }
+    }
+
+    /// Units a carrier holds: `naval.squadron_capacity` under squadrons, else
+    /// `naval.transport_capacity`.
+    pub fn cargo_cap(&self) -> u32 {
+        if self.rules.naval.squadrons { self.rules.naval.squadron_capacity } else { self.rules.naval.transport_capacity }
+    }
+
+    /// Ship kinds that may be built (no transports under `naval.squadrons`).
+    pub fn buildable_kinds(&self) -> &'static [ShipKind] {
+        if self.rules.naval.squadrons { &[ShipKind::Fleet] } else { &[ShipKind::Fleet, ShipKind::Transport] }
     }
 
     pub fn ship_cost(&self, kind: ShipKind) -> u32 {
@@ -1080,7 +1104,7 @@ impl GameState {
         let p = self.current;
         for z in 0..self.map.num_seas() as SeaId {
             if self.can_build_in(z, p) {
-                for kind in [ShipKind::Fleet, ShipKind::Transport] {
+                for &kind in self.buildable_kinds() {
                     if self.pool >= self.build_cost(z, kind) {
                         out.push(Action::Build { zone: z, ship_kind: kind });
                     }
@@ -1093,10 +1117,10 @@ impl GameState {
     /// then the phase 4 actions (`push_sea`: groups, embarking).
     fn push_naval(&self, out: &mut Vec<Action>) {
         let p = self.current;
-        let cap = self.rules.naval.transport_capacity;
+        let cap = self.cargo_cap();
         let marshals = self.marshals_on();
         for sh in self.ships.iter().filter(|s| s.owner == p) {
-            if sh.kind == ShipKind::Transport {
+            if self.carrier(sh.kind) {
                 if !sh.moved && sh.cargo < cap && sh.marshal.is_none() {
                     for &t in self.map.sea_coasts(sh.zone) {
                         if self.owner[t as usize] != p {
@@ -1343,6 +1367,8 @@ impl GameState {
                     err("must trade cards first")
                 } else if zone as usize >= self.map.num_seas() {
                     err("no such sea")
+                } else if !self.buildable_kinds().contains(&kind) {
+                    err("squadrons: only fleets are built (they carry troops)")
                 } else if !self.can_build_in(zone, p) {
                     err("build next to your own coast, away from enemy fleets")
                 } else if self.pool < self.build_cost(zone, kind) {
@@ -1353,15 +1379,15 @@ impl GameState {
             }
             (Phase::Attack, Action::Load { ship, from, count }) => {
                 let Some(sh) = self.ship(ship).filter(|s| s.owner == p) else { return err("not your ship") };
-                if sh.kind != ShipKind::Transport {
-                    err("only transports carry armies")
+                if !self.carrier(sh.kind) {
+                    err("only transports (or squadrons) carry armies")
                 } else if sh.moved {
                     err("transport has already moved")
                 } else if !own(from) || !self.map.is_coast(from, sh.zone) {
                     err("load from your own territory on the transport's coast")
                 } else if sh.marshal.is_some() {
                     err("an army is aboard")
-                } else if count == 0 || sh.cargo + count > self.rules.naval.transport_capacity {
+                } else if count == 0 || sh.cargo + count > self.cargo_cap() {
                     err("bad load count")
                 } else if count >= self.armies[from as usize] {
                     err("must leave one army behind")

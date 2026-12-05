@@ -515,11 +515,28 @@ pub struct NavalRules {
     /// defence value) before the battle starts (the landing penalty of the Napoleonic draft).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub landing_first_round: bool,
+    /// One naval unit type (`docs/europe.md`, "Battle rules"): fleets (squadrons) carry up to
+    /// `squadron_capacity` units each and fight at full strength while loaded; their cargo is
+    /// lost if they sink. Transports can't be built, and a scenario's starting transports are
+    /// left out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub squadrons: bool,
+    /// Units a squadron carries (`squadrons`).
+    pub squadron_capacity: u32,
 }
 
 impl Default for NavalRules {
     fn default() -> Self {
-        NavalRules { fleet_cost: 3, transport_cost: 1, transport_capacity: 2, ship_moves: 2, fleet_hit: 4, landing_first_round: false }
+        NavalRules {
+            fleet_cost: 3,
+            transport_cost: 1,
+            transport_capacity: 2,
+            ship_moves: 2,
+            fleet_hit: 4,
+            landing_first_round: false,
+            squadrons: false,
+            squadron_capacity: 3,
+        }
     }
 }
 

@@ -34,3 +34,11 @@ test('later rounds of a garrison battle add to its arrow', () => {
   assert.equal(m.outcome, 'conquered');
   assert.deepEqual(m.steps, [1, 2, 3]);
 });
+
+test('squadrons: a fleet shows its cargo', async () => {
+  const { shipBadgeText, shipLine } = await import('../js/naval.js');
+  assert.equal(shipBadgeText({ fleets: 2, transports: 0, cargo: 5 }), '⚓2(5)');
+  assert.equal(shipBadgeText({ fleets: 1, transports: 2, cargo: 5 }), '⚓1 ⛵2(5)');
+  assert.match(shipLine({ kind: 'fleet', id: 3, cargo: 2 }), /fleet #3, 2 armies aboard/);
+  assert.equal(shipLine({ kind: 'fleet', id: 3, cargo: 0 }), '⚓ fleet #3');
+});

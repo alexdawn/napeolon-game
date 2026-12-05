@@ -152,14 +152,15 @@ export function shipsByZone(state) {
 /** Compact badge text for one owner's ships in a zone, e.g. "⚓2 ⛵3(5)". */
 export function shipBadgeText(g) {
   const parts = [];
-  if (g.fleets) parts.push(`${SHIP_ICON.fleet}${g.fleets}`);
+  // Squadrons (`naval.squadrons`): fleets carry the cargo when there are no transports.
+  if (g.fleets) parts.push(`${SHIP_ICON.fleet}${g.fleets}${g.cargo && !g.transports ? `(${g.cargo})` : ''}`);
   if (g.transports) parts.push(`${SHIP_ICON.transport}${g.transports}${g.cargo ? `(${g.cargo})` : ''}`);
   return parts.join(' ');
 }
 
 /** One line per ship for tooltips, e.g. "⛵ transport #5, 2 armies aboard". */
 export function shipLine(s) {
-  const cargo = s.kind === 'transport' ? (s.cargo ? `, ${s.cargo} ${s.cargo === 1 ? 'army' : 'armies'} aboard` : ', empty') : '';
+  const cargo = s.kind === 'transport' || s.cargo ? (s.cargo ? `, ${s.cargo} ${s.cargo === 1 ? 'army' : 'armies'} aboard` : ', empty') : '';
   return `${SHIP_ICON[s.kind] ?? ''} ${s.kind} #${s.id}${cargo}`;
 }
 
