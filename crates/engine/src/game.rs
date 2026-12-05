@@ -3342,6 +3342,34 @@ impl GameState {
         }
     }
 
+    /// Garrison battles: the sides of a garrison attack from `from` on `to` before any army
+    /// joins (the attacker chooses those), with the defender's standing joiners: (attackers,
+    /// defenders with walls), and whether the defence has a marshal. For agents' estimates.
+    pub fn preview_garrison_battle(&self, from: TerritoryId, to: TerritoryId) -> (Kinds, Kinds, bool) {
+        let a = self.attack_kinds(from);
+        let mut d = self.defence_kinds(to);
+        let mut s = self.clone();
+        s.battle = Some(ArmyBattle {
+            from,
+            to,
+            defender: self.owner[to as usize],
+            attackers: Vec::new(),
+            defenders: Vec::new(),
+            attacker_units: Vec::new(),
+            defender_units: Vec::new(),
+            defending_marshal: None,
+            rounds: 0,
+            landing: None,
+            walls: self.walls(to),
+            garrison: Some(a),
+        });
+        let joiners = s.defender_joiners();
+        for &(m, _, c) in &joiners {
+            units::add(&mut d, &s.commit_kinds(m, c));
+        }
+        (a, d, self.defending_marshal(to).is_some() || !joiners.is_empty())
+    }
+
     /// Garrison attacks are army battles (`battles.garrison`, with unit types and battles).
     pub fn garrison_battles(&self) -> bool {
         self.rules.battles.garrison && self.battles_on() && self.units_on()
