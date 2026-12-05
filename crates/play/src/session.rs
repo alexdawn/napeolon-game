@@ -413,6 +413,9 @@ pub struct Session {
     pub map_file: String,
     /// Log file, relative to the repository root when it lies inside it.
     pub log_file: Option<String>,
+    /// Scenario games: per seat, the nation (`api::nation_info`: name, colour, difficulty
+    /// label and blurb); empty otherwise.
+    pub nations: Vec<serde_json::Value>,
     pub created: Instant,
 }
 
@@ -510,6 +513,10 @@ impl Session {
             Ok(r) => r.to_string_lossy().replace('\\', "/"),
             Err(_) => p.to_string_lossy().into_owned(),
         });
+        let nations = match map.scenario(rules.scenario.as_deref()) {
+            Some(sc) if rules.setup == engine::rules::SetupMode::Scenario => sc.def.nations.iter().map(crate::api::nation_info).collect(),
+            _ => Vec::new(),
+        };
         let spec = MatchSpec { map: Arc::new(map), map_file: Some(map_file.clone()), rules: Arc::new(rules), seed };
         let mut human_seats: Vec<PlayerId> = humans.keys().copied().collect();
         let humans = Mutex::new(humans);
@@ -541,7 +548,7 @@ impl Session {
                 });
             })
             .map_err(|e| SetupError::new(None, format!("can't start game thread: {e}")))?;
-        Ok(Session { id, hub, humans, names, human_seats, map_file, log_file, created: Instant::now() })
+        Ok(Session { id, hub, humans, names, human_seats, map_file, log_file, nations, created: Instant::now() })
     }
 
     /// Submit an action for the prompting seat. `seat` and `prompt_id`, if given, must match the

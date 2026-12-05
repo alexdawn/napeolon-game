@@ -68,7 +68,7 @@ Russia and the Ottomans each start with an **income penalty** that they remove b
 | nation | income | penalty | cost | payback | why |
 |---|---|---|---|---|---|
 | Russia | 8 | −2 | 6 | 3 turns | the cost is a whole turn's reduced income (6): reforming in round 1 means placing nothing that turn |
-| Ottomans | 8 | −1 | 4 | 4 turns | smaller and cheaper, but slower to pay back, so it competes with a threatened border |
+| ~~Ottomans~~ | 8 | ~~−1~~ | ~~4~~ | | removed in preset round 4 (user decision): the Ottomans keep only the Janissary decay (−2 until a reform of 10, `politics.decay`) |
 
 Both are starting points for playtesting (scenario data: `reform: {penalty, cost}` per nation). The heuristic agents (greedy, wolf, hahn, and greedy's rollouts in MCTS) reform when the penalty times the rounds left, capped at 10, times the success chance, exceeds the cost (`ai::util::reform_action`), which in practice means at the first turn the pool covers the cost. MCTS offers `reform` as a tree move and decides by search.
 

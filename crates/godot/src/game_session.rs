@@ -379,7 +379,7 @@ impl GameSession {
     }
 
     /// What the new-game screen offers: `{maps: [{file, id, name, territories, regions, naval,
-    /// shapes, scenarios: [{id, name, majors}]}], agent_kinds, personalities, difficulties,
+    /// shapes, scenarios: [{id, name, majors, seats, nations, nation_info}]}], agent_kinds, personalities, difficulties,
     /// presets: [{id, label, spec}]}` (the first preset is the new-game default: MCTS 0.3 s).
     #[func]
     fn options(repo_root: GString) -> VarDictionary {
@@ -389,18 +389,18 @@ impl GameSession {
             let mut maps = app.list_maps();
             for m in &mut maps {
                 let file = m["file"].as_str().unwrap_or("").to_string();
+                // `nations`: the majors' names (the seat labels); `nation_info`: the same nations
+                // with colour, difficulty label and blurb (`play::api::nation_info`).
                 let scen: Vec<Value> = Map::load(&root.join(&file))
                     .map(|map| {
-                        map.def
-                            .scenarios
-                            .keys()
-                            .filter_map(|k| map.scenario(Some(k)))
-                            .map(|s| {
-                                let nations: Vec<Value> = s.def.nations.iter().enumerate()
-                                    .filter(|(i, _)| !s.minor.get(*i).copied().unwrap_or(false))
-                                    .map(|(_, n)| serde_json::to_value(n).ok().and_then(|v| v.get("name").cloned()).unwrap_or(Value::Null))
-                                    .collect();
-                                json!({"id": s.key, "name": s.def.name, "majors": s.majors(), "seats": s.seats(), "nations": nations})
+                        play::api::scenarios_info(&map)
+                            .into_iter()
+                            .map(|mut s| {
+                                let info = s["nations"].clone();
+                                let names: Vec<Value> = info.as_array().into_iter().flatten().map(|n| n["nation"].clone()).collect();
+                                s["nations"] = Value::Array(names);
+                                s["nation_info"] = info;
+                                s
                             })
                             .collect()
                     })

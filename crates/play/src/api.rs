@@ -35,6 +35,34 @@ fn bad(status: u16, msg: impl Into<String>) -> Reply {
     Reply { status, body: json!({"error": msg.into()}) }
 }
 
+/// A scenario nation for a start screen: `{nation, colour, minor, difficulty, difficulty_label,
+/// blurb}` (`difficulty` is `easy` / `normal` / `hard` / `very_hard`, absent when the scenario
+/// gives none; preset round 4, `docs/europe.md`, "Difficulty labels").
+pub fn nation_info(n: &engine::scenario::NationDef) -> Value {
+    let mut v = json!({"nation": n.name, "colour": n.colour, "minor": n.minor});
+    if let Some(d) = n.difficulty {
+        v["difficulty"] = json!(d);
+        v["difficulty_label"] = json!(d.label());
+    }
+    if let Some(b) = &n.blurb {
+        v["blurb"] = json!(b);
+    }
+    v
+}
+
+/// The map's scenarios: `[{id, name, majors, seats, nations: [nation_info of each major]}]`.
+pub fn scenarios_info(map: &Map) -> Vec<Value> {
+    map.def
+        .scenarios
+        .keys()
+        .filter_map(|k| map.scenario(Some(k)))
+        .map(|s| {
+            let nations: Vec<Value> = s.def.nations.iter().filter(|n| !n.minor).map(nation_info).collect();
+            json!({"id": s.key, "name": s.def.name, "majors": s.majors(), "seats": s.seats(), "nations": nations})
+        })
+        .collect()
+}
+
 /// UTC timestamp `YYYYMMDD-HHMMSS` (no date crate needed).
 pub fn timestamp() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -77,7 +105,7 @@ impl App {
                 Ok(m) => {
                     let shapes = self.root.join(format!("maps/{}.shapes.json", m.def.id)).exists();
                     out.push(json!({"file": rel, "id": m.def.id, "name": m.def.name, "territories": m.num_territories(),
-                        "regions": m.num_regions(), "naval": m.has_seas(), "shapes": shapes}));
+                        "regions": m.num_regions(), "naval": m.has_seas(), "shapes": shapes, "scenarios": scenarios_info(&m)}));
                 }
                 Err(e) => eprintln!("[play] skipping {rel}: {e}"),
             }
@@ -101,7 +129,14 @@ impl App {
             .names
             .iter()
             .enumerate()
-            .map(|(i, n)| json!({"seat": i, "name": n, "human": s.human_seats.contains(&(i as PlayerId))}))
+            .map(|(i, n)| {
+                let mut v = json!({"seat": i, "name": n, "human": s.human_seats.contains(&(i as PlayerId))});
+                // Scenario seats: the nation, with its difficulty label and blurb.
+                if let (Some(o), Some(Value::Object(nat))) = (v.as_object_mut(), s.nations.get(i)) {
+                    o.extend(nat.clone());
+                }
+                v
+            })
             .collect();
         json!({"session": s.id, "seats": seats, "map_file": s.map_file, "log_file": s.log_file})
     }
