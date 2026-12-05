@@ -18,3 +18,7 @@ Binaries: runs/battles/arena-base (master 4bbccdd). CARGO_TARGET_DIR=target-feat
 - Greedy field: inf2 cuts TL 44->40% but Ottomans .455->.233 (bad); mdie TL 37%, Ott .297. Mixed inf2 TL 81->59%.
 - batch2 (garrison) and batch3 (squadrons) waiting on batch1 to finish (relaunch by hand after a reboot: runs/battles/batchN.sh skip finished runs).
 - docs/log-format.md section done. Still to do: decide preset, final runs, docs europe/notes/rules-play/plan, finishing tests.
+- Garrison battles adopted in the preset (commit "Preset: garrison battles on"); greedy garrison_odds default on (h2h .597 vs .427).
+- Results so far (tools/battle_stats.py): g-garr TL 18% (old greedy), g-garr-go 32%, m-garr 31%, m-garr-go 57% (vs 44/81). sq3: TL same, Britain invaded less (79->65% tried), Channel British 24->44%.
+- batch5 (final greedy arena-garr2: garr2, garr2-mdie, garr2-inf2, garr2-sq3, g and m) running; batch3 m-sq3/m-sq2 running.
+- godot_check passes (213/240/117 checks).
