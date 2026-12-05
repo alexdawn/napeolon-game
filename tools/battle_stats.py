@@ -184,6 +184,12 @@ def summarize(d):
         for seat in majors:
             ps[names[seat]].append((n - 1 - pl.index(seat)) / (n - 1))
     out["score"] = {k: mean_se(v) for k, v in ps.items()}
+    pa = defaultdict(list)
+    for g in games:
+        pl = g["result"]["placements"]
+        for seat in majors:
+            pa[g["agents"][seat]].append((n - 1 - pl.index(seat)) / (n - 1))
+    out["agents"] = {k: mean_se(v) for k, v in pa.items()}
     out["tl"] = mean_se([g["result"]["reason"] == "turn_limit" for g in games])
     out["rounds"] = mean_se([g["result"]["rounds"] for g in games])
     out["vp30"] = mean_se([g["vp"][30] for g in games if 30 in g["vp"]])
@@ -237,6 +243,13 @@ def main():
               f"{gk['per_game']:.1f}, {gk['win']:.0%}, {gk['ratio']:.2f}, {gk['rounds']:.1f} | "
               f"{a['att_retreat'] + gk['att_retreat']:.1f} / {a['def_retreat'] + gk['def_retreat']:.1f} | "
               f"{r['landings']:.2f} ({l['win']:.0%} won) | {r['brit_try']:.0%} / {r['brit_won']:.0%} | {r['channel']:.0%} |")
+    if any(len(r["agents"]) > 1 for r in rows):
+        print()
+        print("| run | place score by agent |")
+        print("|---|---|")
+        for r in rows:
+            if len(r["agents"]) > 1:
+                print(f"| {r['run']} | " + ", ".join(f"{a} {fmt(*v)}" for a, v in sorted(r["agents"].items())) + " |")
     if js:
         json.dump(rows, open(js, "w"), indent=1)
 
