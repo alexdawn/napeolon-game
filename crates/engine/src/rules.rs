@@ -657,7 +657,9 @@ impl RulesConfig {
     /// standing access (`docs/europe.md`, "Diplomacy", "Standing access"); since the battle
     /// rules round garrison battles (`battles.garrison`, `docs/europe.md`, "Battle rules");
     /// since rules round 3 counter offers, overstay unrest for the host, staying regardless
-    /// when access ends, and slower level-ups after the turn (`docs/europe.md`, "Rules round 3").
+    /// when access ends, and slower level-ups after the turn (`docs/europe.md`, "Rules round 3");
+    /// since preset round 4 infantry attack 2 and the marshal die (`docs/europe.md`, "Preset
+    /// round 4"; the Ottomans' reform penalty left the scenario data then).
     /// `napoleonic-europe-short`, `-middle` (the same as the plain name) and `-total` pick the
     /// game length (`GameLength`).
     pub fn preset(name: &str) -> Option<RulesConfig> {
@@ -681,7 +683,11 @@ impl RulesConfig {
             // Battle rules round: garrison attacks are army battles (`docs/europe.md`,
             // "Battle rules").
             battles: BattleRules { enabled: true, garrison: true, ..Default::default() },
-            units: UnitRules { enabled: true, ..Default::default() },
+            // Preset round 4 (user): infantry attacks at 2 with or without an artillery beside
+            // it (no support bonus: the battle round measured none), and the marshal die (the
+            // attacking lead marshal rolls at 3, a defending one at 2) (`docs/europe.md`,
+            // "Preset round 4").
+            units: UnitRules { enabled: true, infantry_attack: 2, supported_attack: 2, marshal_die: true, ..Default::default() },
             scenario_rules: ScenarioRules {
                 length: Some(length),
                 reform_success: 0.9,

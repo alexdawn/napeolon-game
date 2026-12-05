@@ -52,11 +52,14 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
 
   | unit | attack | defence |
   |---|---|---|
-  | infantry | 1 (2 with an artillery beside it) | 2 |
+  | infantry | 2 | 2 |
   | cavalry | 3 | 2 |
   | artillery | 2 | 2 |
 
 - Artillery fires a salvo before the first round. Losses are taken infantry first, cavalry last.
+- **Marshal die:** in every round of an army battle (not the salvo, not the free round of a
+  retreat) the attacking side's leading marshal rolls one die hitting on **3**, and a defending
+  marshal one hitting on **2**. A marshal is never a casualty. The odds you are shown include it.
 - **Battles** (an army or a garrison attacking) go round by round. After each round you
   **press on** or **retreat**. Retreating costs a free round of enemy fire, then **pursuit**:
   each enemy cavalry rolls two dice hitting on 3. A garrison fights from where it stands; if it
@@ -126,10 +129,10 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
   Tyrol, Serbia and its neighbours) may rise at the end of their occupier's turn: partisans take the
   province, or fight the garrison. The power they side with **liberates** it by walking in.
   A strong garrison keeps them down.
-- **Reforms:** Russia and the Ottomans start with an income penalty. Paying the reform cost
+- **Reforms:** Russia starts with an income penalty (2 a turn). Paying the reform cost (6)
   removes it from the next turn (9 in 10 reforms succeed; a failed one can be tried again).
-- **Decay:** Spain loses 3 a turn until it pays a reform of 15; the Ottomans, once reformed,
-  face Janissary decay (2 a turn until a reform of 10).
+- **Decay:** Spain loses 3 a turn until it pays a reform of 15; the Ottomans lose 2 a turn to
+  Janissary decay until a reform of 10.
 - **Reform after defeat:** Austria and Prussia may reform once their capital falls or their
   armies are halved: a cheap reform that adds militia at once and raises income.
 - **Minor powers** hold the middle of Europe; their capitals are fortresses (+3 defenders).
