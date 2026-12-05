@@ -90,7 +90,7 @@ impl GreedyAgent {
             let cut = units::pick_casualties(&a, hits);
             units::sub(&mut a, &cut);
         }
-        let (p, loss) = units::estimate(&a, &d, true);
+        let (p, loss) = units::estimate_with(&a, &d, true, &s.march_combat(t));
         let value = self.target_value(s, t, None);
         let score = p * value - self.cfg.loss_cost * loss - (1.0 - p) * MARSHAL_VALUE * self.cfg.loss_cost;
         (score, p, loss)

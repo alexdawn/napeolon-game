@@ -231,7 +231,7 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
                     } else {
                         let (a, d) = s.preview_battle_kinds(m.id, t);
                         let p_win = if s.units_on() {
-                            units::p_win(&a, &d, true)
+                            units::p_win_with(&a, &d, true, &s.march_combat(t))
                         } else {
                             crate::prompt::battle_odds().p_win(units::total(&a), units::total(&d).max(1))
                         };

@@ -1935,7 +1935,7 @@ impl GameState {
             // armies' rows lose what it lost; a plain count would leave them stale.
             let def0 = self.kinds_at(to);
             let (mut a, mut d) = ([count, 0, 0], def0);
-            let rolls = units::fight_to_end(&mut a, &mut d, false, dice);
+            let rolls = units::fight_to_end(&mut a, &mut d, false, &self.combat(), dice);
             let mut lost = def0;
             units::sub(&mut lost, &d);
             self.take_home_losses(to, &lost);
@@ -2670,11 +2670,11 @@ impl GameState {
         let walls = self.walls(to);
         let (mut a, mut d) = (att0, self.defence_kinds(to));
         let rolls = if blitz {
-            units::fight_to_end(&mut a, &mut d, true, dice)
+            units::fight_to_end(&mut a, &mut d, true, &self.combat(), dice)
         } else {
-            units::exchange(&mut a, &mut d, true, dice);
+            units::exchange(&mut a, &mut d, true, &self.combat(), dice);
             if units::total(&a) > 0 && units::total(&d) > 0 {
-                units::exchange(&mut a, &mut d, false, dice);
+                units::exchange(&mut a, &mut d, false, &self.combat(), dice);
             }
             1
         };
@@ -3101,7 +3101,7 @@ impl GameState {
         let mut out = Vec::new();
         let mut used: std::collections::HashMap<TerritoryId, u32> = std::collections::HashMap::new();
         for (id, t, units) in cands {
-            let p_att = if typed { units::p_win(&a_k, &d_k, b.rounds == 0) } else { battle_odds().p_win(a, d) };
+            let p_att = if typed { units::p_win_with(&a_k, &d_k, b.rounds == 0, &self.battle_combat()) } else { battle_odds().p_win(a, d) };
             if 1.0 - p_att >= self.rules.battles.defender_join_p {
                 break;
             }
@@ -3204,6 +3204,31 @@ impl GameState {
         (k * a, k * d)
     }
 
+    /// Combat values under the rules (`UnitRules::infantry_attack`, `supported_attack`), no
+    /// marshal dice: skirmishes and agents' estimates of garrison attacks.
+    pub fn combat(&self) -> units::Combat {
+        units::Combat::from_rules(&self.rules.units)
+    }
+
+    /// Combat values with marshal dice (`UnitRules::marshal_die`) for a battle where the
+    /// attacking side has a lead marshal (`att`) and the defending side a marshal (`def`).
+    pub fn combat_with(&self, att: bool, def: bool) -> units::Combat {
+        self.combat().with_marshals(&self.rules.units, att, def)
+    }
+
+    /// Combat values of an army attack on `to` (its lead marshal, and the marshal standing on
+    /// `to` if any): for agents' estimates.
+    pub fn march_combat(&self, to: TerritoryId) -> units::Combat {
+        self.combat_with(true, self.defending_marshal(to).is_some())
+    }
+
+    /// Combat values of the current battle: the marshal dice of its lead attacking marshal and
+    /// its defending marshal, if the rule is on.
+    pub fn battle_combat(&self) -> units::Combat {
+        let Some(b) = &self.battle else { return self.combat() };
+        self.combat_with(b.lead().is_some(), b.defending_marshal.is_some() || self.defending_marshal(b.to).is_some())
+    }
+
     /// The attacker's chance of winning the current battle fought to the end (typed estimate
     /// with unit types, the Risk odds table otherwise). Marshal bonus dice count as that many
     /// extra infantry (an estimate).
@@ -3214,7 +3239,7 @@ impl GameState {
             a[0] += ba;
             d[0] += bd;
             let salvo = self.battle.as_ref().is_some_and(|b| b.rounds == 0);
-            units::p_win(&a, &d, salvo)
+            units::p_win_with(&a, &d, salvo, &self.battle_combat())
         } else {
             let (a, d) = self.battle_strength();
             battle_odds().p_win(a, d)
@@ -3400,8 +3425,9 @@ impl GameState {
                 (units::ranged_hits(&a, true, dice), units::ranged_hits(&d, false, dice))
             } else {
                 let (ba, bd) = self.battle_bonus_dice();
-                let ha = units::melee_hits(&a, true, dice) + units::roll(dice, ba, 2);
-                let hd = units::melee_hits(&d, false, dice) + units::roll(dice, bd, 2);
+                let c = self.battle_combat();
+                let ha = units::melee_hits(&a, true, &c, dice) + units::roll(dice, ba, 2);
+                let hd = units::melee_hits(&d, false, &c, dice) + units::roll(dice, bd, 2);
                 (ha.min(units::total(&d)), hd.min(units::total(&a)))
             };
             let ha = units::cap_mutual(ha, hd, units::total(&a), units::total(&d));

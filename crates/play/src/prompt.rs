@@ -472,7 +472,7 @@ fn landing_odds(s: &GameState, party: Kinds, to: TerritoryId) -> Landing {
         Landing {
             attackers: na,
             defenders: nd,
-            p_win: r4(engine::units::p_win(&a, &d, true)),
+            p_win: r4(engine::units::p_win_with(&a, &d, true, &s.march_combat(to))),
             expected_left: r4(battle_odds().expected_survivors(na, nd.max(1)).0),
             attacker_kinds: Some(a),
             defender_kinds: Some(d),

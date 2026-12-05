@@ -530,7 +530,7 @@ impl GameState {
     /// landing party before the battle starts.
     pub(super) fn landing_first_round<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
         let (a, d) = self.battle_kinds();
-        let hits = units::free_round_hits(&d, false, dice).min(units::total(&a));
+        let hits = units::free_round_hits(&d, false, &self.combat(), dice).min(units::total(&a));
         let to = self.battle.as_ref().unwrap().to;
         let loss = units::allocate(&self.attacker_contribs(), hits);
         let lead = self.hit_attackers_typed(&loss, sink);

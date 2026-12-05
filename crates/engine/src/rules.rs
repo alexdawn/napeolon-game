@@ -286,6 +286,15 @@ pub struct UnitRules {
     /// `cavalry_screen` or less, cancels one hit of the free round and pursuit (0: no screen,
     /// 6: every cavalry cancels a hit).
     pub cavalry_screen: u32,
+    /// Attack value of an infantry with no artillery beside it (1; the battle round's
+    /// experiment 1 tries 2, `docs/europe.md`, "Battle rules").
+    pub infantry_attack: u32,
+    /// Attack value of an infantry paired with a living artillery (2), one per gun.
+    pub supported_attack: u32,
+    /// Marshal die: in each melee phase of an army battle the attacking lead marshal rolls
+    /// one die at cavalry's attack value (3) and a defending marshal one at its defence value
+    /// (2). Not a unit: no pursuit, no screen, never a casualty.
+    pub marshal_die: bool,
 }
 
 impl Default for UnitRules {
@@ -299,6 +308,9 @@ impl Default for UnitRules {
             pursuit_dice: 2,
             pursuit_value: 3,
             cavalry_screen: 0,
+            infantry_attack: 1,
+            supported_attack: 2,
+            marshal_die: false,
         }
     }
 }

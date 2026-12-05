@@ -272,7 +272,7 @@ impl WolfAgent {
             // Typed odds: the free garrison units by type against what stands on `to`.
             let (ak, dk) = (s.attack_kinds(from), s.defence_kinds(to));
             let (a, d) = (engine::units::total(&ak), engine::units::total(&dk));
-            let (p, la, ld) = engine::units::estimate_losses(&ak, &dk, true);
+            let (p, la, ld) = engine::units::estimate_losses_with(&ak, &dk, true, &s.combat());
             (a, d, p, a as f64 - la, d as f64 - ld)
         } else {
             let a = s.armies[from as usize] - 1;
