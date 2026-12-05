@@ -2818,9 +2818,8 @@ func show_rules() -> void:
 		rt.bbcode_enabled = true
 		rt.selection_enabled = true
 		var text := ""
-		# Player-facing rules (playtest 2: rules, not the design documents); classic and
-		# naval games still show the naval rules.
-		var files := ["docs/rules-play.md"] if _is_napoleonic() else ["docs/rules-naval.md"]
+		# Player-facing rules (playtest 2: rules, not the design documents).
+		var files := ["docs/rules-play.md"]
 		for f in files:
 			var t := FileAccess.get_file_as_string(root_dir.path_join(f))
 			if t != "":

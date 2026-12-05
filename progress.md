@@ -1,4 +1,4 @@
-# Progress (2026-12-03)
+# Progress (2026-12-05)
 
 A snapshot of where the project stands. The detailed record is in `plan.md`, `docs/notes.md`, `docs/europe.md`, `docs/attitudes.md` and `docs/godot-plan.md`.
 
@@ -119,6 +119,25 @@ All tests pass, as of the diplomacy2 merge (2026-12-03): the overflow-checked wo
   limit, so it always ends; new D6–D8 checks drive counters both ways and access end; the
   scripted human counters, leaves or stays, and opens garrison battles (choosing the garrison
   in the force chooser).
+
+## Branch `godot`: Europe-only client and UI round 4 (2026-12-05, not merged)
+
+- **Merged main** (fast-forward to ffb0c45, then preset4 at 4009e5e, clean).
+- **Napoleonic Europe 1805 only** in the Godot client: main menu over the map (New game, Load
+  game, Replays, Recent logs, Quit) instead of the map browser; the new-game screen offers game
+  length (short / middle / total), "Play as", Human or AI preset per great power (hot seat),
+  AI difficulty (default normal) and seed. Cards, setup placement, classic dice/blitz attacks
+  and the map/rules pickers are gone from GDScript. Rust untouched (the AI lab and the replay
+  viewer still use every map and ruleset; the viewer opens any log). Export: Europe map, rules
+  and sample only. Tag `generic-engine-v1` = before.
+- **UI round 4:** log show/hide (icon, `L`); simple/full score table; army footer bar (units by
+  type, level, marches, supply; click to focus, zoom and select); icon top bar with keys in the
+  tooltips; treasury always shown; nation difficulty label and blurb on the start screen (from
+  preset4's scenario data, tolerated when absent).
+- Details: `docs/godot-plan.md`, "Europe-only client and UI round 4". Shared helper
+  `godot/scripts/europe.gd`.
+- **To try it:** `tools/godot_build.sh`, then `$GODOT --path godot` (or `-- --new-game`).
+- **Not done here (next round):** localisation, the map border/sea cleanup.
 
 ## Next steps
 
