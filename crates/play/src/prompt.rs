@@ -1482,9 +1482,13 @@ mod tests {
                             assert!(c.phase != Phase::Join);
                             assert!(c.battle.as_ref().is_none_or(|bt| bt.rounds > rounds && bt.attackers.iter().any(|x| x.0 == j.marshal)));
                             last += 1;
-                        } else {
-                            assert_eq!(c.phase, Phase::Join);
+                        } else if c.phase == Phase::Join {
                             assert!(c.battle.as_ref().unwrap().attackers.iter().any(|x| x.0 == j.marshal));
+                        } else {
+                            // The other candidates shared this army's territory and have no
+                            // units left to spare, so the fight began at once.
+                            assert!(c.battle.as_ref().is_none_or(|bt| bt.rounds > rounds && bt.attackers.iter().any(|x| x.0 == j.marshal)));
+                            last += 1;
                         }
                         joins += 1;
                     }

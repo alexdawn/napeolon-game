@@ -680,7 +680,10 @@ impl GameState {
                 let (ha, hd) = if ranged {
                     (crate::units::ranged_hits(&army, true, dice), crate::units::ranged_hits(&d, false, dice))
                 } else {
-                    (crate::units::melee_hits(&army, true, dice).min(td), crate::units::melee_hits(&d, false, dice).min(ta))
+                    {
+                        let c = self.combat();
+                        (crate::units::melee_hits(&army, true, &c, dice).min(td), crate::units::melee_hits(&d, false, &c, dice).min(ta))
+                    }
                 };
                 let ha = crate::units::cap_mutual(ha, hd, ta, td);
                 let la = crate::units::pick_casualties(&army, hd.min(ta));
