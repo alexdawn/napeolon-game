@@ -1,6 +1,6 @@
 # Plan: a Godot front end for the Rust engine and agents
 
-Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5, M6, M7 Linux (2026-11-28), playtest quick wins (2026-11-29), the phase 4 merge and playtest 2 UI items (2026-12-01), the balance-round merge (2026-12-02) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
+Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5, M6, M7 Linux (2026-11-28), playtest quick wins (2026-11-29), the phase 4 merge and playtest 2 UI items (2026-12-01), the balance-round merge (2026-12-02), the diplomacy screen, the standing-access merge and playtest 3 (2026-12-05) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
 
 Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, then (2) plays every ruleset the engine has (classic, naval, Napoleonic, later the Europe scenario) with humans and AI seats. The Rust crates stay the only implementation of the rules and the agents. The arena keeps running headless from the same crates.
 
@@ -458,3 +458,24 @@ Austria (covers both ways, the modal's names, the new treaty); an AI's access of
 human and a march through, both forked from a fixture log (`fixtures::march_through_game`:
 Austria offers Prussia access and levels up movement until a march through reaches a province
 no plain march does; written by `replay_fixtures` as `march-through.jsonl`).
+
+### Master merge (standing access) and playtest 3 (branch `godot`, 2026-12-05)
+
+**Merge.** `master` d038970 (second diplomacy round: standing access, hopeful offers, MCTS
+naval filter; play prompt garrison fix) merged into `godot` (c92f392). Conflicts:
+`crates/play/src/prompt.rs` (the screen's `powers` next to master's `stays` / `guests` /
+`hosted`) and progress.md. The `parse_rules` fix survived. Stay targets in `marches[].to` are
+now friendly with `stay: true` (they read as attacks before). Guests show as tags in their own
+colour with a "guest" mark in the host's land; stay targets ring blue.
+
+**Engine (optional log field):** `battle.phases` for army battle rounds with unit types (dice,
+hits and losses per phase and firing type; docs/log-format.md). Same dice stream, identical
+games; old logs default to no phases.
+
+**GameSession:** a shadow `GameState` kept from the session lines (seed private to Rust):
+`diplomacy_for(seat)` and `forage_now()`.
+
+**Playtest 3 UI:** dice tray in the battle modal, level-up chosen at once, income/supply layer
+numbers with shrunken counters, attrition skulls, log filter, news stack (play and replay),
+unit types in log and battle text, watch-mode fixes, replay side-panel layout and faction
+table. Details in progress.md ("Playtest 3").
