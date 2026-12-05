@@ -576,6 +576,15 @@ Difficulty calibration and the learned evaluation assume cards, so redo both for
 - **To consider:** capitulation and peace terms instead of eliminating a major outright (a Risk-ism).
 (Branch `rules3` covers the first four.)
 
+**Muster rosters instead of the away-from-home cost (user idea, 2026-12-05; design with seasons):**
+- Each province slowly restocks a roster of troops available to raise. Marshals move around to raise troops where provinces haven't recently been exhausted.
+- Only rich provinces and cities can supply artillery.
+- A change of owner or a lack of supply slows or stops restocking. Unrest lowers the province's effective muster limit.
+- This would replace the double cost of recruiting away from home (`away_cost`, off today). It fits seasons, since winter and supply could slow restocking.
+- To decide: whether to raise only where a marshal or city is, roster sizes from province points, the restock rate, and how the agents pick muster sites.
+
+**AI to check (playtest 3):** Masséna sat on Sardinia (a dead end next to Provence) all game. Is this MCTS idling late in the game (known), or does some evaluation value a safe last marshal? This joins the late-game MCTS idling job.
+
 **Godot playtest 1 (user, 2026-11-29):** the notes are in `godot-play-test.md`. Quick wins (UI only) are on branch `godot`. Rules changes held back for one design pass, closer to Shogun than Risk:
 - undo for purchases and movement until the first attack;
 - moving units between garrison and army;

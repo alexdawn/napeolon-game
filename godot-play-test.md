@@ -55,3 +55,17 @@ All comments are for napoleonic rules:
 - winner modal should be mid center on the map view
 - ship and anchor icons should follow the faction color for better clarity (currently all icons have a red sail which is hard to see on the GB red label)
 - inf, cav and art should also have icons
+
+## playtest 3 (2026-12-05, from chat)
+
+- battles should show dice rolling; a small starburst/animation on the dice that score hits, then those dice break apart, representing the hits on units
+- marshal level-up is still not deferred: France can blitz all of Italy in turn 1
+- the level-up modal shouldn't offer "decide later": the choice must be made then
+- the wealth and supply layers should show those numbers larger and the unit counts smaller; supply should show supply needed vs available, so negative numbers clearly mark where there isn't enough
+- units taking supply damage get a skull-and-crossbones icon (the red outline isn't enough)
+- watched game: Masséna sat on Sardinia and never moved (MCTS weakness? or is keeping the last marshal safe valued?)
+- the log should filter out less important events: e.g. show only marshal-vs-marshal battles, territory changes, marshals killed or captured, factions defeated
+- big news (factions defeated, new minor factions created, new alliances) as a Total War-style stack of news items: click to open the full story, right-click to dismiss
+- log and battle text should name unit types ("<nation> places 1 infantry on <province>")
+- after surrendering and watching, the modals bug out: the diplomacy screen doesn't reflect current mood and still shows dead factions; the battle modal shows buttons that make no sense in context
+- replay view: the chart tab is hidden behind the playback scrubber at the bottom; the faction table shows eliminated factions
