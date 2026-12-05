@@ -586,7 +586,7 @@ Difficulty calibration and the learned evaluation assume cards, so redo both for
 **AI to check (playtest 3):** Masséna sat on Sardinia (a dead end next to Provence) all game. Is this MCTS idling late in the game (known), or does some evaluation value a safe last marshal? This joins the late-game MCTS idling job.
 
 **Next round decisions (user, 2026-12-05):**
-- **Penalty for inactive marshals:** a marshal not moved or reinforced pays a penalty that scales with his power (army size, levels). Leaving a marshal idle wastes resources and shouldn't be a free strategy. Design it with the late-game MCTS idling job, e.g. upkeep, desertion or unrest per idle turn. Exempt armies standing guard in a threatened province?
+- **Inactive marshals: AI scoring, not a rule (corrected 2026-12-05).** There is no rules penalty for an idle marshal. The agents' heuristic scoring should prefer active marshals (moving, fighting, reinforcing), because that makes better games. This belongs to the late-game MCTS idling job: an activity term in greedy's scoring and MCTS's rollout and prior policy, kept small so it never forces bad attacks. A "bored marshal rebels" random event goes on the random events list.
 - **Map:**
   - generalise the Europe province borders (topology-preserving simplification, e.g. Visvalingam or Douglas-Peucker on shared arcs);
   - precompute sea zone polygons with a cleanup that keeps narrow straits clean and shortens sea borders (the Danish straits, Gibraltar);
