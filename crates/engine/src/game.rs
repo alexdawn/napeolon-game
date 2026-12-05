@@ -3118,6 +3118,11 @@ impl GameState {
     /// of holding is below `defender_join_p`. Returns (marshal, territory, units).
     pub fn defender_joiners(&self) -> Vec<(MarshalId, TerritoryId, u32)> {
         let Some(b) = &self.battle else { return Vec::new() };
+        self.defender_joiners_in(b)
+    }
+
+    /// `defender_joiners` for battle `b` (the current one, or one an agent previews).
+    fn defender_joiners_in(&self, b: &ArmyBattle) -> Vec<(MarshalId, TerritoryId, u32)> {
         if !self.rules.battles.join {
             return Vec::new();
         }
@@ -3139,8 +3144,9 @@ impl GameState {
         let mut d_k = self.kinds_at(b.to);
         let mut out = Vec::new();
         let mut used: std::collections::HashMap<TerritoryId, u32> = std::collections::HashMap::new();
+        let combat = self.combat_with(b.lead().is_some(), b.defending_marshal.is_some() || self.defending_marshal(b.to).is_some());
         for (id, t, units) in cands {
-            let p_att = if typed { units::p_win_with(&a_k, &d_k, b.rounds == 0, &self.battle_combat()) } else { battle_odds().p_win(a, d) };
+            let p_att = if typed { units::p_win_with(&a_k, &d_k, b.rounds == 0, &combat) } else { battle_odds().p_win(a, d) };
             if 1.0 - p_att >= self.rules.battles.defender_join_p {
                 break;
             }
@@ -3348,8 +3354,7 @@ impl GameState {
     pub fn preview_garrison_battle(&self, from: TerritoryId, to: TerritoryId) -> (Kinds, Kinds, bool) {
         let a = self.attack_kinds(from);
         let mut d = self.defence_kinds(to);
-        let mut s = self.clone();
-        s.battle = Some(ArmyBattle {
+        let b = ArmyBattle {
             from,
             to,
             defender: self.owner[to as usize],
@@ -3362,10 +3367,11 @@ impl GameState {
             landing: None,
             walls: self.walls(to),
             garrison: Some(a),
-        });
-        let joiners = s.defender_joiners();
+        };
+        // No battle is in progress when an agent previews one, so spare units are as now.
+        let joiners = self.defender_joiners_in(&b);
         for &(m, _, c) in &joiners {
-            units::add(&mut d, &s.commit_kinds(m, c));
+            units::add(&mut d, &self.commit_kinds(m, c));
         }
         (a, d, self.defending_marshal(to).is_some() || !joiners.is_empty())
     }

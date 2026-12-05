@@ -104,7 +104,7 @@ pub struct GreedyConfig {
     pub fleet_jobs: bool,
     /// Garrison battles (`battles.garrison`): judge garrison attacks by the typed estimate of
     /// the battle with the defender's standing joiners, not the Risk table on counts.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "is_true")]
     pub garrison_odds: bool,
     /// Multi-turn invasion plans on maps with seas (`greedy_invasion`). `false` gives the
     /// earlier naval play.
@@ -271,7 +271,7 @@ impl Default for GreedyConfig {
             sea_threat_weight: 1.0,
             projection_weight: PROJECTION_WEIGHT,
             fleet_jobs: true,
-            garrison_odds: false,
+            garrison_odds: true,
             invasions: true,
             inv_launch_p: INV_LAUNCH_P,
             inv_hold: 1.0,
@@ -339,6 +339,9 @@ fn argmax(cands: &[Scored]) -> usize {
     }
     best
 }
+
+/// `garrison_odds`: count odds below this skip the typed garrison-battle estimate.
+const GARRISON_PREFILTER: f64 = 0.4;
 
 impl GreedyAgent {
     pub fn new(cfg: GreedyConfig) -> Self {
@@ -416,6 +419,12 @@ impl GreedyAgent {
     /// else `blitz_score` on counts.
     pub(crate) fn garrison_score(&self, s: &GameState, from: TerritoryId, to: TerritoryId, why: Option<&mut Vec<String>>) -> (f64, f64) {
         if self.cfg.garrison_odds && s.garrison_battles() {
+            // A cheap filter first: attacks the count odds call hopeless stay out (joining
+            // defenders only lower the odds).
+            let quick = self.blitz_score(s, s.attack_units(from), to, None);
+            if quick.1 < GARRISON_PREFILTER {
+                return quick;
+            }
             let (a, d, dm) = s.preview_garrison_battle(from, to);
             let (p, loss) = engine::units::estimate_with(&a, &d, true, &s.combat_with(false, dm));
             let v = self.target_value(s, to, why);
