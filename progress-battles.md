@@ -10,9 +10,11 @@ Binaries: runs/battles/arena-base (master 4bbccdd). CARGO_TARGET_DIR=target-feat
 - [x] 1 infantry attack 2 (units.infantry_attack/supported_attack; runs g/m-inf2, inf2s3; commit e.g. units: combat values)
 - [x] 2 marshal die (units.marshal_die; g/m-mdie, inf2-mdie)
 - [~] 3 garrison battles: engine done (battles.garrison, legal list offers blitz only, attack = alias), tests crates/engine/tests/battles.rs, viewer test battles.test.mjs; runs batch2 queued (arena-garr)
-- [ ] 4 squadrons
+- [~] 4 squadrons: engine+agents done (naval.squadrons, squadron_capacity; GameState::carrier/cargo_cap), tests crates/engine/tests/squadrons.rs; runs batch3 (arena-sq) queued
 - [x] stats tool tools/battle_stats.py (scores with SE, battles)
 - [ ] docs, tests, final runs
 
 ## Log
 - Greedy field: inf2 cuts TL 44->40% but Ottomans .455->.233 (bad); mdie TL 37%, Ott .297. Mixed inf2 TL 81->59%.
+- batch2 (garrison) and batch3 (squadrons) waiting on batch1 to finish (relaunch by hand after a reboot: runs/battles/batchN.sh skip finished runs).
+- docs/log-format.md section done. Still to do: decide preset, final runs, docs europe/notes/rules-play/plan, finishing tests.
