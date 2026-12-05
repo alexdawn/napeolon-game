@@ -554,7 +554,7 @@ Difficulty calibration and the learned evaluation assume cards, so redo both for
 - **Moves through friendly territory:** besides annexing moves (conquest), a non-annexing march through a nation with military access (or an ally).
 - **To settle in the design:** how a human answers an AI's offer made during the AI's turn (the same engine gap as the defender prompt); keeping it WEGO and network friendly (offers as actions in the log).
 
-**Diplomacy round built (2026-12-02, branch `diplomacy`, not merged):** options `nations.subsidies_general`, `passive_unrest` (Britain's unrest +1 for a turn that leaves a leading France alone), `breakable` (`break_treaty`: unrest +3, friendliness −0.15 with everyone; quiet unrest tracks for every major), `diplomacy` (offers of peace, access and trade with a payment sweetener; `march_through` for access). An offer puts the game in phase `respond` with the responder as the acting seat (`GameState::actor()`), answered at once even in hot seat; the `play` prompt names the responder (`diplomacy.respond`) for the Godot hand-over screen, and the same mechanism can serve the defender prompt. All four are in the preset, trade off (`trade_income` 0: trade stalled games and sank the Ottomans). The diplomacy screen itself waits for the `godot` merge. Details: `docs/europe.md`, "Diplomacy"; measurements: `docs/notes.md`, "Europe 1805: diplomacy round".
+**Diplomacy round built (2026-12-02, branch `diplomacy`, merged 2026-12-02):** options `nations.subsidies_general`, `passive_unrest` (Britain's unrest +1 for a turn that leaves a leading France alone), `breakable` (`break_treaty`: unrest +3, friendliness −0.15 with everyone; quiet unrest tracks for every major), `diplomacy` (offers of peace, access and trade with a payment sweetener; `march_through` for access). An offer puts the game in phase `respond` with the responder as the acting seat (`GameState::actor()`), answered at once even in hot seat; the `play` prompt names the responder (`diplomacy.respond`) for the Godot hand-over screen, and the same mechanism can serve the defender prompt. All four are in the preset, trade off (`trade_income` 0: trade stalled games and sank the Ottomans). The diplomacy screen itself waits for the `godot` merge. Details: `docs/europe.md`, "Diplomacy"; measurements: `docs/notes.md`, "Europe 1805: diplomacy round".
 
 **After the diplomacy round (user, 2026-12-02):**
 1. **Long games:** test with longer limits to see whether games finish. Is it a stalemate, or are the AIs struggling (especially at sea)? A low win count is unwelcome.
@@ -563,6 +563,27 @@ Difficulty calibration and the learned evaluation assume cards, so redo both for
 4. **Armies may stop in access territory,** which can help defend it. A guest army near or above the province's supply level raises the guest's unrest. Above the supply level it also lowers the host's friendliness, unless the province is under threat.
 5. **Merge every branch into master,** then build the Godot diplomacy screen.
 (Branch `diplomacy2` covers 1, 2 and 4; branch `godot` covers 5.)
+
+**Second diplomacy round (2026-12-03, branch `diplomacy2`, merged 2026-12-03):** the long games are not stalemates: conquest runs steadily at ~8.5 territories a round, but peace offers keep ~30% of major borders quiet and 9 VP takes ~33 rounds (greedy) or ~39 (mixed, where MCTS idles). Agent fixes (treaty-aware threats and targets, MCTS naval moves filtered by greedy) bring greedy games from 52% to 44% at the round limit and lift the Ottomans to ~.45; the mixed field stays at ~80% (MCTS idles more without its wasted transports). Proposed, not adopted: `victory_vp` 8 (34% / 52% at the limit) or a longer limit with seasons. AIs may now make modest offers to other AIs that can be refused, never to human seats (`Agent::is_human`, `ActContext::humans`). Standing access (`nations.access_stay`, in the preset: overstay unrest 1, friendliness −0.05 over the forage limit when unthreatened; expelled to the nearest own land when access ends). Details: `docs/europe.md`, "Standing access, offer risk, long games"; measurements: `docs/notes.md`, "Europe 1805: long games, offer risk, standing access".
+
+**After the second diplomacy round (user, 2026-12-05):**
+- **Counter offers** (one counter per offer).
+- **Guest overstay:** the unrest goes to the host, not the guest.
+- **When access ends,** the guest chooses: leave, or stay regardless as an aggressive act (Napoleon in Spain, 1808).
+- **Marshals:** a dead marshal returns 2 turns later as a new rookie with no levels, replacing "dead stay dead". Britain gets a 3rd marshal. Level-ups take effect after the turn and are slower.
+- **Game length:** seasons with 40–45 rounds, preferred to 8 VP.
+- **To study:** why conquest is slow. The candidates are the anti-snowball rules, the defensive advantages, even skill in the all-greedy field, and MCTS idling late in the game.
+- **To consider:** capitulation and peace terms instead of eliminating a major outright (a Risk-ism).
+(Branch `rules3` covers the first four.)
+
+**Muster rosters instead of the away-from-home cost (user idea, 2026-12-05; design with seasons):**
+- Each province slowly restocks a roster of troops available to raise. Marshals move around to raise troops where provinces haven't recently been exhausted.
+- Only rich provinces and cities can supply artillery.
+- A change of owner or a lack of supply slows or stops restocking. Unrest lowers the province's effective muster limit.
+- This would replace the double cost of recruiting away from home (`away_cost`, off today). It fits seasons, since winter and supply could slow restocking.
+- To decide: whether to raise only where a marshal or city is, roster sizes from province points, the restock rate, and how the agents pick muster sites.
+
+**AI to check (playtest 3):** Masséna sat on Sardinia (a dead end next to Provence) all game. Is this MCTS idling late in the game (known), or does some evaluation value a safe last marshal? This joins the late-game MCTS idling job.
 
 **Godot playtest 1 (user, 2026-11-29):** the notes are in `godot-play-test.md`. Quick wins (UI only) are on branch `godot`. Rules changes held back for one design pass, closer to Shogun than Risk:
 - undo for purchases and movement until the first attack;

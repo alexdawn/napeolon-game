@@ -1392,3 +1392,52 @@ Per game with the preset (7 greedy / mixed): offers 9.9 / 9.0 (peace 7.2 / 6.6, 
 4. The quiet unrest tracks' rebel seats (France → Guerrillas, Austria/Ottomans → Serbs, Prussia → Tyroleans, Russia/Spain → Radicals) are stand-ins; they only matter after repeated breaks.
 5. Military access is pass-through only (two marches, no stop): enough, or should armies be able to stand in a partner's land (with supply rules)?
 
+
+## Europe 1805: long games, offer risk, standing access (2026-12-03, branch `diplomacy2`)
+
+The user's second diplomacy round; rules in `docs/europe.md`, "Standing access, offer risk, long games". Runs: `runs/diplomacy2/run.sh FIELD NAME RULES` (`g` 7 greedy, 600 games, seed 71; `m` greedy / wolf / `mcts:eval=learned,iterations=100`, 210 games, seed 72), `runs/diplomacy2/table.py`, `tools/longgame_stats.py LOGDIR [--at 30]` (conquests per round, treaty coverage of major borders, idle armies, VP at round 30, landings on Britain and Channel fleets, naval by nation and agent, offers by VP leader, standing access). `preset` = master 97d9014 (the diplomacy round's preset). Mean placement score per nation, TL = share of games ending at the round limit (30).
+
+**Why games run long.** It is not a frozen front: conquests stay at about 8.5 a round from round 5 to 30, and idle armies at a front are 8–12% (greedy). At round 30 in the games still running (334 of 600) the leader has 6.1 VP of the 9 needed (gap 2.9; second 3.7), and 5.4 majors are alive. Two causes:
+- **Peace offers slow conquest.** About 30% of major-major borders are under a treaty after round 5 (66% in rounds 1–5, the starting treaties). Without offers major-on-major conquests rise from ~9 to ~11.5 a round and TL falls from 52% to 30% (mixed 73% → 44%). The VP leader is rarely in a deal (1.4 accepted a game, never at 7+ VP), so it is not "everyone appeases the leader"; it is that everyone else's wars stop.
+- **9 of 16 VP is a high bar** at this pace: with a limit of 60 rounds only 6% of greedy games time out, but the mean length is 34.5 rounds (median 32); of the games running at round 30, the round-30 leader won 182 of 313. Mixed fields need ~39 rounds (median), because MCTS idles (71% of its armies, 27% at a front) and bought ~15 transports a seat-game for 2 landings and 0.36 marshals lost at sea.
+- **Britain** is invaded in 44% of greedy games (landing attempted in 65%); British fleets hold the Channel at 41% of round ends. Britain scores ~.42 and never wins, but survives most games; it is not what stalls them.
+
+| run (master preset unless noted) | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|---|---|
+| g preset | 52% | 27.6 | .504 | .419 | .543 | .573 | .573 | .525 | .364 |
+| g max_rounds 45 | 20% | 32.7 | .500 | .459 | .542 | .550 | .555 | .526 | .368 |
+| g max_rounds 60 | 6% | 34.5 | .499 | .468 | .533 | .550 | .554 | .526 | .370 |
+| g no offers | 30% | 25.3 | .447 | .514 | .557 | .544 | .486 | .547 | .406 |
+| g no offers, 60 rounds | 1% | 28.1 | .452 | .534 | .554 | .519 | .485 | .547 | .409 |
+| g no diplomacy options | 28% | 24.5 | .417 | .605 | .444 | .603 | .494 | .476 | .461 |
+| g no starting treaties | 26% | 24.3 | .633 | .537 | .579 | .263 | .553 | .391 | .544 |
+| g victory_vp 8 | 34% | 25.1 | .516 | .424 | .517 | .599 | .562 | .529 | .352 |
+| m preset | 73% | 29.4 | .560 | .394 | .572 | .622 | .531 | .506 | .314 |
+| m max_rounds 45 | 37% | 37.3 | .542 | .448 | .592 | .587 | .510 | .494 | .327 |
+| m max_rounds 60 | 19% | 41.4 | .540 | .468 | .584 | .576 | .517 | .492 | .321 |
+| m no offers | 44% | 27.0 | .553 | .469 | .555 | .567 | .500 | .520 | .337 |
+| m victory_vp 8 | 52% | 27.5 | .567 | .380 | .567 | .637 | .540 | .494 | .313 |
+
+**Agent fixes** (`fix1`): neighbours at peace through the next round are neither threat nor target (greedy's threat and borders, greedy's and wolf/hahn's march targets), and MCTS keeps only the naval moves greedy would consider. `fix2` adds the hopeful offers (Part 2) at one turn in four, `fix4` = the final branch (fix2 + standing access in the preset). Tried and dropped: peace losing value over the last 10 rounds (no change: TL 44% either way).
+
+| run | TL | rounds | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|---|---|
+| g preset (before) | 52% | 27.6 | .504 | .419 | .543 | .573 | .573 | .525 | .364 |
+| g fix1 (agent fixes) | 43% | 26.7 | .515 | .404 | .572 | .632 | .494 | .422 | .462 |
+| g fix1 + standing access | 46% | 26.7 | .523 | .397 | .571 | .632 | .484 | .428 | .466 |
+| g notreatyaware (final minus treaty-aware targets) | 54% | 27.8 | .508 | .414 | .569 | .568 | .547 | .530 | .363 |
+| **g final (fix4)** | **44%** | **26.7** | .537 | .393 | .554 | .626 | .488 | .448 | .454 |
+| m preset (before) | 73% | 29.4 | .560 | .394 | .572 | .622 | .531 | .506 | .314 |
+| m fix1 | 79% | 29.8 | .517 | .379 | .592 | .579 | .552 | .491 | .390 |
+| m fix1 + standing access | 78% | 30.0 | .529 | .379 | .637 | .546 | .564 | .456 | .390 |
+| m notreatyaware | 80% | 29.8 | .569 | .379 | .652 | .605 | .502 | .507 | .286 |
+| **m final (fix4)** | **81%** | **29.9** | .548 | .360 | .633 | .548 | .527 | .470 | .414 |
+
+- Treaty-aware targets lift the Ottomans (.36 → .45 greedy, .29 → .41 mixed) and cut greedy TL by 10 points (54% → 44%); armies leave quiet borders.
+- The MCTS naval filter: transports 14.7 → 2.1 a seat-game, marshals lost at sea 0.36 → 0; MCTS place score .512 → .584, wins 4 → 11 of 210 (wolf 35 → 11, greedy 18 → 17). But MCTS idles more (78% of armies, 22% at a front) and the mixed TL rose (73% → 81%): MCTS was the one making landings happen in the mixed field (Britain invaded in 29% → 26% of mixed games; British fleets hold the Channel 57% → 71%).
+- In the greedy field Britain is invaded more (landing attempted in 80% of games, won 58%; Britain .42 → .39): a treaty-aware Prussia and Austria have spare armies.
+- Hopeful offers (first version, every other turn, margin 1.5): refused offers 0 → 13 a game, too many; at one turn in four with a gain of 2 required: 0.4 refused a game of ~10 offers. None go to human seats (tested).
+
+**Standing access** (final preset, greedy): 8.75 stays a game (Austria 2.0, Prussia 1.6, Russia 1.7, France 1.3, Ottomans 1.4, Spain 0.8, Britain 0.01), 1.14 expulsions a game (0.03 disbanded), overstay turns 0.01 a game. Mixed: 4.7 stays (wolf never stays). Scores move by ≤ .02 (greedy) and ≤ .05 (mixed, Austria .592 → .637). The overstay costs are a deterrent the agents respect rather than a cost they pay; they may matter more for humans.
+
+**Recommendations (rule changes, not made):** the cheapest cure for long games is `scenario_rules.victory_vp: 8` (an existing option: TL 52% → 34% greedy, 73% → 52% mixed, scores within .03 except Austria −.03) or a longer limit with the seasons work (45 rounds: TL 20% / 37%). Everything else stays an agent question: MCTS idling in the late game is the main reason mixed games are longer.

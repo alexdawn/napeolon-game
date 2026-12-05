@@ -98,6 +98,32 @@ pub struct NationRules {
     /// `MAX_OFFER_ROUNDS` is accepted).
     #[serde(skip_serializing_if = "is_five")]
     pub offer_rounds: u32,
+    /// Standing access (second diplomacy round; needs `diplomacy`, marshals and unit types): an
+    /// army may end its march in the land of a power that granted it military access and stay
+    /// there as a **guest**, without taking the territory. A guest's units are part of the
+    /// territory's defence (they take the losses first) and its train adds to the forage
+    /// limit; attrition there falls on guests first. A power at peace with a guest may not
+    /// attack the territory it stands in. When access ends (expiry, a broken treaty) the guest
+    /// is sent to the nearest territory of its own at once (`army_expelled`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub access_stay: bool,
+    /// Unrest the guest's nation gains at the end of its turn for each of its guest armies in a
+    /// territory at or over its forage limit that no enemy of the host or the guest borders.
+    #[serde(skip_serializing_if = "is_one_u")]
+    pub guest_unrest: u32,
+    /// Friendliness the host loses toward the guest (for good, like a betrayal but only the
+    /// host's) for each guest army over the forage limit, unthreatened, at the end of the
+    /// guest's turn.
+    #[serde(skip_serializing_if = "is_guest_beta")]
+    pub guest_beta: f64,
+}
+
+fn is_one_u(x: &u32) -> bool {
+    *x == 1
+}
+
+fn is_guest_beta(x: &f64) -> bool {
+    *x == 0.05
 }
 
 /// The longest treaty an offer may propose, in rounds.
@@ -163,6 +189,9 @@ impl Default for NationRules {
             trade_income: 2,
             trade_max: 2,
             offer_rounds: 5,
+            access_stay: false,
+            guest_unrest: 1,
+            guest_beta: 0.05,
         }
     }
 }

@@ -56,6 +56,10 @@ pub struct MarchTo {
     /// army there (forage rules; 0 when it can feed them).
     #[serde(skip_serializing_if = "is_zero")]
     pub attrition: u32,
+    /// Standing access: `to` is an access partner's land and the army would stay there as a
+    /// guest (no battle; `diplomacy.stays` has what staying costs).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stay: bool,
 }
 
 fn is_zero(x: &u32) -> bool {
@@ -223,11 +227,12 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
                     if !ok(Action::MarchArmy { marshal: m.id, to: t }) {
                         continue;
                     }
-                    if s.owner[t as usize] == p {
+                    let stay = s.can_stay(p, t);
+                    if s.owner[t as usize] == p || stay {
                         let n = s.armies[t as usize] + m.units;
                         // The army brings its own forage train.
                         let att = s.attrition_for(t, n.saturating_sub(s.train(m)));
-                        to.push(MarchTo { to: t, attack: false, odds: None, attrition: att });
+                        to.push(MarchTo { to: t, attack: false, odds: None, attrition: att, stay });
                     } else {
                         let (a, d) = s.preview_battle_kinds(m.id, t);
                         let p_win = if s.units_on() {
@@ -235,7 +240,7 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
                         } else {
                             crate::prompt::battle_odds().p_win(units::total(&a), units::total(&d).max(1))
                         };
-                        to.push(MarchTo { to: t, attack: true, odds: Some(MarchOdds { attackers: a, defenders: d, p_win: r4(p_win), walls: s.walls(t) }), attrition: 0 });
+                        to.push(MarchTo { to: t, attack: true, odds: Some(MarchOdds { attackers: a, defenders: d, p_win: r4(p_win), walls: s.walls(t) }), attrition: 0, stay: false });
                     }
                 }
                 let mut embark: Vec<engine::ShipId> = Vec::new();

@@ -96,6 +96,16 @@ pub struct DiplomacyInfo {
     /// unrest.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub powers: Vec<PowerInfo>,
+    /// Standing access (`nations.access_stay`): marches that would end in a partner's land as
+    /// a guest (`march_army` actions), with what staying there would cost.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stays: Vec<StayOption>,
+    /// The prompted seat's armies standing as guests in other powers' land.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guests: Vec<GuestInfo>,
+    /// Other powers' armies standing as guests in the prompted seat's land.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hosted: Vec<GuestInfo>,
 }
 
 /// Another major power as the prompted seat sees it.
@@ -112,6 +122,67 @@ pub struct PowerInfo {
     pub betrayals: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unrest: Option<UnrestInfo>,
+}
+
+/// A march that would end as a guest (standing access).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct StayOption {
+    pub marshal: MarshalId,
+    pub from: TerritoryId,
+    pub to: TerritoryId,
+    pub host: PlayerId,
+    /// An enemy of the host or of the guest borders `to`: no unrest or ill will for staying.
+    pub threatened: bool,
+    /// After the march the territory would be at or over its forage limit (unrest
+    /// `guest_unrest` a turn unless threatened), and over it (the host's friendliness falls by
+    /// `guest_beta` a turn).
+    pub at_limit: bool,
+    pub over_limit: bool,
+    pub guest_unrest: u32,
+    pub guest_beta: f64,
+}
+
+/// A guest army (standing access).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct GuestInfo {
+    pub marshal: MarshalId,
+    pub owner: PlayerId,
+    pub host: PlayerId,
+    pub territory: TerritoryId,
+    pub units: u32,
+    /// Units on the territory and its forage limit now.
+    pub armies: u32,
+    pub forage_limit: u32,
+    pub threatened: bool,
+    /// Overstaying now: unrest for the guest at the end of its turn (`at_limit`), and the host's
+    /// friendliness lost (`over_limit`).
+    pub at_limit: bool,
+    pub over_limit: bool,
+    /// The last round the access treaty holds (the army must leave after it).
+    pub access_until: u32,
+    /// Friendliness the host has lost toward the guest so far for overstaying.
+    pub grievance: f64,
+}
+
+fn guest_info(s: &GameState, m: &engine::Marshal) -> Option<GuestInfo> {
+    let t = m.territory?;
+    let host = s.owner[t as usize];
+    let (at_limit, over_limit) = s.overstay(m);
+    let access_until = s.treaties_between(m.owner, host).filter(|x| x.kind == TreatyKind::Access).map(|x| x.until).max().unwrap_or(0);
+    Some(GuestInfo {
+        marshal: m.id,
+        owner: m.owner,
+        host,
+        territory: t,
+        units: m.units,
+        armies: s.armies[t as usize],
+        forage_limit: s.forage_limit(t),
+        threatened: s.guest_threatened(t, m.owner),
+        at_limit,
+        over_limit,
+        access_until,
+        grievance: s.grievance(host, m.owner),
+    })
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -230,6 +301,42 @@ fn diplomacy_info(s: &GameState, p: PlayerId) -> Option<DiplomacyInfo> {
     } else {
         Vec::new()
     };
+    let stays = if mine && s.phase == Phase::Attack && s.stay_on() {
+        s.legal_actions()
+            .into_iter()
+            .filter_map(|a| {
+                let Action::MarchArmy { marshal, to } = a else { return None };
+                if !s.can_stay(p, to) {
+                    return None;
+                }
+                let m = &s.marshals[marshal as usize];
+                let from = m.territory?;
+                let armies = s.armies[to as usize] + s.march_attackers(marshal);
+                let limit = s.forage_limit(to) + s.train(m);
+                let threatened = s.guest_threatened(to, p);
+                Some(StayOption {
+                    marshal,
+                    from,
+                    to,
+                    host: s.owner[to as usize],
+                    threatened,
+                    at_limit: !threatened && armies >= limit,
+                    over_limit: !threatened && armies > limit,
+                    guest_unrest: rn.guest_unrest,
+                    guest_beta: rn.guest_beta,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let (guests, hosted) = if s.stay_on() {
+        let g = s.marshals.iter().filter(|m| m.owner == p && s.is_guest(m)).filter_map(|m| guest_info(s, m)).collect();
+        let h = s.marshals.iter().filter(|m| m.territory.is_some_and(|t| s.owner[t as usize] == p) && m.owner != p).filter_map(|m| guest_info(s, m)).collect();
+        (g, h)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     Some(DiplomacyInfo {
         respond,
         treaties,
@@ -250,6 +357,9 @@ fn diplomacy_info(s: &GameState, p: PlayerId) -> Option<DiplomacyInfo> {
                 unrest: s.unrest_rule(q).map(|(u, _)| UnrestInfo { level: s.unrest.get(q as usize).copied().unwrap_or(0), threshold: u.threshold }),
             })
             .collect(),
+        stays,
+        guests,
+        hosted,
     })
 }
 
@@ -867,7 +977,7 @@ impl Prompt {
                         continue;
                     }
                     let to: Vec<TerritoryId> =
-                        s.map.neighbours(from).iter().copied().filter(|&t| s.owner[t as usize] != p && !s.at_peace(p, s.owner[t as usize])).collect();
+                        s.map.neighbours(from).iter().copied().filter(|&t| s.owner[t as usize] != p && !s.attack_blocked(p, t)).collect();
                     if !to.is_empty() {
                         out.attack.push(AttackFrom { from, to, max_dice: a.min(3) as u8, units: a });
                     }
@@ -973,6 +1083,12 @@ impl Prompt {
             }
             v.extend(d.breakable.iter().map(|b| Action::BreakTreaty { with: b.with }));
             v.extend(d.marches_through.iter().copied());
+            for st in &d.stays {
+                let a = Action::MarchArmy { marshal: st.marshal, to: st.to };
+                if !v.contains(&a) {
+                    v.push(a);
+                }
+            }
             if let Some(sub) = &d.subsidy {
                 for &to in &sub.targets {
                     for amount in 1..=sub.max {
@@ -1298,6 +1414,7 @@ mod tests {
         r.nations.diplomacy = true;
         r.nations.breakable = true;
         r.nations.subsidies_general = true;
+        r.nations.access_stay = true;
         let rules = Arc::new(r);
         let mut s = GameState::new(map, rules, n, 3);
         let mut dice = RngDice::for_game(3);
@@ -1311,7 +1428,26 @@ mod tests {
             // typed raises, marshals and battles).
             let dip = |a: &Action| {
                 matches!(a, Action::Offer { .. } | Action::Respond { .. } | Action::BreakTreaty { .. } | Action::MarchThrough { .. } | Action::Subsidy { .. })
+                    || matches!(a, Action::MarchArmy { to, .. } if s.can_stay(s.current, *to))
             };
+            // Standing access: every guest listed is a guest, of the right seat.
+            for g in d.guests.iter().chain(d.hosted.iter()) {
+                assert!(s.is_guest(&s.marshals[g.marshal as usize]));
+                assert!(g.owner == seat || g.host == seat);
+            }
+            // Stay targets are friendly marches in the army's list (no battle), marked `stay`.
+            {
+                let nap = &p.nap;
+                for st in &d.stays {
+                    let m = nap.marches.iter().find(|m| m.marshal == st.marshal).expect("stay army in marches");
+                    assert!(m.to.iter().any(|t| t.to == st.to && t.stay && !t.attack), "stay {st:?} not a stay march");
+                }
+                for m in &nap.marches {
+                    for t in &m.to {
+                        assert_eq!(t.stay, s.can_stay(seat, t.to));
+                    }
+                }
+            }
             let all: Vec<Action> = p.all_actions().into_iter().filter(|a| dip(a)).collect();
             let set: HashSet<Action> = all.iter().copied().collect();
             for a in &all {

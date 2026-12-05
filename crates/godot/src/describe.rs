@@ -231,6 +231,18 @@ pub fn describe(st: &Step, r: &Replay) -> String {
             "attrition" => extras.push(format!("{} lost {} to attrition on {}", nm.player(e, "player"), n_or_q(e, "count"), nm.terr(e, "territory"))),
             "retreat" => extras.push(format!("{} retreated", nm.player(e, "player"))),
             "revolt" => extras.push(format!("revolt in {}", nm.terr(e, "territory"))),
+            // Standing access (second diplomacy round).
+            "army_expelled" => extras.push(match num(e, "to") {
+                Some(_) => format!("{} leaves {} for {} (access over)", nm.marshal(e, "marshal"), nm.terr(e, "from"), nm.terr(e, "to")),
+                None => format!("{} disbands in {} (access over)", nm.marshal(e, "marshal"), nm.terr(e, "from")),
+            }),
+            "overstay" => extras.push(format!(
+                "{} overstays in {} (unrest {}{})",
+                nm.player(e, "player"),
+                nm.terr(e, "territory"),
+                n_or_q(e, "level"),
+                if e.get("beta").and_then(Value::as_f64).unwrap_or(0.0) > 0.0 { format!(", {} less friendly", nm.player(e, "host")) } else { String::new() }
+            )),
             "marshal_lost" => extras.push(format!(
                 "{} {}",
                 nm.marshal(e, "marshal"),

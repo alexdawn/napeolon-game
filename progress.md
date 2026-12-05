@@ -1,10 +1,10 @@
-# Progress (2026-12-02)
+# Progress (2026-12-03)
 
 A snapshot of where the project stands. The detailed record is in `plan.md`, `docs/notes.md`, `docs/europe.md`, `docs/attitudes.md` and `docs/godot-plan.md`.
 
 ## On master
 
-All tests pass, as of the Godot merge (2026-12-02, merge commit e24c976):
+All tests pass, as of the diplomacy2 merge (2026-12-03): the overflow-checked workspace, 78 viewer tests, and the Godot checks (240 + 213 + 107). Master now holds every branch: phase 4, balance, diplomacy, diplomacy2, and `godot` up to e24c976. Earlier list:
 - the Rust workspace, with overflow checks (`CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true cargo test --release --workspace`);
 - 78 viewer tests (3 skipped);
 - the `strategy-godot` crate tests (21) and the `play` tests;
@@ -46,57 +46,49 @@ All tests pass, as of the Godot merge (2026-12-02, merge commit e24c976):
 - **Treasury:** on in the preset. Unspent gold carries over, and there is a `bank` action. It barely changes balance so far.
 - Phase 4's open questions are in `plan.md`: escorted embarking from a contested sea, MCTS and ship groups, wolf and hahn without ships.
 
-## On branch `godot`, not merged: the diplomacy screen (2026-12-02)
+- **Second diplomacy round (diplomacy2, merged 2026-12-03):**
+  - **Long games aren't stalemates.** Conquest runs at about 8.5 territories a round all game. Peace offers pause about 30% of the borders between majors, and 9 of 16 VP is a high bar.
+  - **Agent fixes:** neighbours at peace are no longer treated as threats or targets; MCTS only makes the naval moves greedy would (transports per seat 14.7 → 2.1, none lost at sea).
+  - **Offers that may be refused:** AIs make them to other AIs only (about 0.4 refused a game). Human seats get only reasonable offers (`Agent::is_human`).
+  - **Standing access (`nations.access_stay`, on):** armies may stay in access-partner land.
+    - Guests defend first, and are sent home when access ends.
+    - An army at or over the territory's forage limit, with no threat nearby, gives the guest +1 unrest. Over the limit, it also costs the host's friendliness 0.05.
+  - **Scores:** France .54, Britain .39, Austria .55, Prussia .63, Russia .49, Spain .45, Ottomans .45 (7 greedy). The mixed field is between .36 and .63.
+  - **Games still run long:** 44% of greedy games and 81% of mixed games reach round 30. MCTS idles late in the game, so Britain holds the Channel.
+  - **Proposal:** `victory_vp: 8` (52% → 34% at the limit with greedy) or a longer limit with seasons. Open questions are in `plan.md` and `docs/notes.md`.
+  - **Merge fix:** the play prompt's garrison targets now use the engine's `attack_blocked`, so guest armies under a treaty are respected.
 
-Worktree: `../strategy-game-godot`. Branched from master at e24c976. Details in "Branch `godot`" below, "Diplomacy screen".
-- **Diplomacy (D):** the other majors with friendliness, treaties and rounds left (starting ones by name), access and unrest; per power Propose (peace or access, 1–12 rounds, optional payment; trade hidden when not offered), Subsidy (up to the pool) and Break (its cost: unrest, revolt risk, every major less friendly; then a confirmation).
-- **Offers to a human:** a window naming who is asked ("Prussia: France offers you peace (no attacks) for 5 rounds (through round 6) + 3 points"); in hot seat a "Pass to Prussia" cover first and a "Back to France" cover after. AI offers arrive the same way.
-- **Map:** with an army selected, access land gets a dashed blue ring and march-through targets (from the prompt) are moves.
-- **A shared-code fix to review:** `play::session::parse_rules` refused Europe preset log headers (`region_bonuses: false`), so Retry, Load and Surrender failed on Europe games. Also new in the prompt: `diplomacy.powers`.
+## On branch `godot` (ahead of master by the diplomacy screen)
 
-Already on master (from the branch):
-- **Balance round in play and replay (2026-12-02):** fortress towers with wall counts, walls in the battle modal and odds, treaties under the score table with refusal reasons and a log line when one ends, province points with the carry ("Provinces: 26 pts → 5 (5 pts each), 1 carried to next turn") and a points income layer; log sentences for subsidies, decay and defeat reforms, uprisings and liberation. Playtest-2 notes: winner window centred on the map, ship icons in the nation's colour, unit-type icons.
-- **A shared-code fix to review:** `play::prompt` offered attack targets under a treaty and single-ship moves for an army's transports (both illegal; found by the prompt tests after the merge). It also gained `walls` in march odds and battles.
-- **M3:** the full viewer: trails, ships, army counters, and the decision, chart and attitudes tabs.
-- **M4:** classic play: new-game screen, human against greedy or MCTS, paced AI playback, hot seat with a cover screen, logs in `runs/human/`.
-- **M5:** naval play, with ship groups that split and join.
-- **M6:** Napoleonic play, including Europe 1805: army marches, battle panel, unit types, forage overlay, rules help, reforms, unrest, subsidies, VP.
-- **M7:** Linux export (`tools/godot_export.sh`). Windows needs the `x86_64-pc-windows-gnu` target and MinGW.
-- **"Retry from here"** in the viewer works: it replays the log with the same seed up to that position, then hands you the chosen seat.
-- **A shared-code change to review:** `crates/play` now accepts the Napoleonic rules sections and all of a scenario's seats. The frozen web page still refuses the Napoleonic rules.
-- **Playtest 1 quick wins (2026-11-29), all 19 from `godot-play-test.md`:**
-  - a battle window over the map, with coloured losses and kills;
-  - "Menu (M)": save, load, surrender (an AI takes your seat and you watch), and "Are you sure?" if unsaved;
-  - a dark navy and parchment theme;
-  - click-and-drag moves;
-  - a red glow for armies over the forage limit; VP stars; an income layer (I);
-  - a large points label; the end button bottom right ("Finish attacking →" / "End turn →", confirming if armies can still move);
-  - round numbers in the log, which scrolls to the newest line;
-  - score table styling; minors not counted as players; markdown rules; strength bars; bigger army counters; spent armies greyed out.
-  - **The Switzerland join was a display problem, not a rules bug:** the join worked but showed nothing. Now it shows a log line ("marches to the guns from … (+N)"), a dashed arrow on the map, and "(joined from …)" in the battle window. A test checks every offered join.
-  - **Limits:** a left-press on a movable counter drags it instead of panning the map; save/load and surrender keep one human seat (others become greedy).
-- **To try it:** `GODOT=~/Downloads/Godot_v4.6.1-stable_linux.x86_64`, run `tools/godot_build.sh` in that worktree, then:
-  - `$GODOT --path godot -- --new-game`
-  - Europe as France: `$GODOT --path godot -- --play maps/europe-naval.json --ai greedy,greedy,greedy,greedy,greedy,greedy --rules '{"preset":"napoleonic-europe"}'`
+- **Diplomacy screen (D):**
+  - friendliness, treaties, access and unrest for each major;
+  - propose peace or access with a payment; subsidies; breaking a treaty with its cost and a confirmation.
+- **Being asked:** an offer window naming who is asked, with "Pass to Prussia" / "Back to France" covers in hot seat.
+- **Map:** access land ringed when an army is selected, and march-through moves.
+- **Shared-code fix to review:** `play::session::parse_rules` rejected Europe preset log headers, which broke Retry, Load and Surrender on Europe games. It's fixed on `godot` only.
+- **Not on the branch yet:** diplomacy2's standing access (staying as a guest). Merge master into `godot` and show stays and guests (prompt fields `stays`, `guests`, `hosted`).
+- **To try it:** in `../strategy-game-godot`, run `tools/godot_build.sh`, then `$GODOT --path godot -- --new-game`.
+- Everything from M3 to M7, playtests 1–2, phase 4 and the balance round is on master; the history is in the "Branch `godot`" section below.
 
 ## Next steps
 
-1. **Playtest the diplomacy screen on `godot`,** then merge it into master. The `diplomacy2` branch (armies stopping in access land) may change the march-through prompt; the UI follows the prompt's targets.
-2. **The rules design pass from playtest 1, closer to Shogun than Risk (in `plan.md`):**
+1. **Playtest the diplomacy screen** on `godot`. Merge master in first, for diplomacy2's standing access, add guest and stay UI, then merge into master.
+2. **Decide the game length:** `victory_vp` 8, or 40–45 rounds with seasons. Late-game MCTS idling is the next agent job.
+3. **The rules design pass from playtest 1, closer to Shogun than Risk (in `plan.md`):**
    - undo until the first attack;
    - moving units between garrison and army;
    - garrisons moving 1;
    - one move-and-attack phase;
    - provinces allowed to drop to 0;
    - from playtest 2: level-ups after the turn and slower, garrison battles played like marshal battles.
-3. **Seasons** (`plan.md`): quarterly rounds, per-territory winter, harsh winters and late springs, and "Spring 1806" on screen.
-4. **Balance follow-ups** after the rules pass and seasons: a light retune, and the open questions above.
-5. **Godot follow-ups:**
+4. **Seasons** (`plan.md`): quarterly rounds, per-territory winter, harsh winters and late springs, and "Spring 1806" on screen.
+5. **Balance follow-ups** after the rules pass and seasons: a light retune, and the open questions above.
+6. **Godot follow-ups:**
    - Windows export.
    - Animations: tweens and dice.
    - A defender prompt for retreat and join choices, which needs engine support.
    - Unit-type odds for garrison attacks.
-6. **Later:**
+7. **Later:**
    - Random events instead of cards.
    - Diplomacy and annexation penalties for minors.
    - Mercenaries.

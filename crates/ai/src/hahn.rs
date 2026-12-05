@@ -83,11 +83,12 @@ pub struct HahnAgent {
     rng: Rng,
     /// Public attitudes, when this seat plays by them (see `attack`).
     att: Option<std::sync::Arc<crate::attitudes::AttitudeView>>,
+    humans: u32,
 }
 
 impl HahnAgent {
     pub fn new(cfg: HahnConfig) -> Self {
-        HahnAgent { cfg, rng: Rng::new(0), att: None }
+        HahnAgent { cfg, rng: Rng::new(0), att: None, humans: 0 }
     }
 }
 
@@ -253,10 +254,11 @@ impl Agent for HahnAgent {
     fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
         let s = obs.state;
         self.att = ctx.attitudes.clone();
+        self.humans = ctx.humans;
         if let Some(t) = best_trade(s, legal) {
             return Decision::new(t);
         }
-        if let Some(r) = crate::util::scenario_action(s, legal, self.att.as_deref()).or_else(|| crate::util::liberate_action(s, legal)) {
+        if let Some(r) = crate::util::scenario_action(s, legal, self.att.as_deref(), self.humans).or_else(|| crate::util::liberate_action(s, legal)) {
             return Decision::new(r);
         }
         // Marshal ruleset (our extension, not in the paper): armies attack by the agent's own

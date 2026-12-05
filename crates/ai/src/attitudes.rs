@@ -314,6 +314,9 @@ impl Agent for AttitudeAgent {
     fn attitude_role(&self) -> Option<&Role> {
         Some(&self.role)
     }
+    fn is_human(&self) -> bool {
+        matches!(self.role, Role::Human(..)) || self.inner.is_human()
+    }
 }
 
 /// The public attitudes at one moment, as agents see them.
@@ -641,6 +644,23 @@ impl Diplomacy {
                     if let Some((_, lo, hi, _, _)) = self.target_params(i, q) {
                         let b = &mut self.beta[i * n + q];
                         *b = (*b - drop * k as f64).clamp(lo, hi);
+                    }
+                }
+            }
+            self.rebuild_view();
+        }
+        // Standing access: a host's friendliness toward a guest that overstays falls.
+        if after.nations.grievance != before.nations.grievance {
+            let n = self.n;
+            for h in 0..n {
+                for g in 0..n {
+                    let d = after.grievance(h as PlayerId, g as PlayerId) - before.grievance(h as PlayerId, g as PlayerId);
+                    if d <= 0.0 {
+                        continue;
+                    }
+                    if let Some((_, lo, hi, _, _)) = self.target_params(h, g) {
+                        let b = &mut self.beta[h * n + g];
+                        *b = (*b - d).clamp(lo, hi);
                     }
                 }
             }
