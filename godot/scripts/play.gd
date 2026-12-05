@@ -1986,6 +1986,13 @@ func _track_battle(l: Dictionary) -> bool:
 			"battle":
 				if int(e.get("to", -1)) == int(bt.to):
 					(bt.rounds as Array).append([int(e.attacker_losses), int(e.defender_losses)])
+					# The round's dice: the engine's phases, or dice consistent with the losses.
+					var ph: Array = e.get("phases", [])
+					if ph.is_empty():
+						var bu = e.get("by_unit")
+						ph = DiceTray.synth_round(int(bt.att_left), int(bt.def_left),
+							bu.attacker if bu != null else int(e.attacker_losses), bu.defender if bu != null else int(e.defender_losses))
+					(bt.dice as Array).append(ph)
 					bt.att_left = maxi(0, int(bt.att_left) - int(e.attacker_losses))
 					bt.def_left = maxi(0, int(bt.def_left) - int(e.defender_losses))
 			"army_joined":
@@ -2033,7 +2040,7 @@ func _new_track(to: int, from: int, attacker: int, defender: int) -> Dictionary:
 		rows.append([_walls_label(to), w, "first hits"])
 	return {"to": to, "from": from, "lead": -1, "attacker": attacker, "defender": defender, "rounds": [], "joined": [],
 		"def_joined": [], "open": true, "outcome": "", "ended": false, "landing": false, "zone": -1, "att_rows": [],
-		"def_rows": rows, "att_left": 0, "def_left": total, "key": "%d:%d:%d" % [shown, to, attacker]}
+		"def_rows": rows, "att_left": 0, "def_left": total, "dice": [], "key": "%d:%d:%d" % [shown, to, attacker]}
 
 
 ## "🏰 Walls (Magdeburg)" for a fortress territory's walls row.
@@ -2105,6 +2112,11 @@ func _battle_info(b) -> Dictionary:
 	info.sides = [{"head": ("Your armies" if you_att else an), "rows": att_rows, "total": at, "kinds": ak},
 		{"head": ("Your defenders" if you_def else dn + " (defending)"), "rows": def_rows, "total": dt, "kinds": dk, "walls": walls_now}]
 	info.rounds = rounds
+	var dl: Array = bt.get("dice", [])
+	if not dl.is_empty() and dl.size() == rounds.size():
+		info.dice = dl[dl.size() - 1]
+		if not (info.dice as Array).is_empty() and bool(info.dice[0].get("synthetic", false)):
+			info.dice_note = "(dice drawn from the losses)"
 	if you_att:
 		info.heads = ["You lost", "You killed"]
 		info.loss_colours = [BattleView.RED, BattleView.GREEN]
@@ -2291,7 +2303,8 @@ func _watch_battle(k: int) -> void:
 	_battle_extra(true)
 	battle_layer.visible = true
 	var base := float(SPEEDS[speed][1])
-	_watch_hold = maxf(_watch_hold, base * (1.0 + 1.8 * new_rounds) + (base * 4.0 if bt.get("ended", false) else 0.0))
+	var dice_s := battle_view.dice.duration() if battle_view.dice.is_playing() else 0.0
+	_watch_hold = maxf(_watch_hold, maxf(base * (1.0 + 1.8 * new_rounds), dice_s + base) + (base * 4.0 if bt.get("ended", false) else 0.0))
 	_watch_close = bool(bt.get("ended", false))
 
 

@@ -33,6 +33,7 @@ var rounds_total: Label
 var note: Label
 var buttons: HBoxContainer
 var extra: HBoxContainer  ## watch-mode controls (skip, show AI battles)
+var dice: DiceTray  ## the newest round's dice (playtest 3)
 
 var _key := ""  ## identity of the battle shown (rounds animate only within one battle)
 var _rounds_shown := 0
@@ -77,6 +78,9 @@ func _init() -> void:
 		k.custom_minimum_size = Vector2(COL_W, 22)
 		box.add_child(k)
 		side_kinds.append(k)
+	dice = DiceTray.new()
+	dice.name = "Dice"
+	col.add_child(dice)
 	col.add_child(HSeparator.new())
 	# Rounds: a header row, then a fixed-height table.
 	var hdr := HBoxContainer.new()
@@ -179,6 +183,7 @@ func show_battle(info: Dictionary) -> void:
 			_animate_cell(a, int(r[0]), delay, lc[0])
 			_animate_cell(d, int(r[1]), delay, lc[1])
 			_animate_row_label(lab, delay)
+	_show_dice(info, rounds.size() > start and start >= 0, heads)
 	_rounds_shown = rounds.size()
 	var la := 0
 	var ld := 0
@@ -194,6 +199,36 @@ func show_battle(info: Dictionary) -> void:
 	note.text = str(info.get("note", ""))
 	if rounds.size() > start:
 		_scroll_to_end.call_deferred()
+
+
+## The newest round's dice: animated when the round is new, settled otherwise; none before
+## the first round. `info.dice`: the round's phases (battle event `phases`, or
+## DiceTray.synth_round), `info.dice_note`.
+func _show_dice(info: Dictionary, fresh: bool, heads: Array) -> void:
+	var ph: Array = info.get("dice", [])
+	var rounds: Array = info.get("rounds", [])
+	if ph.is_empty():
+		dice.clear()
+		return
+	var sides: Array = info.get("sides", [{}, {}])
+	for i in 2:
+		dice.side_names[i] = _short(str((sides[i] as Dictionary).get("head", "")) if i < sides.size() else "")
+	dice.note = str(info.get("dice_note", ""))
+	var seed_text := "%s:%d" % [_key, rounds.size()]
+	if fresh and pace > 0.0:
+		dice.play(ph, dice_seconds(pace), seed_text)
+	else:
+		dice.show_static(ph, seed_text)
+
+
+## Seconds per combat phase for a round pace: quick (well under a second).
+static func dice_seconds(round_pace: float) -> float:
+	return clampf(round_pace * 1.2, 0.3, 0.7)
+
+
+static func _short(head: String) -> String:
+	var h := head.replace(" (defending)", "")
+	return h if h.length() <= 12 else h.substr(0, 11) + "…"
 
 
 func _scroll_to_end() -> void:
@@ -300,6 +335,7 @@ func _animate_row_label(l: Label, delay: float) -> void:
 
 ## Finish every running animation at once (skip).
 func finish_animations() -> void:
+	dice.skip()
 	for tw in _tweens:
 		if tw.is_valid() and tw.is_running():
 			tw.custom_step(100.0)
@@ -309,4 +345,5 @@ func finish_animations() -> void:
 ## Start the next battle fresh.
 func reset() -> void:
 	finish_animations()
+	dice.clear()
 	_key = ""
