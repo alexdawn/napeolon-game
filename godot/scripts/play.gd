@@ -37,6 +37,7 @@ const RING_SOURCE := Color("#e8c14a")
 const RING_TARGET := Color("#e34948")
 const RING_FRIEND := Color("#2a9d5c")
 const RING_SELECTED := Color("#111111")
+const RING_STAY := Color("#4f9fd8")  ## standing access: stay in a partner's land as a guest
 const PHASE_TITLES := {"setup_place": "Setup: place armies", "reinforce": "Reinforce", "forced_trade": "Trade cards",
 	"place_after_trade": "Place armies", "attack": "Attack", "occupy": "Move in", "fortify": "Fortify",
 	"battle": "Battle", "join": "Join the battle", "respond": "Answer an offer", "game_over": "Game over"}
@@ -724,7 +725,7 @@ static func _live(m: Dictionary) -> bool:
 
 ## territory -> {names, colour, units} for the marshal markers and army pills.
 func _marshal_markers() -> Dictionary:
-	return BadgeLayerScript.markers_from(state.marshals, marshal_name, seat_colour)
+	return BadgeLayerScript.markers_from(state.marshals, marshal_name, seat_colour, state.get("owner", PackedInt32Array()))
 
 
 func marshal_name(id: int) -> String:
@@ -1209,9 +1210,9 @@ func _update_rings() -> void:
 			var own: PackedInt32Array = state.get("owner", PackedInt32Array())
 			for a in _through(sel_army):
 				var tt := int(a.to)
-				r[tt] = RING_FRIEND if tt < own.size() and own[tt] == int(prompt.seat) else RING_TARGET
+				r[tt] = RING_FRIEND if tt < own.size() and own[tt] == int(prompt.seat) else (RING_STAY if _access_land().has(tt) else RING_TARGET)
 			for t in m.get("to", []):
-				r[int(t.to)] = RING_TARGET if t.attack else RING_FRIEND
+				r[int(t.to)] = RING_TARGET if t.attack else (RING_STAY if t.get("stay", false) else RING_FRIEND)
 			r[int(m.get("from", 0))] = RING_SELECTED
 			if sel_to >= 0:
 				r[sel_to] = RING_SELECTED
@@ -1720,6 +1721,33 @@ func _access_land() -> Dictionary:
 	return out
 
 
+## Standing access: the stay option for army `id` marching to `t` (diplomacy.stays), or {}.
+func _stay(id: int, t: int) -> Dictionary:
+	if prompt == null or prompt.get("diplomacy") == null:
+		return {}
+	for st in prompt.diplomacy.get("stays", []):
+		if int(st.marshal) == id and int(st.to) == t:
+			return st
+	return {}
+
+
+## "Bavaria as a guest of Austria (at the forage limit: +1 unrest a turn)".
+func stay_text(id: int, t: int) -> String:
+	var st := _stay(id, t)
+	var own: PackedInt32Array = state.get("owner", PackedInt32Array())
+	var host := int(st.get("host", own[t] if t < own.size() else -1))
+	var txt := "%s as a guest of %s" % [data.territory_name(t), nation_name(host)]
+	if st.is_empty():
+		return txt
+	if bool(st.get("threatened", false)):
+		return txt + " (an enemy is near: no cost)"
+	if bool(st.get("over_limit", false)):
+		return txt + " (over the forage limit: +%d unrest a turn, %s less friendly)" % [int(st.guest_unrest), nation_name(host)]
+	if bool(st.get("at_limit", false)):
+		return txt + " (at the forage limit: +%d unrest a turn)" % int(st.guest_unrest)
+	return txt
+
+
 func _march(id: int) -> Dictionary:
 	if prompt == null:
 		return {}
@@ -1753,7 +1781,7 @@ func _army_click(t: int) -> bool:
 		for a in _through(sel_army):
 			if int(a.to) == t:
 				var own: PackedInt32Array = state.get("owner", PackedInt32Array())
-				if t < own.size() and own[t] == int(prompt.seat):
+				if t < own.size() and (own[t] == int(prompt.seat) or _access_land().has(t)):
 					act({"kind": "march_through", "marshal": sel_army, "via": int(a.via), "to": t})
 				else:
 					sel_to = t
@@ -1812,13 +1840,16 @@ func _prompt_army(p: Dictionary) -> void:
 	prompt_box.add_child(sheet)
 	prompt_box.add_child(UnitIcons.row(m.kinds, 20.0, 14))
 	if sel_to < 0:
-		prompt_hint.text = "Click a green territory to march, a red one to attack. Esc deselects."
+		prompt_hint.text = "Click a green territory to march, a red one to attack%s. Esc deselects." % (
+			", a blue one to stay as a guest" if (m.to as Array).any(func(x): return x.get("stay", false)) else "")
 		var lines := PackedStringArray()
 		for t in m.to:
 			if t.attack:
 				var wl := int(t.odds.get("walls", 0))
 				lines.append("⚔ %s: %d%% (%d vs %d%s)" % [data.territory_name(int(t.to)), roundi(float(t.odds.p_win) * 100),
 					_sum(t.odds.attackers), _sum(t.odds.defenders), ", incl. %d walls" % wl if wl > 0 else ""])
+			elif t.get("stay", false):
+				lines.append("⌂ %s" % stay_text(sel_army, int(t.to)))
 			else:
 				lines.append("→ %s%s" % [data.territory_name(int(t.to)), " (−%d attrition)" % int(t.attrition) if int(t.get("attrition", 0)) > 0 else ""])
 		for a in _through(sel_army):
@@ -2922,13 +2953,22 @@ func counter_lines(mp: Vector2) -> PackedStringArray:
 			for u in mk.units:
 				in_armies += int(u)
 			lines.append("In armies: %d · garrison: %d" % [in_armies, state.armies[t] - in_armies])
+			var gu := 0
+			for k in mk.ids.size():
+				if k < mk.get("guests", []).size() and mk.guests[k]:
+					gu += int(mk.units[k])
+			if gu > 0:
+				lines.append("Incl. %d in guest armies (standing access)" % gu)
 		return lines
 	var i := int(c.army)
 	var id: int = mk.ids[i]
 	for m in state.marshals:
 		if int(m.id) != id:
 			continue
-		lines.append("%s · %s's army" % [marshal_name(id), who])
+		var mo := int(m.get("owner", o))
+		lines.append("%s · %s's army" % [marshal_name(id), names[mo] if mo >= 0 and mo < names.size() else "?"])
+		if mo != o:
+			lines.append(guest_line(id, mo, o))
 		var u := "%d units" % int(m.get("units", 0))
 		if m.get("cavalry") != null:
 			u += " (%d inf, %d cav, %d art)" % [int(m.units) - int(m.cavalry) - int(m.get("artillery", 0)), int(m.cavalry), int(m.get("artillery", 0))]
@@ -2937,6 +2977,21 @@ func counter_lines(mp: Vector2) -> PackedStringArray:
 		if is_human(o) and int(m.get("moves_left", 0)) == 0:
 			lines.append("No marches left this turn")
 	return lines
+
+
+## A guest army's line (standing access): whose land, until when, overstaying.
+func guest_line(id: int, guest: int, host: int) -> String:
+	var txt := "Guest in %s's land (standing access)" % nation_name(host)
+	if prompt != null and prompt.get("diplomacy") != null:
+		for g in prompt.diplomacy.get("guests", []) + prompt.diplomacy.get("hosted", []):
+			if int(g.marshal) != id:
+				continue
+			txt += ", access through round %d" % int(g.access_until)
+			if bool(g.get("over_limit", false)):
+				txt += "; over the forage limit: %s +unrest, %s less friendly" % [nation_name(guest), nation_name(host)]
+			elif bool(g.get("at_limit", false)):
+				txt += "; at the forage limit: %s +unrest each turn" % nation_name(guest)
+	return txt
 
 
 ## Tooltip for a province: name, region, owner, victory city, income, forage.

@@ -161,6 +161,31 @@ pub fn melee_hits<D: Dice + ?Sized>(side: &Kinds, attacker: bool, dice: &mut D) 
     }
 }
 
+/// One side's fire in a combat phase by firing type `[infantry, cavalry, artillery]`: the dice
+/// rolled and the dice that hit (for the battle event's `phases`). Rolls exactly the dice
+/// [`ranged_hits`] (`ranged`) or [`melee_hits`] rolls, in the same order, so the hits add up to
+/// theirs on the same dice stream. Keep the two in step.
+pub fn fire_by_type<D: Dice + ?Sized>(side: &Kinds, attacker: bool, ranged: bool, dice: &mut D) -> (Kinds, Kinds) {
+    let mut n = [0u32; 3];
+    let mut h = [0u32; 3];
+    if ranged {
+        n[ART] = side[ART];
+        h[ART] = roll(dice, side[ART], 2);
+    } else if attacker {
+        let supported = side[INF].min(side[ART]);
+        n[INF] = side[INF];
+        h[INF] = roll(dice, supported, 2) + roll(dice, side[INF] - supported, 1);
+        n[CAV] = side[CAV];
+        h[CAV] = roll(dice, side[CAV], 3);
+    } else {
+        n[INF] = side[INF];
+        h[INF] = roll(dice, side[INF], 2);
+        n[CAV] = side[CAV];
+        h[CAV] = roll(dice, side[CAV], 2);
+    }
+    (n, h)
+}
+
 /// Hits of a free round of fire (a retreating enemy doesn't fire back): every unit of the
 /// winner fires once at its value (attack values if the winner attacked).
 pub fn free_round_hits<D: Dice + ?Sized>(side: &Kinds, attacker: bool, dice: &mut D) -> u32 {
@@ -329,6 +354,24 @@ mod tests {
         fn fleet_hits(&mut self, n: u32, hit_on: u8) -> u32 {
             // A&A die `self.0 + 1` hits on `value = 7 - hit_on` or less.
             if self.0 + 1 <= 7 - hit_on as u32 { n } else { 0 }
+        }
+    }
+
+    /// `fire_by_type` rolls what `ranged_hits` / `melee_hits` roll, hit for hit.
+    #[test]
+    fn fire_by_type_matches_the_phase_hits() {
+        for seed in 0..200u64 {
+            let mut r = crate::rng::Rng::new(seed);
+            let side = [r.below(9), r.below(5), r.below(5)];
+            for (attacker, ranged) in [(true, true), (false, true), (true, false), (false, false)] {
+                let mut d1 = SimDice(crate::rng::Rng::new(seed + 1000));
+                let mut d2 = SimDice(crate::rng::Rng::new(seed + 1000));
+                let want = if ranged { ranged_hits(&side, attacker, &mut d1) } else { melee_hits(&side, attacker, &mut d1) };
+                let (n, h) = fire_by_type(&side, attacker, ranged, &mut d2);
+                assert_eq!(total(&h), want);
+                assert!((0..3).all(|k| h[k] <= n[k]));
+                assert_eq!(d1.0.below(1 << 30), d2.0.below(1 << 30), "same dice consumed");
+            }
         }
     }
 

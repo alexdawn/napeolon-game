@@ -242,7 +242,7 @@ func seek(p: int) -> void:
 
 ## territory -> {"names", "colour"} for every marshal on the board at this position.
 func _marshal_markers() -> Dictionary:
-	return BadgeLayerScript.markers_from(state.marshals, marshal_name, seat_colour)
+	return BadgeLayerScript.markers_from(state.marshals, marshal_name, seat_colour, state.get("owner", PackedInt32Array()))
 
 
 ## Fill the visible side tab for the current position (the others update when shown).

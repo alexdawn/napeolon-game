@@ -26,7 +26,7 @@ var colours := PackedColorArray()
 var changed := {}  # territory -> true
 var cavalry := PackedInt32Array()  # empty without unit types
 var artillery := PackedInt32Array()
-var marshals := {}  # territory -> {"names": PackedStringArray, "units": PackedInt32Array, "ids": PackedInt32Array, "colour": Color}
+var marshals := {}  # territory -> {"names", "units", "ids", "colour", "colours", "guests"} (markers_from)
 ## Hover targets drawn last frame: [Rect2 (map units), territory, army index (-1: the badge)].
 var hits: Array = []
 ## Play (M6): forage limits per territory for the overlay (empty: off).
@@ -127,20 +127,25 @@ func set_units(cav: PackedInt32Array, art: PackedInt32Array) -> void:
 	queue_redraw()
 
 
-## Marker data from a board's marshals: territory -> {names, units, ids, colour} (parallel
-## arrays, one entry per army on the territory).
-static func markers_from(list: Array, name_of: Callable, colour_of: Callable) -> Dictionary:
+## Marker data from a board's marshals: territory -> {names, units, ids, colour, colours,
+## guests} (parallel arrays, one entry per army on the territory). With `owners` (the board's
+## territory owners), an army standing in another power's land is a guest (standing access):
+## its tag keeps its own colour and gets a "guest" mark.
+static func markers_from(list: Array, name_of: Callable, colour_of: Callable, owners := PackedInt32Array()) -> Dictionary:
 	var out := {}
 	for m in list:
 		if m.get("territory") == null:
 			continue
 		var t := int(m.territory)
+		var owner := int(m.get("owner", -1))
 		if not out.has(t):
 			out[t] = {"names": PackedStringArray(), "units": PackedInt32Array(), "ids": PackedInt32Array(),
-				"colour": colour_of.call(int(m.get("owner", -1)))}
+				"colour": colour_of.call(owner), "colours": PackedColorArray(), "guests": []}
 		out[t].names.append(name_of.call(int(m.id)))
 		out[t].units.append(int(m.get("units", 0)) if m.get("units") != null else 0)
 		out[t].ids.append(int(m.id))
+		out[t].colours.append(colour_of.call(owner))
+		out[t].guests.append(t < owners.size() and owner >= 0 and owners[t] != owner)
 	return out
 
 
@@ -339,8 +344,19 @@ func _army_tags(t: int, r: float, m: Dictionary, font: Font, has_bar: bool) -> v
 	for i in names.size():
 		var is_spent: bool = (sp is bool and sp) or (sp is Array and (sp as Array).has(names[i]))
 		var rect := Rect2(x, y, widths[i], 14.0)
-		draw_rect(rect, (m.colour as Color).darkened(0.62 if is_spent else 0.35))
-		draw_rect(rect, MARSHAL_RING.darkened(0.5) if is_spent else MARSHAL_RING, false, 1.0)
+		var cols: PackedColorArray = m.get("colours", PackedColorArray())
+		var c: Color = cols[i] if i < cols.size() else m.colour
+		var guest: bool = i < (m.get("guests", []) as Array).size() and m.guests[i]
+		draw_rect(rect, c.darkened(0.62 if is_spent else 0.35))
+		if guest:
+			# A guest (standing access): pale-blue edge and a small "guest" mark above the tag.
+			draw_rect(rect, ACCESS, false, 1.5)
+			var gw := font.get_string_size("guest", HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x + 4.0
+			var gr := Rect2(x + widths[i] - gw, y - 9.0, gw, 9.0)
+			draw_rect(gr, ACCESS)
+			draw_string(font, Vector2(gr.position.x + 2.0, y - 2.0), "guest", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("#14324a"))
+		else:
+			draw_rect(rect, MARSHAL_RING.darkened(0.5) if is_spent else MARSHAL_RING, false, 1.0)
 		draw_string(font, Vector2(x + 4.0, y + 7.0 + (font.get_ascent(px) - font.get_descent(px)) * 0.5), texts[i],
 			HORIZONTAL_ALIGNMENT_LEFT, -1, px, Color(0.62, 0.62, 0.62) if is_spent else Color.WHITE)
 		hits.append([Rect2(bp + rect.position / zoom, rect.size / zoom), t, i])
