@@ -6,12 +6,13 @@ preset unless it breaks), one naval unit type option (squadron). Measure with
 Binaries: runs/battles/arena-base (master 4bbccdd). CARGO_TARGET_DIR=target-feat.
 
 ## Status
-- [ ] baseline g/m preset (running)
-- [ ] 1 infantry attack 2
-- [ ] 2 marshal die
-- [ ] 3 garrison battles
+- [x] baseline g/m preset (runs/battles/g-preset, m-preset; equal to diplomacy2 fix4)
+- [x] 1 infantry attack 2 (units.infantry_attack/supported_attack; runs g/m-inf2, inf2s3; commit e.g. units: combat values)
+- [x] 2 marshal die (units.marshal_die; g/m-mdie, inf2-mdie)
+- [~] 3 garrison battles: engine done (battles.garrison, legal list offers blitz only, attack = alias), tests crates/engine/tests/battles.rs, viewer test battles.test.mjs; runs batch2 queued (arena-garr)
 - [ ] 4 squadrons
-- [ ] stats tool (scores with SE, battles)
+- [x] stats tool tools/battle_stats.py (scores with SE, battles)
 - [ ] docs, tests, final runs
 
 ## Log
+- Greedy field: inf2 cuts TL 44->40% but Ottomans .455->.233 (bad); mdie TL 37%, Ott .297. Mixed inf2 TL 81->59%.
