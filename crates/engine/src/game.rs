@@ -53,6 +53,10 @@ pub enum Phase {
     /// The acting seat differs from the current player only here (a general prompt-a-seat
     /// state; the defender's choices could use it later).
     Respond,
+    /// Access ends with a choice (`nations.access_end_choice`): a guest army lost its access;
+    /// its owner (`GameState::actor`) chooses to leave or to stay regardless (`AccessEnd`),
+    /// then the turn goes on.
+    AccessEnd,
     GameOver,
 }
 
@@ -69,6 +73,7 @@ impl Phase {
             Phase::Join => "join",
             Phase::Battle => "battle",
             Phase::Respond => "respond",
+            Phase::AccessEnd => "access_end",
             Phase::GameOver => "game_over",
         }
     }
@@ -329,7 +334,9 @@ impl GameState {
     /// seat's human) for the next action; logs record it as the action's player.
     pub fn actor(&self) -> PlayerId {
         match (self.phase, self.pending_offer()) {
+            (Phase::Respond, Some(o)) if o.countered => o.from,
             (Phase::Respond, Some(o)) => o.to,
+            (Phase::AccessEnd, _) => self.pending_access_end().map_or(self.current, |id| self.marshals[id as usize].owner),
             _ => self.current,
         }
     }
@@ -735,6 +742,9 @@ impl GameState {
                     wins: 0,
                     away: 0,
                     aboard: false,
+                    earned: 0,
+                    rookie: 0,
+                    rookie_due: false,
                 });
             }
         }
@@ -827,8 +837,18 @@ impl GameState {
             Phase::GameOver => {}
             Phase::Respond => {
                 if let Some(o) = self.pending_offer() {
-                    out.push(Action::Respond { from: o.from, accept: true });
-                    out.push(Action::Respond { from: o.from, accept: false });
+                    let from = if o.countered { o.to } else { o.from };
+                    out.push(Action::Respond { from, accept: true });
+                    out.push(Action::Respond { from, accept: false });
+                    self.push_counters(out);
+                }
+            }
+            Phase::AccessEnd => {
+                if let Some(marshal) = self.pending_access_end() {
+                    out.push(Action::AccessEnd { marshal, stay: false });
+                    if self.may_stay_regardless(marshal) {
+                        out.push(Action::AccessEnd { marshal, stay: true });
+                    }
                 }
             }
             Phase::Battle => {
@@ -1173,10 +1193,28 @@ impl GameState {
         match (self.phase, *action) {
             (Phase::GameOver, _) => err("game is over"),
             (Phase::Respond, Action::Respond { from, .. }) => match self.pending_offer() {
-                Some(o) if o.from == from => Ok(()),
+                Some(o) if !o.countered && o.from == from => Ok(()),
+                Some(o) if o.countered && o.to == from => Ok(()),
+                _ => err("no offer from that power is waiting"),
+            },
+            (Phase::Respond, Action::Counter { from, deal, rounds, payment }) => match self.pending_offer() {
+                Some(o) if o.from == from => match self.counter_blocked(deal, rounds, payment) {
+                    Some(m) => err(m),
+                    None => Ok(()),
+                },
                 _ => err("no offer from that power is waiting"),
             },
             (Phase::Respond, _) => err("an offer waits for its answer (respond)"),
+            (Phase::AccessEnd, Action::AccessEnd { marshal, stay }) => {
+                if self.pending_access_end() != Some(marshal) {
+                    err("that army has no access decision waiting")
+                } else if stay && !self.may_stay_regardless(marshal) {
+                    err("that army can't stay regardless (no units, or the host's last territory)")
+                } else {
+                    Ok(())
+                }
+            }
+            (Phase::AccessEnd, _) => err("a guest army must choose to leave or stay (access_end)"),
             (Phase::Reinforce | Phase::PlaceAfterTrade | Phase::Attack, Action::Offer { to, deal, rounds, payment }) => {
                 if self.phase == Phase::Reinforce && self.hands[p as usize].len() >= self.rules.forced_trade_hand {
                     err("must trade cards first")
@@ -1720,6 +1758,13 @@ impl GameState {
                 self.answer_offer(accept, sink);
                 self.settle_pool(sink);
             }
+            (_, Action::Counter { deal, rounds, payment, .. }) => self.counter_offer(deal, rounds, payment, sink),
+            (_, Action::AccessEnd { marshal, stay }) => {
+                self.access_choice(marshal, stay, dice, sink);
+                if self.phase != Phase::AccessEnd && self.phase != Phase::GameOver {
+                    self.settle_pool(sink);
+                }
+            }
             (_, Action::BreakTreaty { with }) => self.break_treaty(with, sink),
             (_, Action::MarchThrough { marshal, to, .. }) => {
                 // Two marches: the step through `via`, then the march into `to` as usual.
@@ -2238,6 +2283,8 @@ impl GameState {
             }
         }
         self.settle_pool(sink);
+        // Access ends with a choice: guests whose access lapsed decide before the turn goes on.
+        self.enter_access_end();
     }
 
     /// Armies territory `t` can feed this round (forage ruleset; `u32::MAX` when off).
@@ -2295,6 +2342,10 @@ impl GameState {
 
     fn end_turn<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
         let p = self.current;
+        // Levels won this turn take effect now (`marshals.level_after_turn`).
+        for m in self.marshals.iter_mut().filter(|m| m.earned > 0) {
+            m.pending += std::mem::take(&mut m.earned);
+        }
         let timing = self.rules.forage.enabled.then_some(self.rules.forage.attrition_timing);
         if timing == Some(AttritionTiming::EndOfTurn) {
             self.apply_attrition(p, sink);
@@ -2860,6 +2911,9 @@ impl GameState {
                     wins: 0,
                     away: 0,
                     aboard: false,
+                    earned: 0,
+                    rookie: 0,
+                    rookie_due: false,
                 });
                 sink.emit(|| Event::MarshalPlaced { player: p, marshal: id, territory: t, units });
             }
@@ -2884,13 +2938,49 @@ impl GameState {
             m.away = m.away.saturating_sub(1);
             if m.away == 0 {
                 if let Some(t) = home {
+                    let id = m.id;
+                    if m.rookie_due {
+                        // A new commander with no levels takes the killed marshal's place.
+                        let next = self.marshals.iter().filter(|x| x.owner == p).map(|x| x.rookie).max().unwrap_or(0).saturating_add(1);
+                        let m = &mut self.marshals[i];
+                        m.rookie_due = false;
+                        m.rookie = next;
+                        m.movement = 1;
+                        m.supply = 0;
+                        m.pending = 0;
+                        m.earned = 0;
+                        m.wins = 0;
+                        let name = self.marshal_name(id);
+                        sink.emit(|| Event::MarshalRookie { player: p, marshal: id, name });
+                    }
+                    let m = &mut self.marshals[i];
                     m.territory = Some(t);
                     m.set_kinds(&[0; 3]);
                     m.moves_left = m.movement;
-                    let id = m.id;
                     sink.emit(|| Event::MarshalPlaced { player: p, marshal: id, territory: t, units: 0 });
                 }
             }
+        }
+    }
+
+    /// The name of marshal `id`: the scenario's commander, or the rookie who replaced him
+    /// (`marshals.rookies`; the nation's list cycles with a numeral when it runs out), else
+    /// "marshal N" without a scenario.
+    pub fn marshal_name(&self, id: MarshalId) -> String {
+        let Some(m) = self.marshals.get(id as usize) else { return format!("marshal {id}") };
+        let sc = self.scenario.as_ref();
+        if m.rookie == 0 {
+            return sc.and_then(|sc| sc.marshal_names.get(id as usize).cloned()).unwrap_or_else(|| format!("marshal {id}"));
+        }
+        let names = sc.and_then(|sc| sc.def.nations.get(m.owner as usize)).map(|n| n.rookies.as_slice()).unwrap_or(&[]);
+        if names.is_empty() {
+            return format!("rookie {}", m.rookie);
+        }
+        let k = (m.rookie - 1) as usize;
+        let name = &names[k % names.len()];
+        match k / names.len() {
+            0 => name.clone(),
+            r => format!("{name} {}", ["II", "III", "IV", "V"].get(r - 1).copied().unwrap_or("VI")),
         }
     }
 
@@ -2900,7 +2990,9 @@ impl GameState {
 
     fn lose_marshal_as<S: EventSink>(&mut self, id: MarshalId, fate: Option<Fate>, sink: &mut S) {
         let base = self.rules.marshals.return_turns.max(1);
+        let rookie = fate == Some(Fate::Killed) && self.rules.marshals.rookies;
         let away = match fate {
+            Some(Fate::Killed) if rookie => self.rules.marshals.rookie_turns.max(1),
             Some(Fate::Killed) if self.rules.marshals.dead_stay_dead => u8::MAX,
             Some(Fate::Killed) => base.saturating_mul(2),
             _ => base,
@@ -2909,8 +3001,10 @@ impl GameState {
         let Some(t) = m.territory.take() else { return };
         m.set_kinds(&[0; 3]);
         m.pending = 0;
+        m.earned = 0;
         m.moves_left = 0;
         m.away = away;
+        m.rookie_due = rookie;
         let (player, marshal) = (m.owner, m.id);
         sink.emit(|| Event::MarshalLost { player, marshal, territory: t, fate });
     }
@@ -2931,8 +3025,13 @@ impl GameState {
         let m = &mut self.marshals[id as usize];
         m.wins += 1;
         let room = (mmax - m.movement.min(mmax)) + (smax - m.supply.min(smax));
-        if (m.pending as u32) < room as u32 {
-            m.pending += 1;
+        let level = m.wins % r.level_wins.max(1) == 0;
+        if level && ((m.pending + m.earned) as u32) < room as u32 {
+            if r.level_after_turn {
+                m.earned += 1;
+            } else {
+                m.pending += 1;
+            }
         }
         let (player, marshal) = (m.owner, m.id);
         sink.emit(|| Event::MarshalVictory { player, marshal });
@@ -3191,7 +3290,7 @@ impl GameState {
     /// A marshal's level for `marshals.battle_dice`: skill levels gained (spent or pending).
     pub fn marshal_level(&self, id: MarshalId) -> u32 {
         let m = &self.marshals[id as usize];
-        m.movement.saturating_sub(1) as u32 + m.supply as u32 + m.pending as u32
+        m.movement.saturating_sub(1) as u32 + m.supply as u32 + m.pending as u32 + m.earned as u32
     }
 
     /// Extra melee dice of the current battle's sides (`marshals.battle_dice` per level of the

@@ -36,6 +36,13 @@ pub struct MarchInfo {
     pub movement: u8,
     pub supply: u8,
     pub wins: u32,
+    /// The commander's name (the scenario's, or the rookie who replaced a killed marshal).
+    pub name: String,
+    /// Levels won this turn, spendable from the next turn (`marshals.level_after_turn`).
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub earned: u8,
+    /// Victories still needed for the next level (`marshals.level_wins`).
+    pub wins_to_level: u32,
     pub to: Vec<MarchTo>,
     /// Phase 4: ship groups the army may embark on (one ship of each group, for `embark`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -261,6 +268,9 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
                         movement: m.movement,
                         supply: m.supply,
                         wins: m.wins,
+                        name: s.marshal_name(m.id),
+                        earned: m.earned,
+                        wins_to_level: s.rules.marshals.level_wins.max(1) - m.wins % s.rules.marshals.level_wins.max(1),
                         to,
                         embark,
                     });
@@ -385,4 +395,8 @@ pub fn mixes(avail: &Kinds, n: u32) -> Vec<Kinds> {
 #[allow(dead_code)]
 fn total(k: &Kinds) -> u32 {
     units::total(k)
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
 }

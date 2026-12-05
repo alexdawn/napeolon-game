@@ -103,6 +103,11 @@ pub struct NationDef {
     pub territories: BTreeMap<String, u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marshals: Vec<MarshalStart>,
+    /// Rookie marshals (`marshals.rookies`): the commanders who replace killed marshals, in
+    /// order of appointment (historical commanders of the nation; cycled with a numeral when
+    /// they run out).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rookies: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ships: Vec<ShipStart>,
     /// An income penalty that a `reform` action removes for good.

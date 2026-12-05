@@ -387,6 +387,28 @@ pub struct MarshalRules {
     /// A marshal killed in battle never returns (a captured one still does).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dead_stay_dead: bool,
+    /// Rookie marshals (rules round 3): a killed marshal is replaced `rookie_turns` of the
+    /// owner's turns later by a new commander (the next of the nation's rookie names in the
+    /// scenario) with no levels. Takes precedence over `dead_stay_dead`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rookies: bool,
+    #[serde(skip_serializing_if = "is_two_u8")]
+    pub rookie_turns: u8,
+    /// Victories per level (rules round 3; 1 = every win is a level).
+    #[serde(skip_serializing_if = "is_one_u32")]
+    pub level_wins: u32,
+    /// Levels won take effect after the turn (rules round 3): they can be spent from the next
+    /// turn of the marshal's owner, never in the turn of the victory.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub level_after_turn: bool,
+}
+
+fn is_two_u8(x: &u8) -> bool {
+    *x == 2
+}
+
+fn is_one_u32(x: &u32) -> bool {
+    *x == 1
 }
 
 fn is_two(x: &u32) -> bool {
@@ -411,6 +433,10 @@ impl Default for MarshalRules {
             return_turns: 3,
             battle_dice: 0,
             dead_stay_dead: false,
+            rookies: false,
+            rookie_turns: 2,
+            level_wins: 1,
+            level_after_turn: false,
         }
     }
 }

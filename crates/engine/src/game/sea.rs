@@ -393,6 +393,7 @@ impl GameState {
                 mm.aboard = false;
                 mm.set_kinds(&[0; 3]);
                 mm.pending = 0;
+                mm.earned = 0;
                 mm.moves_left = 0;
                 mm.away = base;
                 let (player, marshal) = (mm.owner, mm.id);

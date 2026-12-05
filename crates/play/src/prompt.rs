@@ -12,9 +12,10 @@ use std::sync::OnceLock;
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Prompt {
     /// The seat asked to act: the current player, or in `respond` the responder to an offer
-    /// (`GameState::actor`). A hot-seat UI shows a hand-over screen when it changes.
+    /// (the proposer, when answering a counter), or in `access_end` the guest whose access
+    /// ended (`GameState::actor`). A hot-seat UI shows a hand-over screen when it changes.
     pub seat: PlayerId,
-    /// The seat whose turn it is (differs from `seat` only in `respond`).
+    /// The seat whose turn it is (differs from `seat` only in `respond` and `access_end`).
     pub current: PlayerId,
     pub phase: &'static str,
     pub turn: u32,
@@ -66,9 +67,19 @@ pub struct Prompt {
 /// What a diplomacy screen needs (diplomacy round; `docs/europe.md`, "Diplomacy").
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct DiplomacyInfo {
-    /// `respond`: the offer waiting for the prompted seat's answer (`respond {from, accept}`).
+    /// `respond`: the offer waiting for the prompted seat's answer (`respond {from, accept}`
+    /// with `from` = `answer_to`); with `counter` set these are the responder's counter terms
+    /// and the prompted seat is the original proposer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub respond: Option<OfferInfo>,
+    /// Counter offers (`nations.counter_offers`): the terms the prompted responder may counter
+    /// with now (`counter {from, deal, rounds, payment}`); absent once countered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counter: Option<CounterOption>,
+    /// `access_end`: the prompted seat's guest army whose access ended, with what staying
+    /// regardless would mean (`access_end {marshal, stay}`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_end: Option<AccessEndInfo>,
     /// The prompted seat's treaties in force.
     pub treaties: Vec<TreatyInfo>,
     /// Offers it may make now: per power, the deals allowed, with any payment from 0 to
@@ -120,8 +131,44 @@ pub struct StayOption {
     pub over_limit: bool,
     pub guest_unrest: u32,
     pub guest_beta: f64,
+    /// `nations.overstay_host_unrest`: the overstay unrest goes to the host, not the guest.
+    pub host_unrest: bool,
 }
 
+/// What a counter may propose (counter offers): any of `deals`, for 1 to `max_rounds`
+/// rounds, asking a payment from 0 to `max_payment` (the proposer's pool); the terms must
+/// differ from the offer's.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct CounterOption {
+    /// The proposer (`counter {from}`).
+    pub from: PlayerId,
+    pub deals: Vec<TreatyKind>,
+    pub max_rounds: u32,
+    pub max_payment: u32,
+}
+
+/// A guest army whose access ended (`access_end`).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct AccessEndInfo {
+    pub marshal: MarshalId,
+    pub host: PlayerId,
+    pub territory: TerritoryId,
+    /// The army's units, and the other units on the territory it would fight.
+    pub units: u32,
+    pub defenders: u32,
+    /// Staying regardless is allowed (the army has units; not the host's last territory).
+    pub can_stay: bool,
+    /// The estimated chance that the army beats the defenders (fought to the end).
+    pub p_win: f64,
+    /// Staying is a breach: unrest added and the level after it, the revolt threshold
+    /// reached, friendliness every other power loses.
+    pub unrest: u32,
+    pub unrest_after: u32,
+    pub revolt: bool,
+    pub friendliness_loss: f64,
+    /// Where leaving goes: the nearest territory of its own (none: the army disbands).
+    pub leave_to: Option<TerritoryId>,
+}
 /// A guest army (standing access).
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct GuestInfo {
@@ -142,6 +189,8 @@ pub struct GuestInfo {
     pub access_until: u32,
     /// Friendliness the host has lost toward the guest so far for overstaying.
     pub grievance: f64,
+    /// `nations.overstay_host_unrest`: the overstay unrest goes to the host.
+    pub host_unrest: bool,
 }
 
 fn guest_info(s: &GameState, m: &engine::Marshal) -> Option<GuestInfo> {
@@ -162,6 +211,7 @@ fn guest_info(s: &GameState, m: &engine::Marshal) -> Option<GuestInfo> {
         over_limit,
         access_until,
         grievance: s.grievance(host, m.owner),
+        host_unrest: s.rules.nations.overstay_host_unrest,
     })
 }
 
@@ -174,6 +224,10 @@ pub struct OfferInfo {
     pub payment: u32,
     /// The last round the treaty would hold if accepted now.
     pub until: u32,
+    /// Counter offers: these are `to`'s counter terms to `from`'s offer, answered by `from`.
+    pub counter: bool,
+    /// The seat whose terms the prompted seat answers (`respond {from: answer_to}`).
+    pub answer_to: PlayerId,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -220,20 +274,74 @@ pub struct UnrestInfo {
     pub threshold: u32,
 }
 
+fn access_end_info(s: &GameState, id: MarshalId) -> Option<AccessEndInfo> {
+    let m = &s.marshals[id as usize];
+    let t = m.territory?;
+    let host = s.owner[t as usize];
+    let mut def = s.kinds_at(t);
+    engine::units::sub(&mut def, &m.kinds());
+    let level = s.unrest.get(m.owner as usize).copied().unwrap_or(0);
+    let unrest = if s.unrest_rule(m.owner).is_some() { s.rules.nations.break_unrest } else { 0 };
+    let threshold = s.unrest_rule(m.owner).map(|(u, _)| u.threshold);
+    // Leaving goes to the nearest own territory (breadth first, lowest id on ties).
+    let n = s.map.num_territories();
+    let mut seen = vec![false; n];
+    seen[t as usize] = true;
+    let mut frontier = vec![t];
+    let mut leave_to = None;
+    while !frontier.is_empty() && leave_to.is_none() {
+        let mut next = Vec::new();
+        for &x in &frontier {
+            for &u in s.map.neighbours(x) {
+                if !seen[u as usize] {
+                    seen[u as usize] = true;
+                    next.push(u);
+                }
+            }
+        }
+        next.sort_unstable();
+        leave_to = next.iter().copied().find(|&u| s.owner[u as usize] == m.owner);
+        frontier = next;
+    }
+    Some(AccessEndInfo {
+        marshal: id,
+        host,
+        territory: t,
+        units: m.units,
+        defenders: engine::units::total(&def),
+        can_stay: s.may_stay_regardless(id),
+        p_win: engine::units::estimate(&m.kinds(), &def, true).0,
+        unrest,
+        unrest_after: level + unrest,
+        revolt: threshold.is_some_and(|th| level + unrest >= th),
+        friendliness_loss: s.rules.nations.break_beta,
+        leave_to,
+    })
+}
+
 fn diplomacy_info(s: &GameState, p: PlayerId) -> Option<DiplomacyInfo> {
     let rn = &s.rules.nations;
     if s.scenario.is_none() || !(rn.diplomacy || rn.breakable || rn.treaties || rn.subsidies || rn.subsidies_general || rn.passive_unrest) {
         return None;
     }
-    let mine = s.current == p && s.phase != Phase::Respond;
-    let respond = (s.phase == Phase::Respond).then(|| s.pending_offer()).flatten().filter(|o| o.to == p).map(|o| OfferInfo {
+    let mine = s.current == p && !matches!(s.phase, Phase::Respond | Phase::AccessEnd);
+    let respond = (s.phase == Phase::Respond && s.actor() == p).then(|| s.pending_offer()).flatten().map(|o| OfferInfo {
         from: o.from,
         to: o.to,
         deal: o.deal,
         rounds: o.rounds,
         payment: o.payment,
         until: s.round.max(1) + o.rounds,
+        counter: o.countered,
+        answer_to: if o.countered { o.to } else { o.from },
     });
+    let counter = respond.as_ref().filter(|o| !o.counter && s.counters_on()).map(|o| CounterOption {
+        from: o.from,
+        deals: TreatyKind::ALL.into_iter().filter(|&d| (1..=engine::politics::MAX_OFFER_ROUNDS).any(|r| s.counter_blocked(d, r, 0).is_none() || s.counter_blocked(d, r, 1.min(s.pool)).is_none())).collect(),
+        max_rounds: engine::politics::MAX_OFFER_ROUNDS,
+        max_payment: s.pool,
+    });
+    let access_end = (s.phase == Phase::AccessEnd && s.actor() == p).then(|| s.pending_access_end()).flatten().and_then(|id| access_end_info(s, id));
     let r = s.round.max(1);
     let treaties = s
         .nations
@@ -304,6 +412,7 @@ fn diplomacy_info(s: &GameState, p: PlayerId) -> Option<DiplomacyInfo> {
                     over_limit: !threatened && armies > limit,
                     guest_unrest: rn.guest_unrest,
                     guest_beta: rn.guest_beta,
+                    host_unrest: rn.overstay_host_unrest,
                 })
             })
             .collect()
@@ -319,6 +428,8 @@ fn diplomacy_info(s: &GameState, p: PlayerId) -> Option<DiplomacyInfo> {
     };
     Some(DiplomacyInfo {
         respond,
+        counter,
+        access_end,
         treaties,
         offers,
         breakable,
@@ -882,7 +993,7 @@ impl Prompt {
             treasury: s.rules.treasury.enabled.then(|| s.treasury.get(p as usize).copied().unwrap_or(0)),
             diplomacy: diplomacy_info(s, seat),
         };
-        if s.current == p && s.phase != Phase::Respond {
+        if s.current == p && !matches!(s.phase, Phase::Respond | Phase::AccessEnd) {
             out.more = s
                 .legal_actions()
                 .into_iter()
@@ -909,7 +1020,8 @@ impl Prompt {
         let owned: Vec<TerritoryId> = s.owned_by(p).collect();
         match s.phase {
             // Battles: `nap.battle` carries the choices; an offer: `diplomacy.respond`.
-            Phase::GameOver | Phase::Battle | Phase::Join | Phase::Respond => {}
+            // Access ends: `diplomacy.access_end`.
+            Phase::GameOver | Phase::Battle | Phase::Join | Phase::Respond | Phase::AccessEnd => {}
             Phase::SetupPlace => {
                 out.place = Some(PlaceInfo { territories: owned, max: s.setup_pool[p as usize], away: Vec::new(), away_factor: 1 });
             }
@@ -1038,8 +1150,31 @@ impl Prompt {
         v.extend(self.more.iter().copied());
         if let Some(d) = &self.diplomacy {
             if let Some(o) = &d.respond {
-                v.push(Action::Respond { from: o.from, accept: true });
-                v.push(Action::Respond { from: o.from, accept: false });
+                v.push(Action::Respond { from: o.answer_to, accept: true });
+                v.push(Action::Respond { from: o.answer_to, accept: false });
+            }
+            if let (Some(c), Some(o)) = (&d.counter, &d.respond) {
+                // Every length, and payments of the offer, a quarter, a half and all of the pool.
+                let mut pays = vec![0, o.payment, c.max_payment.div_ceil(4), c.max_payment.div_ceil(2), c.max_payment];
+                pays.extend([c.max_payment.div_ceil(4).max(o.payment), c.max_payment.div_ceil(2).max(o.payment)]);
+                pays.sort_unstable();
+                pays.dedup();
+                for &deal in &c.deals {
+                    for rounds in 1..=c.max_rounds {
+                        for &payment in &pays {
+                            let a = Action::Counter { from: c.from, deal, rounds, payment };
+                            if payment <= c.max_payment && (deal, rounds, payment) != (o.deal, o.rounds, o.payment) && !v.contains(&a) {
+                                v.push(a);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(e) = &d.access_end {
+                v.push(Action::AccessEnd { marshal: e.marshal, stay: false });
+                if e.can_stay {
+                    v.push(Action::AccessEnd { marshal: e.marshal, stay: true });
+                }
             }
             for o in &d.offers {
                 for &deal in &o.deals {

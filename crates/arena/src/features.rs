@@ -139,6 +139,10 @@ fn apply_typed(s: &mut GameState, e: &Event) {
         | Event::Pursuit { territory, by_unit: Some(k), .. }
         | Event::Attrition { territory, by_unit: Some(k), .. }
         | Event::Uprising { territory, by_unit: Some(k), .. } => change(*territory, k, -1),
+        Event::StayedRegardless { territory, attacker_losses, defender_losses, .. } => {
+            change(*territory, attacker_losses, -1);
+            change(*territory, defender_losses, -1);
+        }
         _ => {}
     }
 }
@@ -241,7 +245,19 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
             s.unrest[*player as usize] = *level
         }
         // Offers change no board state (payments arrive as `subsidy_received`).
-        Event::OfferMade { .. } | Event::OfferAnswered { .. } => {}
+        Event::OfferMade { .. } | Event::OfferAnswered { .. } | Event::OfferCountered { .. } => {}
+        // Access ends with a choice: the decision itself changes nothing; staying regardless
+        // fights for the territory (the guest's units were part of its total).
+        Event::AccessLost { .. } | Event::MarshalRookie { .. } => {}
+        Event::StayedRegardless { player, host, territory, attacker_losses, defender_losses, won, .. } => {
+            let t = *territory as usize;
+            s.armies[t] -= engine::units::total(attacker_losses) + engine::units::total(defender_losses);
+            if *won {
+                s.owner[t] = *player;
+                s.territory_count[*player as usize] += 1;
+                s.territory_count[*host as usize] -= 1;
+            }
+        }
         // Standing access: an expelled guest goes home (or disbands); overstaying raises unrest.
         Event::ArmyExpelled { from, to, count, .. } => {
             s.armies[*from as usize] -= count;
@@ -249,7 +265,7 @@ fn apply_event(s: &mut GameState, e: &Event) -> Result<(), String> {
                 s.armies[*t as usize] += count;
             }
         }
-        Event::Overstay { player, level, .. } => s.unrest[*player as usize] = *level,
+        Event::Overstay { player, host, level, host_unrest, .. } => s.unrest[if *host_unrest { *host } else { *player } as usize] = *level,
         Event::Revolt { player, rebels, territory, armies, .. } => {
             let t = *territory as usize;
             s.owner[t] = *rebels;

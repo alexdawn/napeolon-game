@@ -782,8 +782,8 @@ impl GreedyAgent {
 
     fn decide_any(&self, s: &GameState, legal: &[Action], explain: bool) -> Choice {
         // Offers: the responder answers by the shared rule.
-        if s.phase == Phase::Respond {
-            return Choice::Fixed(crate::diplomacy::respond_action(s, legal, self.att.as_deref()).unwrap_or(legal[0]));
+        if matches!(s.phase, Phase::Respond | Phase::AccessEnd) {
+            return Choice::Fixed(crate::diplomacy::interlude_action(s, legal, self.att.as_deref(), self.humans).unwrap_or(legal[0]));
         }
         // Breakable treaties: break only when the attacks it opens clearly beat the cost.
         if let Some(a) = self.break_action(s, legal) {
@@ -870,7 +870,7 @@ impl GreedyAgent {
                 crate::marshal_util::battle_action(s, legal, crate::marshal_util::retreat_below(self.cfg.retreat_p))
                     .unwrap_or(legal[0]),
             ),
-            Phase::GameOver | Phase::Respond => Choice::Fixed(legal[0]),
+            Phase::GameOver | Phase::Respond | Phase::AccessEnd => Choice::Fixed(legal[0]),
         }
     }
 
@@ -909,7 +909,7 @@ impl GreedyAgent {
         let appease = if trade.is_none() { crate::util::appease_action(s, legal) } else { None };
         let subsidy = if trade.is_none() { crate::util::subsidy_action(s, legal, self.att.as_deref()) } else { None };
         let offer = if trade.is_none() { crate::diplomacy::propose_action(s, legal, self.att.as_deref(), self.humans) } else { None };
-        let respond = crate::diplomacy::respond_action(s, legal, self.att.as_deref());
+        let respond = crate::diplomacy::interlude_action(s, legal, self.att.as_deref(), self.humans);
         let breaking = self.break_action(s, legal);
         for &a in legal {
             let score = match a {
@@ -934,7 +934,7 @@ impl GreedyAgent {
                         IGNORED_SCORE
                     }
                 }
-                Action::Respond { .. } => {
+                Action::Respond { .. } | Action::Counter { .. } | Action::AccessEnd { .. } => {
                     if Some(a) == respond {
                         TRADE_SCORE
                     } else {
