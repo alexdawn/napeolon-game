@@ -48,6 +48,11 @@ pub struct ArmyBattle {
     /// defending infantry that take the hits on the target before its own units.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub walls: u32,
+    /// A garrison battle (`battles.garrison`): the attacking garrison units of `from` still in
+    /// the battle, by type. They fight from where they stand, like joined armies; `attackers`
+    /// then holds only the armies that joined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub garrison: Option<Kinds>,
 }
 
 /// The units landing from the sea in an army battle (`ArmyBattle::landing`). They have left
@@ -125,6 +130,21 @@ pub struct Marshal {
     /// army is the cargo of the ships whose `marshal` is this one).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub aboard: bool,
+    /// Levels won this turn (`marshals.level_after_turn`): they join `pending` when the turn
+    /// ends, so a victory can't buy a march in the same turn.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub earned: u8,
+    /// Rookie marshals (`marshals.rookies`): 0 for the scenario's own commander, else which
+    /// of the nation's rookie names (1-based, in order of appointment) commands now.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub rookie: u8,
+    /// Killed while `marshals.rookies` is on: returns as a new rookie commander.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rookie_due: bool,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
 }
 
 fn is_zero(v: &u32) -> bool {

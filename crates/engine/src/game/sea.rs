@@ -48,14 +48,14 @@ impl GameState {
     pub fn embark_ships(&self, ship: ShipId) -> Vec<ShipId> {
         self.group_of(ship)
             .into_iter()
-            .filter(|&i| self.ship(i).is_some_and(|s| s.kind == ShipKind::Transport && !s.moved && s.cargo == 0 && s.marshal.is_none()))
+            .filter(|&i| self.ship(i).is_some_and(|s| self.carrier(s.kind) && !s.moved && s.cargo == 0 && s.marshal.is_none()))
             .collect()
     }
 
     /// Units army `m` would take aboard `ship`'s group (`Embark`): all that march with it, up to
     /// the empty transports' capacity.
     pub fn embark_units(&self, m: MarshalId, ship: ShipId) -> u32 {
-        let cap = self.rules.naval.transport_capacity;
+        let cap = self.cargo_cap();
         self.march_attackers(m).min(cap * self.embark_ships(ship).len() as u32)
     }
 
@@ -73,7 +73,7 @@ impl GameState {
     pub fn unload_group_set(&self, ship: ShipId) -> Vec<ShipId> {
         self.group_of(ship)
             .into_iter()
-            .filter(|&i| self.ship(i).is_some_and(|s| s.kind == ShipKind::Transport && (s.cargo > 0 || s.marshal.is_some()) && s.loaded_turn != self.turn))
+            .filter(|&i| self.ship(i).is_some_and(|s| self.carrier(s.kind) && (s.cargo > 0 || s.marshal.is_some()) && s.loaded_turn != self.turn))
             .collect()
     }
 
@@ -108,15 +108,15 @@ impl GameState {
         let r = match (self.phase, *action) {
             (Phase::Attack, Action::LoadUnits { ship, from, units: k }) => (|| {
                 let sh = mine(ship).ok_or("not your ship")?;
-                if sh.kind != ShipKind::Transport {
-                    Err("only transports carry armies")
+                if !self.carrier(sh.kind) {
+                    Err("only transports (or squadrons) carry armies")
                 } else if sh.moved {
                     Err("transport has already moved")
                 } else if sh.marshal.is_some() {
                     Err("an army is aboard")
                 } else if (from as usize) >= self.owner.len() || self.owner[from as usize] != p || !self.map.is_coast(from, sh.zone) {
                     Err("load from your own territory on the transport's coast")
-                } else if units::total(&k) == 0 || sh.cargo + units::total(&k) > self.rules.naval.transport_capacity {
+                } else if units::total(&k) == 0 || sh.cargo + units::total(&k) > self.cargo_cap() {
                     Err("bad load count")
                 } else if !units::within(&k, &self.load_kinds(from)) {
                     Err("those units can't board (free garrison units; one stays behind)")
@@ -235,7 +235,7 @@ impl GameState {
                 }
                 let set: Vec<ShipId> = g
                     .iter()
-                    .filter(|s| s.kind == ShipKind::Transport && (s.cargo > 0 || s.marshal.is_some()) && s.loaded_turn != self.turn)
+                    .filter(|s| self.carrier(s.kind) && (s.cargo > 0 || s.marshal.is_some()) && s.loaded_turn != self.turn)
                     .map(|s| s.id)
                     .collect();
                 if set.len() > 1 {
@@ -266,7 +266,7 @@ impl GameState {
                     if !self.map.is_coast(t, g[0].zone) {
                         continue;
                     }
-                    if let Some(e) = g.iter().find(|s| s.kind == ShipKind::Transport && !s.moved && s.cargo == 0 && s.marshal.is_none()) {
+                    if let Some(e) = g.iter().find(|s| self.carrier(s.kind) && !s.moved && s.cargo == 0 && s.marshal.is_none()) {
                         out.push(Action::Embark { marshal: m.id, ship: e.id });
                     }
                 }
@@ -316,7 +316,7 @@ impl GameState {
         let n = self.embark_units(id, ship);
         let mut left = self.commit_kinds(id, n);
         let all = left;
-        let cap = self.rules.naval.transport_capacity;
+        let cap = self.cargo_cap();
         let mut used = Vec::new();
         for e in self.embark_ships(ship) {
             if units::total(&left) == 0 && !used.is_empty() {
@@ -393,6 +393,7 @@ impl GameState {
                 mm.aboard = false;
                 mm.set_kinds(&[0; 3]);
                 mm.pending = 0;
+                mm.earned = 0;
                 mm.moves_left = 0;
                 mm.away = base;
                 let (player, marshal) = (mm.owner, mm.id);
@@ -518,6 +519,7 @@ impl GameState {
             rounds: 0,
             landing: Some(party),
             walls: self.walls(to),
+            garrison: None,
         });
         if self.join_candidates().is_empty() {
             self.begin_fighting(dice, sink);
@@ -530,7 +532,7 @@ impl GameState {
     /// landing party before the battle starts.
     pub(super) fn landing_first_round<D: Dice + ?Sized, S: EventSink>(&mut self, dice: &mut D, sink: &mut S) {
         let (a, d) = self.battle_kinds();
-        let hits = units::free_round_hits(&d, false, dice).min(units::total(&a));
+        let hits = units::free_round_hits(&d, false, &self.combat(), dice).min(units::total(&a));
         let to = self.battle.as_ref().unwrap().to;
         let loss = units::allocate(&self.attacker_contribs(), hits);
         let lead = self.hit_attackers_typed(&loss, sink);
@@ -548,6 +550,9 @@ impl GameState {
             v.push(l.units);
             v.extend(l.armies.iter().map(|a| a.1));
         }
+        if let Some(g) = &b.garrison {
+            v.push(*g);
+        }
         v.extend(b.attacker_units.iter().copied());
         v
     }
@@ -557,6 +562,9 @@ impl GameState {
         let mut k = Self::sum_kinds(&b.attacker_units);
         if let Some(l) = &b.landing {
             units::add(&mut k, &l.total());
+        }
+        if let Some(g) = &b.garrison {
+            units::add(&mut k, g);
         }
         k
     }
@@ -603,7 +611,7 @@ impl GameState {
             self.put_ashore(m, to, sink);
         }
         // Back aboard: fill the party's ships again.
-        let cap = self.rules.naval.transport_capacity;
+        let cap = self.cargo_cap();
         for &i in &party.ships {
             if units::total(&rest) == 0 {
                 break;
@@ -653,6 +661,7 @@ impl GameState {
             rounds: 0,
             landing: Some(LandingParty { zone, ships: Vec::new(), units: party, armies: Vec::new() }),
             walls: self.walls(to),
+            garrison: None,
         });
         let mut a_k = party;
         while let Some(&m) = s.join_candidates().first() {

@@ -351,7 +351,7 @@ impl GreedyAgent {
             }
             _ => return,
         };
-        let Some(sh) = s.ship(ship).filter(|sh| sh.kind == ShipKind::Transport) else { return };
+        let Some(sh) = s.ship(ship).filter(|sh| s.carrier(sh.kind)) else { return };
         let Some(v) = NavalView::new(self, s) else { return };
         let extra = if let Action::Load { count, .. } = *a { count } else { 0 };
         let group = self.group_cargo(s, sh.zone, false) + extra;
@@ -370,7 +370,7 @@ impl GreedyAgent {
         let ids: Vec<ShipId> = s
             .ships
             .iter()
-            .filter(|x| x.owner == me && x.zone == zone && x.kind == ShipKind::Transport && (x.cargo > 0 || x.id == ship))
+            .filter(|x| x.owner == me && x.zone == zone && s.carrier(x.kind) && (x.cargo > 0 || x.id == ship))
             .map(|x| x.id)
             .collect();
         for id in ids {
@@ -464,7 +464,7 @@ impl GreedyAgent {
     fn group_cargo(&self, s: &GameState, z: SeaId, unloadable: bool) -> u32 {
         s.ships
             .iter()
-            .filter(|sh| sh.owner == s.current && sh.zone == z && sh.kind == ShipKind::Transport)
+            .filter(|sh| sh.owner == s.current && sh.zone == z && s.carrier(sh.kind))
             .filter(|sh| !unloadable || sh.loaded_turn != s.turn)
             .map(|sh| sh.cargo)
             .sum()
@@ -472,10 +472,10 @@ impl GreedyAgent {
 
     /// Unfilled capacity and cargo of our transports in `z` that can still load this turn.
     fn loadable(&self, s: &GameState, z: SeaId) -> (u32, u32) {
-        let cap = s.rules.naval.transport_capacity;
+        let cap = s.cargo_cap();
         s.ships
             .iter()
-            .filter(|sh| sh.owner == s.current && sh.zone == z && sh.kind == ShipKind::Transport && !sh.moved)
+            .filter(|sh| sh.owner == s.current && sh.zone == z && s.carrier(sh.kind) && !sh.moved)
             .fold((0, 0), |(c, g), sh| (c + cap - sh.cargo, g + sh.cargo))
     }
 
@@ -503,12 +503,12 @@ impl GreedyAgent {
     /// Empty transports elsewhere that could reach `z` by next turn: capacity a new transport
     /// would duplicate.
     fn idle_room_near(&self, s: &GameState, v: &NavalView, z: SeaId) -> u32 {
-        let cap = s.rules.naval.transport_capacity;
+        let cap = s.cargo_cap();
         s.ships
             .iter()
             .filter(|sh| {
                 sh.owner == s.current
-                    && sh.kind == ShipKind::Transport
+                    && s.carrier(sh.kind)
                     && sh.cargo == 0
                     && sh.zone != z
                     && v.dist[sh.zone as usize * v.ns + z as usize] <= v.moves
@@ -521,63 +521,67 @@ impl GreedyAgent {
     /// mustered on the sea's best coast. Empty transports nearby count as capacity already
     /// there, and the ship's cost is charged as armies not placed (`loss_cost` each).
     fn build_gain(&self, s: &GameState, v: &NavalView, z: SeaId, kind: ShipKind) -> f64 {
-        let n = &s.rules.naval;
         let cost = s.build_cost(z, kind);
         let upkeep = self.cfg.loss_cost * cost as f64;
         let (room_here, cargo) = self.loadable(s, z);
-        let room = room_here + if kind == ShipKind::Transport { self.idle_room_near(s, v, z) } else { 0 };
+        let room = room_here + if s.carrier(kind) { self.idle_room_near(s, v, z) } else { 0 };
         let spare = v.spare[z as usize] + s.pool.saturating_sub(cost);
-        match kind {
-            ShipKind::Transport => {
-                // Landings are lumpy: one transport may be too small to reach the attack
-                // threshold where two or three would. Score the best average gain per transport
-                // over buying k of them (as many as the pool affords).
-                let before = self.plan_value(s, v, z, cargo + room.min(spare), 0, false, 0).0;
-                let mut best = f64::MIN;
-                for k in 1..=(s.pool / cost).max(1) {
-                    let spare_k = v.spare[z as usize] + s.pool.saturating_sub(k * cost);
-                    let after = cargo + (room + k * n.transport_capacity).min(spare_k);
-                    let gain = (self.plan_value(s, v, z, after, 0, false, 0).0 - before) / k as f64;
-                    best = best.max(gain);
-                }
-                best - upkeep
+        // Squadrons (`naval.squadrons`): a fleet both carries and fights; it is worth the better
+        // of the two.
+        let carry = s.carrier(kind).then(|| {
+            // Landings are lumpy: one transport may be too small to reach the attack
+            // threshold where two or three would. Score the best average gain per transport
+            // over buying k of them (as many as the pool affords).
+            let before = self.plan_value(s, v, z, cargo + room.min(spare), 0, false, 0).0;
+            let mut best = f64::MIN;
+            for k in 1..=(s.pool / cost).max(1) {
+                let spare_k = v.spare[z as usize] + s.pool.saturating_sub(k * cost);
+                let after = cargo + (room + k * s.cargo_cap()).min(spare_k);
+                let gain = (self.plan_value(s, v, z, after, 0, false, 0).0 - before) / k as f64;
+                best = best.max(gain);
             }
-            ShipKind::Fleet => {
-                // Escort: better survival for what our transports here can carry.
-                let load = cargo + room.min(spare);
-                let escort = self.plan_value(s, v, z, load, 0, false, 1).0 - self.plan_value(s, v, z, load, 0, false, 0).0;
-                // A new fleet sinks unescorted enemy transports in its sea at once.
-                let prey: f64 = if s.enemy_fleets_in(z, s.current) {
-                    0.0
-                } else {
-                    s.ships
+            best - upkeep
+        });
+        let fight = (kind == ShipKind::Fleet).then(|| {
+            // Escort: better survival for what our transports here can carry.
+            let load = cargo + room.min(spare);
+            let escort = self.plan_value(s, v, z, load, 0, false, 1).0 - self.plan_value(s, v, z, load, 0, false, 0).0;
+            // A new fleet sinks unescorted enemy transports in its sea at once.
+            let prey: f64 = if s.enemy_fleets_in(z, s.current) {
+                0.0
+            } else {
+                s.ships
+                    .iter()
+                    .filter(|sh| sh.zone == z && sh.owner != s.current)
+                    .map(|sh| self.ship_value(s, sh.kind, sh.cargo))
+                    .sum()
+            };
+            // Sea terms: holding the sea next to our coasts, and unescorted prey it could
+            // reach next turn.
+            let mut extra = 0.0;
+            if let Some(sea) = v.sea.as_ref().filter(|_| self.cfg.fleet_jobs) {
+                extra += self.block_value(s, v, z, 1) - (self.exposure(s, v, z, 1) - self.exposure(s, v, z, 0));
+                // The best loaded, unescorted enemy transport it could catch next turn.
+                extra += 0.5
+                    * s.ships
                         .iter()
-                        .filter(|sh| sh.zone == z && sh.owner != s.current)
+                        .filter(|sh| {
+                            sh.owner != s.current
+                                && s.carrier(sh.kind)
+                                && sh.cargo > 0
+                                && sh.zone != z
+                                && sea.d(z, sh.zone) <= sea.moves
+                                && !escorted(s, sh)
+                        })
                         .map(|sh| self.ship_value(s, sh.kind, sh.cargo))
-                        .sum()
-                };
-                // Sea terms: holding the sea next to our coasts, and unescorted prey it could
-                // reach next turn.
-                let mut extra = 0.0;
-                if let Some(sea) = v.sea.as_ref().filter(|_| self.cfg.fleet_jobs) {
-                    extra += self.block_value(s, v, z, 1) - (self.exposure(s, v, z, 1) - self.exposure(s, v, z, 0));
-                    // The best loaded, unescorted enemy transport it could catch next turn.
-                    extra += 0.5
-                        * s.ships
-                            .iter()
-                            .filter(|sh| {
-                                sh.owner != s.current
-                                    && sh.kind == ShipKind::Transport
-                                    && sh.cargo > 0
-                                    && sh.zone != z
-                                    && sea.d(z, sh.zone) <= sea.moves
-                                    && !escorted(s, sh)
-                            })
-                            .map(|sh| self.ship_value(s, sh.kind, sh.cargo))
-                            .fold(0.0, f64::max);
-                }
-                escort + prey + extra - upkeep
+                        .fold(0.0, f64::max);
             }
+            escort + prey + extra - upkeep
+        });
+        match (carry, fight) {
+            (Some(a), Some(b)) => a.max(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => f64::MIN,
         }
     }
 
@@ -599,7 +603,7 @@ impl GreedyAgent {
     /// Value of an empty transport in `z`: the best plan from a sea with spare armies on its
     /// coast, discounted by the turns to get there (loading here now if `can_load_here`).
     fn empty_value(&self, s: &GameState, v: &NavalView, z: SeaId, can_load_here: bool) -> f64 {
-        let cap = s.rules.naval.transport_capacity;
+        let cap = s.cargo_cap();
         let mut best = 0.0;
         for y in 0..v.ns as SeaId {
             let d = v.dist[z as usize * v.ns + y as usize];
@@ -638,7 +642,7 @@ impl GreedyAgent {
             Action::Load { ship, from, count } => {
                 let sh = s.ship(ship)?;
                 let free = if s.marshals_on() { engine::units::total(&s.load_kinds(from)) } else { s.armies[from as usize].saturating_sub(1) };
-                let full = (s.rules.naval.transport_capacity - sh.cargo).min(free);
+                let full = (s.cargo_cap() - sh.cargo).min(free);
                 if count != full {
                     return None;
                 }
@@ -668,7 +672,7 @@ impl GreedyAgent {
             Action::MoveShip { ship, to } => {
                 let sh = s.ship(ship)?;
                 match sh.kind {
-                    ShipKind::Transport if sh.cargo > 0 => {
+                    k if s.carrier(k) && sh.cargo > 0 => {
                         // Move only towards the target of the group this ship is in, so ships
                         // leaving a group one at a time don't turn back to rejoin it.
                         let can_unload = sh.loaded_turn != s.turn;
@@ -774,7 +778,7 @@ impl GreedyAgent {
                 let hunt = s
                     .ships
                     .iter()
-                    .filter(|x| x.owner != me && x.kind == ShipKind::Transport && x.zone != to && sea.d(to, x.zone) <= sh.moves_left - 1 && !escorted(s, x))
+                    .filter(|x| x.owner != me && s.carrier(x.kind) && x.zone != to && sea.d(to, x.zone) <= sh.moves_left - 1 && !escorted(s, x))
                     .map(|x| self.ship_value(s, x.kind, x.cargo))
                     .fold(0.0, f64::max);
                 score += HUNT_DISCOUNT * hunt;

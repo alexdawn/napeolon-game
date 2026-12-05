@@ -286,6 +286,15 @@ pub struct UnitRules {
     /// `cavalry_screen` or less, cancels one hit of the free round and pursuit (0: no screen,
     /// 6: every cavalry cancels a hit).
     pub cavalry_screen: u32,
+    /// Attack value of an infantry with no artillery beside it (1; the battle round's
+    /// experiment 1 tries 2, `docs/europe.md`, "Battle rules").
+    pub infantry_attack: u32,
+    /// Attack value of an infantry paired with a living artillery (2), one per gun.
+    pub supported_attack: u32,
+    /// Marshal die: in each melee phase of an army battle the attacking lead marshal rolls
+    /// one die at cavalry's attack value (3) and a defending marshal one at its defence value
+    /// (2). Not a unit: no pursuit, no screen, never a casualty.
+    pub marshal_die: bool,
 }
 
 impl Default for UnitRules {
@@ -299,6 +308,9 @@ impl Default for UnitRules {
             pursuit_dice: 2,
             pursuit_value: 3,
             cavalry_screen: 0,
+            infantry_attack: 1,
+            supported_attack: 2,
+            marshal_die: false,
         }
     }
 }
@@ -334,6 +346,12 @@ pub struct BattleRules {
     /// after twice `marshals.return_turns`), otherwise captured (returns after
     /// `return_turns`).
     pub killed_on: u8,
+    /// Garrison battles (needs unit types): a garrison attack (`blitz`, or `attack` as the
+    /// same) opens an army battle instead of a skirmish: the attacker's armies within reach may
+    /// join, the defender joins and retreats by the standing rules, and after each round the
+    /// attacker presses on or retreats (a free round and pursuit). A garrison that attacked and
+    /// didn't take its target can't attack or move again that turn.
+    pub garrison: bool,
 }
 
 impl Default for BattleRules {
@@ -348,6 +366,7 @@ impl Default for BattleRules {
             pursuit_share: 0.25,
             pursuit_hit: 5,
             killed_on: 2,
+            garrison: false,
         }
     }
 }
@@ -387,6 +406,28 @@ pub struct MarshalRules {
     /// A marshal killed in battle never returns (a captured one still does).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dead_stay_dead: bool,
+    /// Rookie marshals (rules round 3): a killed marshal is replaced `rookie_turns` of the
+    /// owner's turns later by a new commander (the next of the nation's rookie names in the
+    /// scenario) with no levels. Takes precedence over `dead_stay_dead`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rookies: bool,
+    #[serde(skip_serializing_if = "is_two_u8")]
+    pub rookie_turns: u8,
+    /// Victories per level (rules round 3; 1 = every win is a level).
+    #[serde(skip_serializing_if = "is_one_u32")]
+    pub level_wins: u32,
+    /// Levels won take effect after the turn (rules round 3): they can be spent from the next
+    /// turn of the marshal's owner, never in the turn of the victory.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub level_after_turn: bool,
+}
+
+fn is_two_u8(x: &u8) -> bool {
+    *x == 2
+}
+
+fn is_one_u32(x: &u32) -> bool {
+    *x == 1
 }
 
 fn is_two(x: &u32) -> bool {
@@ -411,6 +452,10 @@ impl Default for MarshalRules {
             return_turns: 3,
             battle_dice: 0,
             dead_stay_dead: false,
+            rookies: false,
+            rookie_turns: 2,
+            level_wins: 1,
+            level_after_turn: false,
         }
     }
 }
@@ -496,11 +541,28 @@ pub struct NavalRules {
     /// defence value) before the battle starts (the landing penalty of the Napoleonic draft).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub landing_first_round: bool,
+    /// One naval unit type (`docs/europe.md`, "Battle rules"): fleets (squadrons) carry up to
+    /// `squadron_capacity` units each and fight at full strength while loaded; their cargo is
+    /// lost if they sink. Transports can't be built, and a scenario's starting transports are
+    /// left out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub squadrons: bool,
+    /// Units a squadron carries (`squadrons`).
+    pub squadron_capacity: u32,
 }
 
 impl Default for NavalRules {
     fn default() -> Self {
-        NavalRules { fleet_cost: 3, transport_cost: 1, transport_capacity: 2, ship_moves: 2, fleet_hit: 4, landing_first_round: false }
+        NavalRules {
+            fleet_cost: 3,
+            transport_cost: 1,
+            transport_capacity: 2,
+            ship_moves: 2,
+            fleet_hit: 4,
+            landing_first_round: false,
+            squadrons: false,
+            squadron_capacity: 3,
+        }
     }
 }
 
@@ -584,14 +646,18 @@ impl RulesConfig {
     /// `napoleonic-europe`: the 1805 scenario on `europe-naval` (`docs/europe.md`, section 2)
     /// with fixed cards, forage, marshals, battles and unit types, transports of 3, and the
     /// 30-round limit, victory cities with the middle game length, risky reform (90%) and
-    /// permanent marshal death; and since round 5a the province economy: no region bonuses,
-    /// province income with the home bonus, no cards, minors turtling in fortress capitals
-    /// (+3). City-only recruiting stays an option (`docs/europe.md`, "Economy"). Since phase 4
-    /// the treasury is on (no cap): an unspent pool can be banked for later turns. Since the
+    /// permanent marshal death (since rules round 3: rookies replace killed marshals); and
+    /// since round 5a the province economy: no region bonuses, province income with the home
+    /// bonus, no cards, minors turtling in fortress capitals (+3). City-only recruiting stays
+    /// an option (`docs/europe.md`, "Economy"). Since phase 4 the treasury is on (no cap): an
+    /// unspent pool can be banked for later turns. Since the
     /// balance round: fortresses, scaled province income (5 points a unit), and every nation
     /// mechanic of phase 5b plus treaties (`docs/europe.md`, "Balance round"); since the
     /// diplomacy rounds offers, breakable treaties, general subsidies, passive unrest and
-    /// standing access (`docs/europe.md`, "Diplomacy", "Standing access").
+    /// standing access (`docs/europe.md`, "Diplomacy", "Standing access"); since the battle
+    /// rules round garrison battles (`battles.garrison`, `docs/europe.md`, "Battle rules");
+    /// since rules round 3 counter offers, overstay unrest for the host, staying regardless
+    /// when access ends, and slower level-ups after the turn (`docs/europe.md`, "Rules round 3").
     /// `napoleonic-europe-short`, `-middle` (the same as the plain name) and `-total` pick the
     /// game length (`GameLength`).
     pub fn preset(name: &str) -> Option<RulesConfig> {
@@ -609,8 +675,12 @@ impl RulesConfig {
             max_rounds: 30,
             naval: NavalRules { transport_capacity: 3, ..Default::default() },
             forage: ForageRules { enabled: true, ..Default::default() },
-            marshals: MarshalRules { enabled: true, dead_stay_dead: true, ..Default::default() },
-            battles: BattleRules { enabled: true, ..Default::default() },
+            // Rules round 3: killed marshals return as rookies after 2 turns (instead of
+            // staying dead), levels take 2 victories and count from after the turn.
+            marshals: MarshalRules { enabled: true, rookies: true, rookie_turns: 2, level_wins: 2, level_after_turn: true, ..Default::default() },
+            // Battle rules round: garrison attacks are army battles (`docs/europe.md`,
+            // "Battle rules").
+            battles: BattleRules { enabled: true, garrison: true, ..Default::default() },
             units: UnitRules { enabled: true, ..Default::default() },
             scenario_rules: ScenarioRules {
                 length: Some(length),
@@ -646,6 +716,11 @@ impl RulesConfig {
                 access_stay: true,
                 guest_unrest: 1,
                 guest_beta: 0.05,
+                // Rules round 3: counter offers; overstaying angers the host's people (its
+                // unrest); when access ends a guest may stay regardless (a breach).
+                counter_offers: true,
+                overstay_host_unrest: true,
+                access_end_choice: true,
                 ..Default::default()
             },
             ..Default::default()

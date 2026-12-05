@@ -222,7 +222,7 @@ impl GreedyAgent {
 
     /// Fewest transports whose chain landing on `def` defenders meets the plan's standard.
     fn inv_k(&self, s: &GameState, def: u32, hold: f64) -> Option<u32> {
-        let cap = s.rules.naval.transport_capacity;
+        let cap = s.cargo_cap();
         (1..=KMAX as u32).find(|&k| {
             let (p, st) = chain(cap, k, def);
             p >= self.cfg.inv_launch_p && st >= hold
@@ -244,7 +244,7 @@ impl GreedyAgent {
         growth: u32,
         hold: f64,
     ) -> bool {
-        let cap = s.rules.naval.transport_capacity;
+        let cap = s.cargo_cap();
         // Full loads only: a part-loaded transport adds little to a chain of assaults.
         let k = cargo / cap;
         let (p, st) = chain(cap, k, s.armies[t as usize] + growth);
@@ -335,7 +335,7 @@ impl GreedyAgent {
     fn inv_status(&self, s: &GameState, sea: &SeaMap, plan: &Invasion) -> Option<Status> {
         let me = s.current;
         let np = s.num_players as u32;
-        let cap = s.rules.naval.transport_capacity;
+        let cap = s.cargo_cap();
         let zone = plan.zone;
         // Any reason to end the plan. While the force is aboard in the staging sea, ending it
         // would leave loaded transports to normal play, so the plan retreats instead: it
@@ -346,7 +346,7 @@ impl GreedyAgent {
             return self.inv_wave_status(s, sea, plan, port, turn);
         }
         let aboard = s.ships.iter().any(|sh| {
-            sh.owner == me && sh.zone == zone && sh.kind == ShipKind::Transport && sh.cargo > 0
+            sh.owner == me && sh.zone == zone && s.carrier(sh.kind) && sh.cargo > 0
         });
         // The plan ends after its landing turn, whatever the result.
         let mut end = plan.landing.is_some_and(|l| l.2 < s.turn);
@@ -404,7 +404,7 @@ impl GreedyAgent {
         for sh in s
             .ships
             .iter()
-            .filter(|sh| sh.owner == me && sh.zone == zone && sh.kind == ShipKind::Transport)
+            .filter(|sh| sh.owner == me && sh.zone == zone && s.carrier(sh.kind))
         {
             st.transports += 1;
             if sh.loaded_turn == s.turn {
@@ -421,7 +421,7 @@ impl GreedyAgent {
         let need_t = best.k.saturating_sub(st.transports);
         let need_f = st.escort_need.saturating_sub(st.escort_have);
         st.cost = need_armies as f64
-            + (need_t * s.ship_cost(ShipKind::Transport)) as f64
+            + (need_t * s.ship_cost(s.carrier_kind())) as f64
             + (need_f * s.ship_cost(ShipKind::Fleet)) as f64;
         end |= st.cost
             > (2.0 * plan.start_cost).max(plan.start_cost + 2.0 * s.reinforcement(me) as f64);
@@ -480,7 +480,7 @@ impl GreedyAgent {
     fn inv_wave_status(&self, s: &GameState, sea: &SeaMap, plan: &Invasion, port: TerritoryId, landed: u32) -> Option<Status> {
         let me = s.current;
         let np = s.num_players as u32;
-        let cap = s.rules.naval.transport_capacity;
+        let cap = s.cargo_cap();
         let zone = plan.zone;
         let owned: Vec<TerritoryId> = s
             .map
@@ -517,7 +517,7 @@ impl GreedyAgent {
         let aboard = s
             .ships
             .iter()
-            .any(|sh| sh.owner == me && sh.kind == ShipKind::Transport && sh.cargo > 0);
+            .any(|sh| sh.owner == me && s.carrier(sh.kind) && sh.cargo > 0);
         if done && !aboard {
             return None;
         }
@@ -539,7 +539,7 @@ impl GreedyAgent {
             retreat: aboard && ferry.is_none_or(|f| !wave_sea_open(s, sea, me, zone, f.1)),
             waves: Some(Wave { place, ferry: (ft, fy), done }),
         };
-        for sh in s.ships.iter().filter(|sh| sh.owner == me && sh.zone == zone && sh.kind == ShipKind::Transport) {
+        for sh in s.ships.iter().filter(|sh| sh.owner == me && sh.zone == zone && s.carrier(sh.kind)) {
             st.transports += 1;
             if sh.loaded_turn == s.turn {
                 st.fresh_cargo += sh.cargo;
@@ -557,7 +557,7 @@ impl GreedyAgent {
     /// The waves phase's action now.
     fn inv_wave_action(&self, s: &GameState, st: &Status, legal: &[Action], w: Wave) -> Option<Action> {
         let me = s.current;
-        let cap = s.rules.naval.transport_capacity;
+        let cap = s.cargo_cap();
         let zone = st.plan.zone;
         let port = self.inv_port(s, zone)?;
         let legal_has = |a: &Action| legal.contains(a);
@@ -590,7 +590,7 @@ impl GreedyAgent {
                 }
                 // Deliver what is aboard: unload on the island (or, when the sea is shut, on
                 // the port), sailing there first.
-                let ready = |sh: &&engine::Ship| sh.owner == me && sh.kind == ShipKind::Transport && sh.cargo > 0 && sh.loaded_turn != s.turn;
+                let ready = |sh: &&engine::Ship| sh.owner == me && s.carrier(sh.kind) && sh.cargo > 0 && sh.loaded_turn != s.turn;
                 let (dest_t, dest_y) = if st.retreat { (port, zone) } else { (ft, fy) };
                 for sh in s.ships.iter().filter(ready) {
                     if sh.zone == dest_y {
@@ -606,7 +606,7 @@ impl GreedyAgent {
                 if !w.done && !st.retreat {
                     // Load the next wave from the port's coasts (keeping a reserve against
                     // their own threat).
-                    if let Some(sh) = s.ships.iter().find(|sh| sh.owner == me && sh.zone == zone && sh.kind == ShipKind::Transport && !sh.moved && sh.cargo < cap) {
+                    if let Some(sh) = s.ships.iter().find(|sh| sh.owner == me && sh.zone == zone && s.carrier(sh.kind) && !sh.moved && sh.cargo < cap) {
                         let best = s
                             .map
                             .sea_coasts(zone)
@@ -624,7 +624,7 @@ impl GreedyAgent {
                     }
                 }
                 // Bring empty transports back to the staging sea.
-                for sh in s.ships.iter().filter(|sh| sh.owner == me && sh.kind == ShipKind::Transport && sh.cargo == 0 && sh.zone != zone && sh.moves_left > 0) {
+                for sh in s.ships.iter().filter(|sh| sh.owner == me && s.carrier(sh.kind) && sh.cargo == 0 && sh.zone != zone && sh.moves_left > 0) {
                     if let Some(a) = next_hop(sh.zone, zone, false).and_then(|n| try_a(Action::MoveShip { ship: sh.id, to: n })) {
                         return Some(a);
                     }
@@ -650,7 +650,7 @@ impl GreedyAgent {
     /// The best new plan, if any is worth starting.
     fn inv_select(&self, s: &GameState, sea: &SeaMap) -> Option<Invasion> {
         let me = s.current;
-        let cap = s.rules.naval.transport_capacity;
+        let cap = s.cargo_cap();
         let income = s.reinforcement(me) as f64;
         let comp = s.owned_components(me);
         let mut best: Option<(f64, Invasion)> = None;
@@ -671,7 +671,7 @@ impl GreedyAgent {
             let transports = s
                 .ships
                 .iter()
-                .filter(|sh| sh.owner == me && sh.zone == zone && sh.kind == ShipKind::Transport)
+                .filter(|sh| sh.owner == me && sh.zone == zone && s.carrier(sh.kind))
                 .count() as u32;
             let escort_short = escort_need(s, sea, me, zone).saturating_sub(sea.fleets(me, zone));
             for region in 0..s.map.num_regions() as RegionId {
@@ -693,7 +693,7 @@ impl GreedyAgent {
                 };
                 let l = Landing { k, ..l };
                 let cost = (cap * l.k).saturating_sub(gather) as f64
-                    + (l.k.saturating_sub(transports) * s.ship_cost(ShipKind::Transport)) as f64
+                    + (l.k.saturating_sub(transports) * s.ship_cost(s.carrier_kind())) as f64
                     + (escort_short * s.ship_cost(ShipKind::Fleet)) as f64;
                 if cost > self.cfg.inv_max_turns * income {
                     continue;
@@ -779,7 +779,7 @@ impl GreedyAgent {
     /// The invasion's action now, if it has one (`None`: normal play, minus `inv_blocks`).
     fn inv_action(&self, s: &GameState, st: &Status, legal: &[Action]) -> Option<Action> {
         let me = s.current;
-        let cap = s.rules.naval.transport_capacity;
+        let cap = s.cargo_cap();
         let zone = st.plan.zone;
         let port = self.inv_port(s, zone)?;
         let legal_has = |a: &Action| legal.contains(a);
@@ -817,8 +817,8 @@ impl GreedyAgent {
                 if st.escort_need > st.escort_have && legal_has(&build(ShipKind::Fleet)) {
                     return Some(build(ShipKind::Fleet));
                 }
-                if st.best.k > st.transports && legal_has(&build(ShipKind::Transport)) {
-                    return Some(build(ShipKind::Transport));
+                if st.best.k > st.transports && legal_has(&build(s.carrier_kind())) {
+                    return Some(build(s.carrier_kind()));
                 }
                 None
             }
@@ -828,7 +828,7 @@ impl GreedyAgent {
                 .find(|sh| {
                     sh.owner == me
                         && sh.zone == zone
-                        && sh.kind == ShipKind::Transport
+                        && s.carrier(sh.kind)
                         && sh.cargo > 0
                         && sh.loaded_turn != s.turn
                 })
@@ -843,7 +843,7 @@ impl GreedyAgent {
                     // Land from transports already on the landing sea, then sail the rest there.
                     let ready = |sh: &&engine::Ship| {
                         sh.owner == me
-                            && sh.kind == ShipKind::Transport
+                            && s.carrier(sh.kind)
                             && sh.cargo > 0
                             && sh.loaded_turn != s.turn
                     };
@@ -896,7 +896,7 @@ impl GreedyAgent {
                 let sh = s.ships.iter().find(|sh| {
                     sh.owner == me
                         && sh.zone == zone
-                        && sh.kind == ShipKind::Transport
+                        && s.carrier(sh.kind)
                         && !sh.moved
                         && sh.cargo < cap
                 })?;
@@ -990,14 +990,11 @@ impl GreedyAgent {
         st: Option<&InvasionStatus>,
         a: &Action,
     ) -> bool {
-        let transport_play = matches!(
-            a,
-            Action::Load { .. }
-                | Action::Build {
-                    ship_kind: ShipKind::Transport,
-                    ..
-                }
-        );
+        let transport_play = match *a {
+            Action::Load { .. } => true,
+            Action::Build { ship_kind, .. } => s.carrier(ship_kind),
+            _ => false,
+        };
         (transport_play && (self.cfg.inv_exclusive || st.is_some()))
             || st.is_some_and(|st| self.inv_blocks(s, &st.0, a))
     }

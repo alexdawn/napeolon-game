@@ -422,7 +422,7 @@ impl MctsAgent {
                 // Subsidies: the heuristic's choice (attitude-blind here), or none.
                 Action::Subsidy { .. } => subsidy == Some(a),
                 Action::Offer { .. } => offer == Some(a),
-                Action::Respond { .. } => true,
+                Action::Respond { .. } | Action::Counter { .. } | Action::AccessEnd { .. } => true,
                 Action::BreakTreaty { .. } => breaking == Some(a),
                 Action::MarchThrough { marshal, to, .. } => self.greedy.march_through_score(s, marshal, to).is_some(),
             };
@@ -659,9 +659,9 @@ impl MctsAgent {
             // Selection / expansion.
             while !s.is_over() {
                 // Offers: the responder answers by the heuristic, with no tree node.
-                if s.phase == Phase::Respond {
+                if matches!(s.phase, Phase::Respond | Phase::AccessEnd) {
                     s.legal_actions_into(&mut scratch);
-                    let a = crate::diplomacy::respond_action(&s, &scratch, att.as_deref()).unwrap_or(scratch[0]);
+                    let a = crate::diplomacy::interlude_action(&s, &scratch, att.as_deref(), self.greedy.humans).unwrap_or(scratch[0]);
                     s.apply(a, &mut dice, &mut ()).expect("response legal");
                     continue;
                 }
@@ -978,8 +978,8 @@ impl Agent for MctsAgent {
     fn act(&mut self, obs: Observation, legal: &[Action], ctx: &ActContext) -> Decision {
         self.greedy.humans = ctx.humans;
         // Offers: answered by the heuristic rule, without search.
-        if obs.state.phase == Phase::Respond {
-            if let Some(a) = crate::diplomacy::respond_action(obs.state, legal, ctx.attitudes.as_deref()) {
+        if matches!(obs.state.phase, Phase::Respond | Phase::AccessEnd) {
+            if let Some(a) = crate::diplomacy::interlude_action(obs.state, legal, ctx.attitudes.as_deref(), ctx.humans) {
                 return Decision::new(a);
             }
         }

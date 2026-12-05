@@ -42,6 +42,11 @@ pub struct NationState {
     /// Standing access: friendliness each host lost toward each guest for overstaying
     /// (`seats * seats`, `[host * seats + guest]`).
     pub grievance: Vec<f64>,
+    /// Access ends with a choice (`nations.access_end_choice`): guest armies that lost their
+    /// access and must choose to leave or stay regardless (`Phase::AccessEnd`), in order.
+    pub ousted: Vec<MarshalId>,
+    /// The phase the turn resumes in after the access decisions.
+    pub access_resume: Option<super::Phase>,
 }
 
 impl NationState {
@@ -63,6 +68,8 @@ impl NationState {
             opposed: false,
             passive_due: vec![false; seats],
             grievance: vec![0.0; seats * seats],
+            ousted: Vec::new(),
+            access_resume: None,
         }
     }
 }
@@ -230,7 +237,14 @@ impl GameState {
     }
 
     pub(super) fn break_treaty<S: EventSink>(&mut self, with: PlayerId, sink: &mut S) {
-        let p = self.current;
+        self.break_between(self.current, with, sink);
+        self.enter_access_end();
+    }
+
+    /// `p` breaks every treaty with `with` (a `break_treaty`, or a guest staying regardless):
+    /// unrest and a betrayal for `p`, then guests without access leave (`p`'s at once; with
+    /// `access_end_choice`, `with`'s choose).
+    pub(super) fn break_between<S: EventSink>(&mut self, p: PlayerId, with: PlayerId, sink: &mut S) {
         let r = self.round.max(1);
         let mut kinds = Vec::new();
         self.nations.treaties.retain(|t| {
@@ -240,13 +254,14 @@ impl GameState {
             }
             !hit
         });
-        let unrest = self.rules.nations.break_unrest;
+        let unrest = if self.unrest_rule(p).is_some() { self.rules.nations.break_unrest } else { 0 };
         self.unrest[p as usize] += unrest;
         self.nations.betrayals[p as usize] += 1;
         let level = self.unrest[p as usize];
         sink.emit(|| Event::TreatyBroken { player: p, with, kinds, unrest, level });
-        // Standing access: guests of either side in the other's land leave at once.
-        self.expel_guests(sink);
+        // Standing access: guests of either side in the other's land leave (the breaker's at
+        // once; the other side's choose with `access_end_choice`).
+        self.expel_guests_breaking(Some(p), sink);
     }
 
     // ------------------------------------------------------------------ offers
@@ -314,7 +329,7 @@ impl GameState {
     pub(super) fn make_offer<S: EventSink>(&mut self, to: PlayerId, deal: TreatyKind, rounds: u32, payment: u32, sink: &mut S) {
         let p = self.current;
         self.nations.offered |= 1u32 << to;
-        self.nations.offers.push(Offer { from: p, to, deal, rounds, payment, round: self.round });
+        self.nations.offers.push(Offer { from: p, to, deal, rounds, payment, round: self.round, countered: false });
         self.nations.resume = Some(self.phase);
         self.phase = super::Phase::Respond;
         sink.emit(|| Event::OfferMade { player: p, to, deal, rounds, payment });
@@ -337,7 +352,85 @@ impl GameState {
         if self.pool == 0 && matches!(self.phase, super::Phase::Reinforce | super::Phase::PlaceAfterTrade) {
             self.phase = super::Phase::Attack;
         }
-        sink.emit(|| Event::OfferAnswered { player: o.to, from: o.from, deal: o.deal, accepted: accept, until, payment });
+        let (player, from) = if o.countered { (o.from, o.to) } else { (o.to, o.from) };
+        let counter = o.countered;
+        sink.emit(|| Event::OfferAnswered { player, from, deal: o.deal, accepted: accept, until, payment, counter });
+    }
+
+    // ------------------------------------------------------------------ counter offers
+
+    /// Counter offers are on (`nations.counter_offers`, with offers).
+    pub fn counters_on(&self) -> bool {
+        self.rules.nations.counter_offers && self.diplomacy_on()
+    }
+
+    /// Why the responder may not counter the pending offer with these terms, if it may not:
+    /// one counter per offer, other terms than the offer's, a treaty not yet in force, a
+    /// payment the proposer's pool covers.
+    pub fn counter_blocked(&self, deal: TreatyKind, rounds: u32, payment: u32) -> Option<&'static str> {
+        let Some(o) = self.pending_offer() else { return Some("no offer is waiting") };
+        if !self.counters_on() {
+            Some("counter offers are off (nations.counter_offers)")
+        } else if o.countered {
+            Some("one counter per offer")
+        } else if (deal, rounds, payment) == (o.deal, o.rounds, o.payment) {
+            Some("a counter changes the terms")
+        } else if self.has_treaty(o.from, o.to, deal) {
+            Some("that treaty is already in force")
+        } else if deal == TreatyKind::Trade && self.rules.nations.trade_income == 0 {
+            Some("no trade treaties (nations.trade_income 0)")
+        } else if deal == TreatyKind::Trade
+            && self.rules.nations.trade_max > 0
+            && (self.trade_partners(o.from) >= self.rules.nations.trade_max || self.trade_partners(o.to) >= self.rules.nations.trade_max)
+        {
+            Some("a power at its limit of trade treaties (nations.trade_max)")
+        } else if rounds == 0 || rounds > MAX_OFFER_ROUNDS {
+            Some("bad treaty length")
+        } else if payment > self.pool {
+            Some("the proposer's pool can't cover that payment")
+        } else {
+            None
+        }
+    }
+
+    /// The canonical counters (`legal_actions`): the same deal asking for a payment (a quarter
+    /// or half of the proposer's pool, rounded up) and/or for half the rounds, and the other
+    /// deal kinds on the offer's terms.
+    pub(super) fn push_counters(&self, out: &mut Vec<Action>) {
+        let Some(o) = self.pending_offer().copied() else { return };
+        if !self.counters_on() || o.countered {
+            return;
+        }
+        let mut terms = Vec::new();
+        let short = (o.rounds / 2).max(1);
+        for pay in [o.payment, self.pool.div_ceil(4).max(o.payment), self.pool.div_ceil(2).max(o.payment)] {
+            for r in [o.rounds, short] {
+                terms.push((o.deal, r, pay));
+            }
+        }
+        for deal in TreatyKind::ALL {
+            terms.push((deal, o.rounds, o.payment));
+        }
+        let mut seen = Vec::new();
+        for (deal, rounds, payment) in terms {
+            if seen.contains(&(deal, rounds, payment)) || self.counter_blocked(deal, rounds, payment).is_some() {
+                continue;
+            }
+            seen.push((deal, rounds, payment));
+            out.push(Action::Counter { from: o.from, deal, rounds, payment });
+        }
+    }
+
+    /// The responder counters the pending offer: its terms replace the offer's, and the
+    /// proposer answers them.
+    pub(super) fn counter_offer<S: EventSink>(&mut self, deal: TreatyKind, rounds: u32, payment: u32, sink: &mut S) {
+        let Some(o) = self.nations.offers.first_mut() else { return };
+        o.deal = deal;
+        o.rounds = rounds;
+        o.payment = payment;
+        o.countered = true;
+        let (player, to) = (o.to, o.from);
+        sink.emit(|| Event::OfferCountered { player, to, deal, rounds, payment });
     }
 
     // ------------------------------------------------------------------ military access
@@ -470,17 +563,158 @@ impl GameState {
     /// Send every guest army that no longer has access to the nearest territory of its own
     /// (start of every turn, and right after a treaty is broken).
     pub(super) fn expel_guests<S: EventSink>(&mut self, sink: &mut S) {
+        self.expel_guests_breaking(None, sink);
+    }
+
+    /// `expel_guests` after `breaker` broke a treaty (`None`: access expired). With
+    /// `access_end_choice`, guests other than the breaker's are queued to choose (`AccessLost`)
+    /// instead (`enter_access_end` starts the decisions); a breaker's guest already queued
+    /// keeps its choice.
+    pub(super) fn expel_guests_breaking<S: EventSink>(&mut self, breaker: Option<PlayerId>, sink: &mut S) {
         if !self.rules.nations.access_stay {
             return;
         }
-        let ids: Vec<MarshalId> = self
-            .marshals
-            .iter()
-            .filter(|m| m.territory.is_some_and(|t| self.owner[t as usize] != m.owner && !self.has_access(m.owner, self.owner[t as usize])))
-            .map(|m| m.id)
-            .collect();
+        let ids: Vec<MarshalId> = self.marshals.iter().filter(|m| self.lost_access(m)).map(|m| m.id).collect();
+        let choice = self.rules.nations.access_end_choice && self.stay_on();
         for id in ids {
+            if self.nations.ousted.contains(&id) {
+                continue;
+            }
+            let p = self.marshals[id as usize].owner;
+            if choice && breaker != Some(p) && self.alive[p as usize] {
+                let t = self.marshals[id as usize].territory.expect("guest");
+                let host = self.owner[t as usize];
+                self.nations.ousted.push(id);
+                sink.emit(|| Event::AccessLost { player: p, host, marshal: id, territory: t });
+            } else {
+                self.expel(id, sink);
+            }
+        }
+    }
+
+    /// Does army `m` stand in another power's land without access (a guest whose access ended)?
+    fn lost_access(&self, m: &crate::marshal::Marshal) -> bool {
+        m.territory.is_some_and(|t| self.owner[t as usize] != m.owner && !self.has_access(m.owner, self.owner[t as usize]))
+    }
+
+    // ------------------------------------------------------------------ access ends: leave or stay
+
+    /// The guest army whose access decision is due (`Phase::AccessEnd`), if any.
+    pub fn pending_access_end(&self) -> Option<MarshalId> {
+        self.nations.ousted.iter().copied().find(|&id| {
+            let m = &self.marshals[id as usize];
+            self.alive[m.owner as usize] && self.lost_access(m)
+        })
+    }
+
+    /// May guest army `id` stay regardless: it has units, and the territory isn't its host's
+    /// last.
+    pub fn may_stay_regardless(&self, id: MarshalId) -> bool {
+        let m = &self.marshals[id as usize];
+        let Some(t) = m.territory else { return false };
+        let host = self.owner[t as usize];
+        m.units > 0 && self.territory_count[host as usize] > 1 && self.rules.nations.access_end_choice
+    }
+
+    /// Start the access decisions if any are due (keeping the phase to resume in).
+    pub(super) fn enter_access_end(&mut self) {
+        if self.phase == super::Phase::GameOver {
+            return;
+        }
+        if self.pending_access_end().is_none() {
+            self.nations.ousted.clear();
+            return;
+        }
+        if self.phase != super::Phase::AccessEnd {
+            self.nations.access_resume = Some(self.phase);
+            self.phase = super::Phase::AccessEnd;
+        }
+    }
+
+    /// `AccessEnd`: guest army `id` leaves (as an expulsion) or stays regardless; the turn
+    /// resumes once no decision is left.
+    pub(super) fn access_choice<D: Dice + ?Sized, S: EventSink>(&mut self, id: MarshalId, stay: bool, dice: &mut D, sink: &mut S) {
+        if stay {
+            // Still queued while it breaks the treaties, so the breach doesn't expel it.
+            self.stay_regardless(id, dice, sink);
+            self.nations.ousted.retain(|&x| x != id);
+        } else {
+            self.nations.ousted.retain(|&x| x != id);
             self.expel(id, sink);
+        }
+        if self.phase == super::Phase::GameOver {
+            return;
+        }
+        if self.pending_access_end().is_none() {
+            self.nations.ousted.clear();
+            self.phase = self.nations.access_resume.take().unwrap_or(super::Phase::Attack);
+            if self.pool == 0 && matches!(self.phase, super::Phase::Reinforce | super::Phase::PlaceAfterTrade) {
+                self.phase = super::Phase::Attack;
+            }
+        }
+    }
+
+    /// Guest army `id` stays regardless: it breaks every treaty with its host (the cost of a
+    /// breach) and fights the host's units on its territory to the end (a typed battle with
+    /// the opening salvo, no walls, no retreat, no joins). Winning, it takes the territory.
+    fn stay_regardless<D: Dice + ?Sized, S: EventSink>(&mut self, id: MarshalId, dice: &mut D, sink: &mut S) {
+        let m = &self.marshals[id as usize];
+        let (g, Some(t)) = (m.owner, m.territory) else { return };
+        let host = self.owner[t as usize];
+        self.break_between(g, host, sink);
+        // The army steps out of the territory's totals while it fights.
+        let mut army = self.marshals[id as usize].kinds();
+        self.marshals[id as usize].set_kinds(&[0; 3]);
+        self.remove_kinds(t, &army);
+        let (mut lost_a, mut lost_d) = ([0u32; 3], [0u32; 3]);
+        let mut first = true;
+        while crate::units::total(&army) > 0 && self.armies[t as usize] > 0 {
+            let steps: &[bool] = if first { &[true, true, false] } else { &[true, false] };
+            first = false;
+            for &ranged in steps {
+                let d = self.kinds_at(t);
+                let (ta, td) = (crate::units::total(&army), crate::units::total(&d));
+                if ta == 0 || td == 0 {
+                    break;
+                }
+                let (ha, hd) = if ranged {
+                    (crate::units::ranged_hits(&army, true, dice), crate::units::ranged_hits(&d, false, dice))
+                } else {
+                    {
+                        let c = self.combat();
+                        (crate::units::melee_hits(&army, true, &c, dice).min(td), crate::units::melee_hits(&d, false, &c, dice).min(ta))
+                    }
+                };
+                let ha = crate::units::cap_mutual(ha, hd, ta, td);
+                let la = crate::units::pick_casualties(&army, hd.min(ta));
+                crate::units::sub(&mut army, &la);
+                crate::units::add(&mut lost_a, &la);
+                let ld = crate::units::pick_casualties(&d, ha.min(td));
+                crate::units::add(&mut lost_d, &ld);
+                self.take_home_losses(t, &ld);
+            }
+        }
+        let won = crate::units::total(&army) > 0;
+        sink.emit(|| Event::StayedRegardless { player: g, host, marshal: id, territory: t, attacker_losses: lost_a, defender_losses: lost_d, won });
+        if !won {
+            self.lose_in_battle(id, dice, sink);
+            return;
+        }
+        // The host's marshals (and any other guests) there lost their armies.
+        let caught: Vec<MarshalId> = self.marshals.iter().filter(|x| x.territory == Some(t) && x.id != id).map(|x| x.id).collect();
+        for x in caught {
+            self.lose_in_battle(x, dice, sink);
+        }
+        self.owner[t as usize] = g;
+        self.territory_count[g as usize] += 1;
+        self.territory_count[host as usize] -= 1;
+        self.add_kinds(t, &army);
+        let m = &mut self.marshals[id as usize];
+        m.set_kinds(&army);
+        m.moves_left = 0;
+        self.award_win(id, sink);
+        if self.territory_count[host as usize] == 0 && self.eliminate(host, g, sink) {
+            self.finish(crate::game::EndReason::Conquest, sink);
         }
     }
 
@@ -547,12 +781,15 @@ impl GameState {
             }
             let t = self.marshals[id as usize].territory.expect("guest");
             let host = self.owner[t as usize];
-            let unrest = if self.unrest_rule(p).is_some() { self.rules.nations.guest_unrest } else { 0 };
-            self.unrest[p as usize] += unrest;
+            // Whose people resent it: the host's (`overstay_host_unrest`), else the guest's.
+            let host_unrest = self.rules.nations.overstay_host_unrest;
+            let who = if host_unrest { host } else { p };
+            let unrest = if self.unrest_rule(who).is_some() { self.rules.nations.guest_unrest } else { 0 };
+            self.unrest[who as usize] += unrest;
             let beta = if over { self.rules.nations.guest_beta } else { 0.0 };
             self.nations.grievance[host as usize * n + p as usize] += beta;
-            let level = self.unrest[p as usize];
-            sink.emit(|| Event::Overstay { player: p, host, marshal: id, territory: t, unrest, level, beta });
+            let level = self.unrest[who as usize];
+            sink.emit(|| Event::Overstay { player: p, host, marshal: id, territory: t, unrest, level, beta, host_unrest });
         }
     }
 

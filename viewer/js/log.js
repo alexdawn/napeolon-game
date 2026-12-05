@@ -321,8 +321,26 @@ export function applyEvent(state, ev, warn = defaultWarn) {
       if (Number.isInteger(ev.to) && inRange(state, ev.to)) state.armies[ev.to] += num(ev.count);
       applyArmyEvent(state, ev);
       break;
-    case 'overstay':
-      if (ensureSeat(state, ev.player)) { state.unrest ||= []; state.unrest[ev.player] = num(ev.level); }
+    case 'overstay': {
+      // Rules round 3 (`host_unrest`): the level is the host's.
+      const who = ev.host_unrest ? ev.host : ev.player;
+      if (ensureSeat(state, who)) { state.unrest ||= []; state.unrest[who] = num(ev.level); }
+      break;
+    }
+    // Rules round 3: a guest staying regardless fights for the territory where it stands.
+    case 'stayed_regardless': {
+      const tot = (k) => (Array.isArray(k) ? k.reduce((x, y) => x + num(y), 0) : 0);
+      if (inRange(state, ev.territory)) {
+        state.armies[ev.territory] -= tot(ev.attacker_losses) + tot(ev.defender_losses);
+        if (ev.won) state.owner[ev.territory] = ev.player;
+      }
+      applyArmyEvent(state, ev);
+      break;
+    }
+    case 'marshal_rookie':
+      applyArmyEvent(state, ev);
+      break;
+    case 'offer_countered': case 'access_lost':
       break;
     case 'army_battle': case 'marshal_victory': case 'marshal_level': case 'marshal_lost': case 'marshal_placed': case 'army_size':
     case 'embarked': case 'army_landed': case 'marshal_lost_at_sea':
@@ -518,7 +536,9 @@ export function makeNamer(map, header, setup = null) {
     return pl && pl.name ? pl.name : `Seat ${p}`;
   };
   const sea = (z) => seaNameOf(map, z);
-  return { terr, player, sea };
+  // Garrison battles (`battles.garrison`): a garrison attack opens a battle in rounds.
+  const garrisonBattles = !!(header && header.rules && header.rules.battles && header.rules.battles.garrison);
+  return { terr, player, sea, garrisonBattles };
 }
 
 const VERBS = {
@@ -527,6 +547,7 @@ const VERBS = {
   raise: 'raises', occupy_units: 'occupies', fortify_units: 'fortifies', reform: 'reforms',
   appease: 'appeases unrest', subsidy: 'pays a subsidy',
   offer: 'makes an offer', respond: 'answers an offer', break_treaty: 'breaks a treaty', march_through: 'marches through',
+  counter: 'counters an offer', access_end: 'decides on an army whose access ended',
 };
 
 const DEALS = { peace: 'non-aggression', access: 'military access', trade: 'trade' };
@@ -566,6 +587,8 @@ export function describeActionObject(a, namer) {
     case 'respond': return `${a.accept ? 'accept' : 'reject'} ${namer.player(a.from)}'s offer`;
     case 'break_treaty': return `break the treaties with ${namer.player(a.with)}`;
     case 'march_through': return `march army ${a.marshal ?? '?'} through ${terr(a.via)} to ${terr(a.to)}`;
+    case 'counter': return `counter ${namer.player(a.from)}'s offer: a ${dealText(a)}`;
+    case 'access_end': return `army ${a.marshal ?? '?'} ${a.stay ? 'stays regardless' : 'leaves'}`;
     default: return navalActionObjectText(a, namer) ?? String(a.kind ?? '?');
   }
 }
@@ -588,8 +611,12 @@ export function describeAction(line, namer) {
       body = `${who} trades cards${tr && tr.armies != null ? ` for ${tr.armies} armies` : ''}`;
       break;
     }
-    case 'attack': body = `${who} attacks ${terr(a.to)} from ${terr(a.from)}${a.dice ? ` with ${a.dice} dice` : ''}`; break;
-    case 'blitz': body = `${who} blitzes ${terr(a.to)} from ${terr(a.from)}`; break;
+    case 'attack':
+    case 'blitz':
+      if (namer.garrisonBattles) body = `${who} attacks ${terr(a.to)} from ${terr(a.from)} with the garrison`;
+      else if (a.kind === 'attack') body = `${who} attacks ${terr(a.to)} from ${terr(a.from)}${a.dice ? ` with ${a.dice} dice` : ''}`;
+      else body = `${who} blitzes ${terr(a.to)} from ${terr(a.from)}`;
+      break;
     case 'occupy': {
       const mv = evs.find((e) => e.kind === 'moved');
       body = `${who} moves ${a.count ?? '?'} into ${mv ? terr(mv.to) : 'conquered territory'}`;
@@ -617,7 +644,16 @@ export function describeAction(line, namer) {
     case 'offer': body = `${who} offers ${player(a.to)} a ${dealText(a)}`; break;
     case 'respond': {
       const e = evs.find((x) => x.kind === 'offer_answered');
-      body = `${who} ${a.accept ? 'accepts' : 'rejects'} ${player(a.from)}'s offer${e && e.accepted ? ` (${DEALS[e.deal] ?? e.deal} until round ${e.until})` : ''}`;
+      body = `${who} ${a.accept ? 'accepts' : 'rejects'} ${player(a.from)}'s ${e && e.counter ? 'counter' : 'offer'}${e && e.accepted ? ` (${DEALS[e.deal] ?? e.deal} until round ${e.until})` : ''}`;
+      break;
+    }
+    case 'counter': body = `${who} counters ${player(a.from)}'s offer: a ${dealText(a)}`; break;
+    case 'access_end': {
+      const e = evs.find((x) => x.kind === 'stayed_regardless');
+      const tot = (k) => (Array.isArray(k) ? k.reduce((x, y) => x + Number(y || 0), 0) : 0);
+      body = a.stay && e
+        ? `${who}'s army ${a.marshal ?? '?'} stays in ${terr(e.territory)} regardless, breaking with ${player(e.host)} (lost ${tot(e.attacker_losses)}, killed ${tot(e.defender_losses)})${e.won ? ` and takes ${terr(e.territory)}` : '; the army is destroyed'}`
+        : `${who}'s army ${a.marshal ?? '?'} ${a.stay ? 'stays regardless' : 'respects the end of access and leaves'}`;
       break;
     }
     case 'break_treaty': {
@@ -655,7 +691,10 @@ export function describeAction(line, namer) {
       case 'army_expelled': extras.push(Number.isInteger(e.to)
         ? `${player(e.player)}'s army ${e.marshal ?? '?'} leaves ${terr(e.from)} for ${terr(e.to)} (access over)`
         : `${player(e.player)}'s army ${e.marshal ?? '?'} in ${terr(e.from)} disbands (access over)`); break;
-      case 'overstay': extras.push(`${player(e.player)} overstays in ${terr(e.territory)}: unrest +${e.unrest ?? 0} to ${e.level ?? '?'}${e.beta ? `, ${player(e.host)} less friendly` : ''}`); break;
+      case 'overstay': extras.push(`${player(e.player)} overstays in ${terr(e.territory)}: ${e.host_unrest ? `${player(e.host)}'s ` : ''}unrest +${e.unrest ?? 0} to ${e.level ?? '?'}${e.beta ? `, ${player(e.host)} less friendly` : ''}`); break;
+      case 'offer_countered': extras.push(`${player(e.player)} counters: a ${dealText(e)}`); break;
+      case 'access_lost': extras.push(`${player(e.player)}'s access to ${player(e.host)} ended: army ${e.marshal ?? '?'} in ${terr(e.territory)} must leave or stay`); break;
+      case 'marshal_rookie': extras.push(`${e.name ?? 'a new marshal'} takes command for ${player(e.player)} (a rookie)`); break;
       case 'game_over': extras.push(`game over (${e.reason ?? '?'})`); break;
       default: break;
     }

@@ -1441,3 +1441,144 @@ The user's second diplomacy round; rules in `docs/europe.md`, "Standing access, 
 **Standing access** (final preset, greedy): 8.75 stays a game (Austria 2.0, Prussia 1.6, Russia 1.7, France 1.3, Ottomans 1.4, Spain 0.8, Britain 0.01), 1.14 expulsions a game (0.03 disbanded), overstay turns 0.01 a game. Mixed: 4.7 stays (wolf never stays). Scores move by ≤ .02 (greedy) and ≤ .05 (mixed, Austria .592 → .637). The overstay costs are a deterrent the agents respect rather than a cost they pay; they may matter more for humans.
 
 **Recommendations (rule changes, not made):** the cheapest cure for long games is `scenario_rules.victory_vp: 8` (an existing option: TL 52% → 34% greedy, 73% → 52% mixed, scores within .03 except Austria −.03) or a longer limit with the seasons work (45 rounds: TL 20% / 37%). Everything else stays an agent question: MCTS idling in the late game is the main reason mixed games are longer.
+
+## Europe 1805: battle rules (2026-12-05, branch `battles`)
+
+The user's battle-rules round (is defence too strong? should garrisons fight battles?); rules in `docs/europe.md`, "Battle rules". Runs: `runs/battles/run.sh FIELD NAME RULES` (`g` 7 greedy, 600 games, seed 71; `m` greedy / wolf / `mcts:eval=learned,iterations=100`, 210 games, seed 72; `ARENA` and `GREEDY` pick the binary and greedy spec), batches `runs/battles/batch*.sh`, tables from `tools/battle_stats.py RUN...`. `preset` = master 4bbccdd (the diplomacy2 preset). Columns: TL = share of games at the 30-round limit; rounds = mean length; VP@n = the leader's VP at the end of round n (games still running); conq/round = conquests per round; nation columns = mean placement score ± standard error. Battle table: engagements by kind (army = marching army; garrison = `attack`/`blitz`), attacker win rate, attacker/defender loss ratio, rounds per engagement; retreats per game (attacker / defender); landings per game; games with a landing on Britain's home provinces attempted / won; share of round ends where only British fleets hold the Channel.
+
+**Diagnosis.** In the preset, army battles are not defender-favoured (attackers win 85% and lose 0.69 units per defender unit with 7 greedy, 73% / 1.01 in the mixed field), and garrison skirmishes are won 83% of the time. The long games come from diplomacy and the VP bar (`diplomacy2`), not from the battle odds: making attacks stronger (1, 2) shortens games but mostly reshuffles nations.
+
+### Experiment 1: infantry attack 2 (`units.infantry_attack`, `units.supported_attack`)
+
+| run | games | TL | rounds | VP@10 | VP@20 | VP@30 | conq/round | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| g preset | 600 | 44%±2% | 26.7±0.2 | 4.72 | 5.71 | 6.20±0.09 | 8.25 | .537±.013 | .393±.007 | .554±.013 | .626±.014 | .488±.015 | .447±.013 | .455±.015 |
+| g inf 2 (support 2) | 600 | 40%±2% | 25.9±0.2 | 4.91 | 5.93 | 6.13±0.09 | 8.33 | .636±.011 | .341±.008 | .557±.013 | .710±.013 | .556±.014 | .469±.012 | .233±.013 |
+| g inf 2, support 3 | 600 | 36%±2% | 25.2±0.2 | 4.97 | 6.07 | 6.25±0.10 | 8.32 | .642±.011 | .342±.008 | .549±.013 | .721±.013 | .537±.014 | .463±.012 | .246±.013 |
+| m preset | 210 | 81%±3% | 29.9±0.2 | 4.14 | 5.02 | 5.56±0.10 | 6.09 | .548±.024 | .360±.011 | .633±.024 | .548±.024 | .527±.024 | .470±.021 | .414±.024 |
+| m inf 2 | 210 | 59%±3% | 28.2±0.3 | 4.28 | 5.40 | 5.74±0.13 | 8.34 | .448±.023 | .435±.011 | .559±.024 | .496±.023 | .570±.026 | .513±.022 | .479±.027 |
+| m inf 2, support 3 | 210 | 61%±3% | 28.5±0.3 | 4.30 | 5.38 | 5.76±0.13 | 8.40 | .453±.024 | .417±.013 | .600±.023 | .522±.023 | .570±.024 | .477±.023 | .461±.026 |
+
+| run | army: n/game, att win, loss ratio, rounds | garrison: n/game, att win, ratio, rounds | att / def retreats | landings/game | Britain tried / won | Channel British |
+|---|---|---|---|---|---|---|
+| g preset | 78.0, 85%, 0.69, 1.7 | 168.1, 83%, 1.05, 1.0 | 8.8 / 4.5 | 29.4 (51% won) | 79% / 57% | 24% |
+| g inf 2 | 75.6, 84%, 0.67, 1.7 | 138.7, 96%, 0.56, 1.0 | 9.1 / 4.9 | 33.1 (57% won) | 84% / 74% | 27% |
+| g inf 2, support 3 | 74.4, 84%, 0.66, 1.7 | 135.1, 95%, 0.56, 1.0 | 9.3 / 4.4 | 32.4 (58% won) | 83% / 72% | 26% |
+| m preset | 83.6, 73%, 1.01, 1.9 | 158.6, 72%, 1.27, 1.0 | 19.0 / 6.2 | 14.8 (37% won) | 35% / 26% | 71% |
+| m inf 2 | 83.1, 80%, 0.75, 1.6 | 192.2, 84%, 0.74, 1.0 | 12.3 / 5.3 | 13.7 (53% won) | 28% / 19% | 76% |
+
+Shorter games (−4 points TL with greedy, −22 mixed) and more even scores in the mixed field, but with 7 greedy the Ottomans collapse (.455 → .233: infantry-heavy neighbours attacking them gain most) and Prussia and France rise past .63. A support bonus (3 with artillery) adds nothing measurable. **Not adopted.**
+
+### Experiment 2: the marshal die (`units.marshal_die`)
+
+| run | games | TL | rounds | VP@10 | VP@20 | VP@30 | conq/round | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| g marshal die | 600 | 37%±2% | 25.5±0.2 | 5.08 | 5.85 | 6.28±0.09 | 8.25 | .552±.012 | .407±.008 | .514±.013 | .686±.013 | .572±.015 | .472±.012 | .297±.014 |
+| g inf 2 + marshal die | 600 | 38%±2% | 25.3±0.2 | 4.95 | 5.97 | 6.22±0.09 | 8.48 | .637±.012 | .341±.008 | .576±.013 | .739±.012 | .507±.014 | .446±.012 | .254±.013 |
+| m marshal die | 210 | 74%±3% | 29.5±0.2 | 4.21 | 5.18 | 5.83±0.11 | 6.54 | .492±.025 | .375±.012 | .595±.024 | .610±.023 | .528±.025 | .465±.021 | .436±.025 |
+| m inf 2 + marshal die | 210 | 61%±3% | 28.4±0.3 | 4.54 | 5.56 | 6.01±0.13 | 8.57 | .421±.023 | .414±.011 | .580±.024 | .487±.023 | .580±.025 | .522±.023 | .495±.026 |
+
+Battle statistics barely move (army battles g 85% / 0.69 → 85% / 0.69; defender retreats 4.5 → 3.1, as a defending marshal holds better), TL −7 points (g) / −7 (m), but the Ottomans fall again (.297 with 7 greedy: the marshal-rich Austrians and Russians gain). Combined with (1) it is no better than (1) alone. **Not adopted.**
+
+### Experiment 3: garrison battles (`battles.garrison`) — adopted
+
+`garr` = the rule with the earlier greedy (Risk-table counts for garrison attacks); `garr2` = with greedy's typed garrison-battle estimate (`greedy:garrison_odds`, now its default; head to head under garrison battles it scores .597±.009 against .427±.008 for the count-odds greedy, 60 deals × 7 seats, seed 73). The final binary plays the same games as `garr2` under the plain preset (checked), so **`garr2` is the final preset**.
+
+| run | games | TL | rounds | VP@10 | VP@20 | VP@30 | conq/round | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| g preset | 600 | 44%±2% | 26.7±0.2 | 4.72 | 5.71 | 6.20±0.09 | 8.25 | .537±.013 | .393±.007 | .554±.013 | .626±.014 | .488±.015 | .447±.013 | .455±.015 |
+| g garr (count odds) | 600 | 18%±2% | 22.2±0.2 | 5.11 | 6.40 | 6.36±0.14 | 6.27 | .429±.013 | .466±.007 | .438±.013 | .657±.014 | .489±.016 | .503±.013 | .517±.015 |
+| **g garr2** | 600 | 32%±2% | 25.3±0.2 | 4.77 | 6.04 | 6.51±0.10 | 4.70 | .615±.012 | .347±.009 | .581±.013 | .623±.014 | .439±.015 | .384±.013 | .511±.014 |
+| g garr2 + marshal die | 600 | 26%±2% | 23.5±0.3 | 5.33 | 6.19 | 6.60±0.11 | 4.77 | .616±.012 | .338±.008 | .567±.013 | .708±.013 | .560±.014 | .459±.012 | .252±.013 |
+| g garr2 + inf 2 | 600 | 24%±2% | 23.5±0.3 | 5.11 | 6.26 | 6.56±0.11 | 7.97 | .608±.012 | .338±.009 | .497±.013 | .703±.013 | .495±.015 | .486±.012 | .373±.015 |
+| m preset | 210 | 81%±3% | 29.9±0.2 | 4.14 | 5.02 | 5.56±0.10 | 6.09 | .548±.024 | .360±.011 | .633±.024 | .548±.024 | .527±.024 | .470±.021 | .414±.024 |
+| m garr (count odds) | 210 | 31%±3% | 25.5±0.4 | 4.50 | 5.81 | 6.66±0.18 | 4.12 | .458±.025 | .433±.012 | .549±.027 | .551±.025 | .571±.023 | .556±.021 | .382±.021 |
+| **m garr2** | 210 | 57%±3% | 28.1±0.3 | 4.22 | 5.57 | 6.16±0.14 | 3.24 | .573±.023 | .356±.011 | .598±.026 | .582±.024 | .490±.024 | .520±.021 | .382±.023 |
+| m garr2 + marshal die | 210 | 48%±3% | 27.0±0.4 | 4.43 | 5.90 | 6.04±0.13 | 3.64 | .569±.023 | .390±.011 | .569±.027 | .600±.025 | .494±.024 | .535±.021 | .344±.020 |
+| m garr2 + inf 2 | 210 | 42%±3% | 25.9±0.4 | 4.65 | 5.95 | 6.39±0.14 | 6.08 | .434±.025 | .413±.009 | .516±.026 | .575±.025 | .545±.025 | .560±.021 | .457±.023 |
+
+| run | army: n/game, att win, loss ratio, rounds | garrison: n/game, att win, ratio, rounds | att / def retreats | landings/game | Britain tried / won | Channel British |
+|---|---|---|---|---|---|---|
+| g preset | 78.0, 85%, 0.69, 1.7 | 168.1, 83%, 1.05, 1.0 | 8.8 / 4.5 | 29.4 (51% won) | 79% / 57% | 24% |
+| g garr | 54.2, 85%, 0.72, 1.8 | 140.7, 58%, 1.64, 1.9 | 54.8 / 8.7 | 24.7 (50% won) | 71% / 51% | 30% |
+| **g garr2** | 74.4, 80%, 0.76, 1.9 | 49.5, 89%, 0.81, 2.2 | 17.6 / 7.9 | 35.1 (42% won) | 84% / 70% | 23% |
+| g garr2 + marshal die | 74.5, 80%, 0.75, 1.7 | 44.1, 88%, 0.88, 2.1 | 15.4 / 5.1 | 33.2 (39% won) | 83% / 68% | 28% |
+| g garr2 + inf 2 | 50.6, 80%, 0.71, 1.7 | 142.1, 91%, 0.62, 1.9 | 13.5 / 8.4 | 31.0 (59% won) | 86% / 74% | 24% |
+| m preset | 83.6, 73%, 1.01, 1.9 | 158.6, 72%, 1.27, 1.0 | 19.0 / 6.2 | 14.8 (37% won) | 35% / 26% | 71% |
+| m garr | 55.5, 70%, 1.12, 1.9 | 149.4, 40%, 2.05, 1.8 | 73.4 / 9.1 | 12.0 (37% won) | 27% / 19% | 71% |
+| **m garr2** | 64.4, 64%, 1.16, 1.9 | 90.3, 47%, 1.68, 1.9 | 52.4 / 8.1 | 17.6 (30% won) | 35% / 27% | 73% |
+| m garr2 + marshal die | 68.9, 66%, 1.08, 1.7 | 95.3, 48%, 1.66, 1.9 | 50.6 / 5.9 | 16.9 (31% won) | 33% / 23% | 75% |
+| m garr2 + inf 2 | 54.9, 75%, 0.84, 1.7 | 157.6, 69%, 0.91, 1.8 | 36.4 / 9.4 | 14.7 (47% won) | 30% / 22% | 69% |
+
+Mixed field, place score by agent: preset greedy .420±.013 / wolf .537±.016 / MCTS .584±.015; garr2 greedy .493±.013 / wolf .389±.016 / MCTS .622±.016 (wolf, which judges attacks by counts, presses hopeless garrison battles: the 47% garrison win rate and 52 attacker retreats a game are mostly its).
+
+Findings:
+- Garrison battles shorten games clearly: TL 44% → 32% (7 greedy), 81% → 57% (mixed), and the leader's VP at round 30 rises (6.20 → 6.51, 5.56 → 6.16). This comes despite fewer conquests a round (8.25 → 4.70): far fewer garrison attacks (168 → 50 a game), each worth more. The skirmish let a garrison chip at a border repeatedly every turn; a garrison battle commits every free unit, invites joiners on both sides and ends the garrison's turn when it fails, so fronts no longer trade provinces back and forth.
+- With count odds greedy over-attacks (58% wins, 55 retreats a game) and games got shorter still (18% TL) but France fell to .43; the typed estimate fixes that (89% wins, 18 retreats) at no speed cost (single-thread ms/game with 7 greedy: preset 151, garr2 144, thanks to a count-odds prefilter at P 0.4 before the typed estimate).
+- Balance in the final preset (7 greedy): every nation within .35–.65 except Britain at .347±.009 (preset .393) and France at .615 (.537). Spain fell to .384. Mixed field all within .356–.598. Britain is invaded a bit more often by greedy (70% of games, was 57%), as before only 27% in the mixed field.
+- On top of garrison battles, (1) and (2) shorten games further (24–26% TL greedy, 42–48% mixed) but again sink the Ottomans in the greedy field (.252 with the marshal die) or lift Prussia past .70; infantry attack 2 with garrison battles is the most even mixed field measured (.413–.575) and the shortest; a candidate for playtests, not adopted on the greedy imbalance.
+
+### Experiment 4: one naval unit type (`naval.squadrons`)
+
+| run | games | TL | rounds | VP@10 | VP@20 | VP@30 | conq/round | Fra | Bri | Aus | Pru | Rus | Spa | Ott |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| g preset | 600 | 44%±2% | 26.7±0.2 | 4.72 | 5.71 | 6.20±0.09 | 8.25 | .537±.013 | .393±.007 | .554±.013 | .626±.014 | .488±.015 | .447±.013 | .455±.015 |
+| g squadrons 3 | 600 | 43%±2% | 26.7±0.2 | 4.79 | 5.77 | 6.16±0.09 | 8.22 | .444±.013 | .412±.009 | .567±.013 | .613±.014 | .544±.015 | .432±.013 | .489±.015 |
+| g squadrons 2 | 600 | 50%±2% | 27.4±0.2 | 4.79 | 5.75 | 6.26±0.09 | 8.07 | .547±.014 | .411±.007 | .486±.013 | .602±.015 | .456±.016 | .457±.013 | .540±.014 |
+| g garr2 | 600 | 32%±2% | 25.3±0.2 | 4.77 | 6.04 | 6.51±0.10 | 4.70 | .615±.012 | .347±.009 | .581±.013 | .623±.014 | .439±.015 | .384±.013 | .511±.014 |
+| g garr2 + squadrons 3 | 600 | 36%±2% | 25.8±0.2 | 4.60 | 5.94 | 6.31±0.09 | 4.50 | .524±.013 | .363±.009 | .625±.012 | .630±.014 | .481±.015 | .402±.013 | .474±.014 |
+| m preset | 210 | 81%±3% | 29.9±0.2 | 4.14 | 5.02 | 5.56±0.10 | 6.09 | .548±.024 | .360±.011 | .633±.024 | .548±.024 | .527±.024 | .470±.021 | .414±.024 |
+| m squadrons 3 | 210 | 84%±3% | 29.8±0.2 | 4.07 | 4.98 | 5.47±0.10 | 6.09 | .548±.024 | .333±.011 | .607±.025 | .579±.024 | .571±.023 | .488±.021 | .372±.024 |
+| m squadrons 2 | 210 | 83%±3% | 30.3±0.1 | 4.01 | 4.95 | 5.70±0.11 | 5.93 | .519±.024 | .353±.012 | .676±.024 | .518±.024 | .548±.023 | .502±.020 | .383±.024 |
+| m garr2 | 210 | 57%±3% | 28.1±0.3 | 4.22 | 5.57 | 6.16±0.14 | 3.24 | .573±.023 | .356±.011 | .598±.026 | .582±.024 | .490±.024 | .520±.021 | .382±.023 |
+| m garr2 + squadrons 3 | 210 | 58%±3% | 28.2±0.3 | 4.18 | 5.54 | 6.21±0.13 | 3.27 | .554±.022 | .375±.012 | .591±.027 | .602±.025 | .525±.023 | .521±.020 | .333±.022 |
+
+| run | landings/game | Britain tried / won | Channel British |
+|---|---|---|---|
+| g preset | 29.4 (51% won) | 79% / 57% | 24% |
+| g squadrons 3 | 26.4 (47% won) | 65% / 46% | 44% |
+| g squadrons 2 | 29.9 (40% won) | 72% / 49% | 21% |
+| g garr2 | 35.1 (42% won) | 84% / 70% | 23% |
+| g garr2 + squadrons 3 | 29.7 (37% won) | 68% / 56% | 48% |
+| m preset | 14.8 (37% won) | 35% / 26% | 71% |
+| m squadrons 3 | 14.3 (36% won) | 24% / 15% | 79% |
+| m squadrons 2 | 16.2 (30% won) | 28% / 17% | 72% |
+| m garr2 | 17.6 (30% won) | 35% / 27% | 73% |
+| m garr2 + squadrons 3 | 17.5 (29% won) | 23% / 18% | 79% |
+
+Squadrons (capacity 3) make the Channel a real fight: invaders must win at sea with the ships that carry the army, so British fleets hold the Channel about twice as often with greedy (24% → 44%, 23% → 48% with garrison battles) and Britain is invaded less (57% → 46% of greedy games, 26% → 15% mixed; with garrison battles 70% → 56% and 27% → 18%). Landings per game fall a little. Game length and other nations barely change; France loses most with greedy (no cheap transports for its many landings: .615 → .524 with garrison battles), and the scores spread less. Capacity 2 makes landings too weak to carry an army and loses the Channel effect (21%). Britain's own score does not improve (it was not losing through invasions so much as through its weak economy), and MCTS's naval play was tuned for transports. **Not adopted in this round**; recommended as the next naval rule to playtest (capacity 3), as it moves invasions of Britain toward "possible but rare" and is simpler for humans (one ship kind).
+
+### The final preset
+
+The diplomacy2 preset plus `battles.garrison`, with greedy's `garrison_odds` (default): the **g garr2** and **m garr2** rows above. TL 32%±2% / 57%±3% (was 44% / 81%), rounds 25.3 / 28.1, leader VP at round 30 6.51 / 6.16.
+
+## Europe 1805: rules round 3 (2026-12-05, branch `rules3`)
+
+Rules and agents: `docs/europe.md`, "Rules round 3". Runs: `runs/rules3/` (`run.sh`, `batch0.sh`..`batch4.sh`, `table.py`); statistics: `tools/rules3_stats.py LOGDIR` (place score per nation with its **standard error** over games, counters, overstays, access decisions, marshal fates). Fields as in `runs/diplomacy2`: **g** = 7 greedy, 600 games, seed 71; **m** = mixed (greedy, MCTS learned 100, wolf), 210 games, seed 72. Baseline = master (`arena-base`, map copy `europe-naval-base.json`). Standard errors: ~.013 per nation in g (.008 for Britain, whose scores vary less), ~.023 in m, so a difference between two g runs needs ~.035 to mean something (paired seeds help, but the games diverge quickly).
+
+| run | TL | rounds | France | Britain | Austria | Prussia | Russia | Spain | Ottomans | counters (acc.) | access ends / stayed | killed / rookies |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| g-base | 44% | 26.7 | .537 ± .013 | .393 ± .007 | .554 ± .013 | .626 ± .014 | .488 ± .015 | .447 ± .013 | .455 ± .015 | 0.00 (0.00) | 0.000 / 0.000 | 6.34 / 0.00 |
+| g-r3a (all rules, Stuart in S. England with 1) | 55% | 28.1 | .569 ± .013 | .386 ± .008 | .521 ± .014 | .622 ± .014 | .448 ± .016 | .437 ± .013 | .517 ± .015 | 0.50 (0.50) | 0.690 / 0.000 | 7.31 / 6.27 |
+| g-r3b (+ final overstay agents) | 55% | 28.1 | .569 ± .013 | .387 ± .008 | .521 ± .014 | .622 ± .014 | .448 ± .016 | .437 ± .013 | .517 ± .015 | 0.50 (0.50) | 0.690 / 0.000 | 7.31 / 6.27 |
+| g-norookie (r3b, dead stay dead) | 58% | 28.3 | .565 ± .013 | .382 ± .008 | .552 ± .013 | .624 ± .014 | .446 ± .016 | .422 ± .013 | .510 ± .015 | 0.50 (0.50) | 0.540 / 0.000 | 6.10 / 0.00 |
+| g-lw1 (r3b, 1 win a level, after the turn) | 46% | 26.9 | .499 ± .013 | .410 ± .008 | .548 ± .013 | .623 ± .014 | .477 ± .015 | .452 ± .013 | .491 ± .015 | 0.43 (0.43) | 1.505 / 0.000 | 7.61 / 6.63 |
+| g-oldlevels (r3b, 1 win, at once) | 50% | 27.1 | .505 ± .013 | .417 ± .008 | .529 ± .013 | .590 ± .014 | .474 ± .016 | .488 ± .013 | .497 ± .015 | 0.47 (0.47) | 1.337 / 0.000 | 7.72 / 6.62 |
+| g-stuart2 (Stuart in Ireland with 2) | 56% | 28.2 | .524 ± .013 | .417 ± .008 | .565 ± .014 | .602 ± .014 | .495 ± .016 | .437 ± .013 | .460 ± .014 | 0.57 (0.57) | 0.707 / 0.000 | 7.41 / 6.52 |
+| **g-stuart-se3 (preset: Stuart in S. England with 3)** | 56% | 28.1 | .562 ± .013 | .402 ± .008 | .530 ± .013 | .602 ± .014 | .487 ± .015 | .432 ± .013 | .486 ± .015 | 0.50 (0.50) | 0.670 / 0.000 | 7.25 / 6.35 |
+| m-base | 81% | 29.9 | .548 ± .024 | .360 ± .011 | .633 ± .024 | .548 ± .024 | .527 ± .024 | .470 ± .021 | .414 ± .024 | 0.00 (0.00) | 0.000 / 0.000 | 6.60 / 0.00 |
+| m-r3a | 90% | 30.5 | .579 ± .022 | .323 ± .012 | .611 ± .024 | .583 ± .024 | .480 ± .025 | .528 ± .019 | .395 ± .023 | 0.56 (0.56) | 0.443 / 0.000 | 7.34 / 6.52 |
+| m-r3b | 91% | 30.5 | .578 ± .022 | .321 ± .012 | .610 ± .024 | .588 ± .025 | .478 ± .025 | .527 ± .019 | .398 ± .023 | 0.57 (0.57) | 0.452 / 0.000 | 7.33 / 6.51 |
+| m-stuart2 (Stuart in Ireland with 2) | 90% | 30.6 | .545 ± .022 | .340 ± .013 | .610 ± .024 | .602 ± .023 | .529 ± .023 | .488 ± .021 | .385 ± .025 | 0.59 (0.59) | 0.562 / 0.000 | 7.87 / 7.03 |
+| **m-stuart-se3 (preset)** | 90% | 30.6 | .566 ± .024 | .353 ± .013 | .590 ± .023 | .599 ± .025 | .497 ± .024 | .509 ± .020 | .386 ± .024 | 0.58 (0.58) | 0.529 / 0.000 | 7.69 / 6.82 |
+| m-stuart2-lw1 (m-stuart2, 1 win a level, after the turn) | 80% | 29.7 | .517 ± .023 | .368 ± .012 | .627 ± .024 | .560 ± .025 | .551 ± .024 | .475 ± .021 | .401 ± .024 | 0.49 (0.49) | 0.867 / 0.000 | 8.66 / 7.50 |
+
+Mixed-field agents (preset, m-stuart-se3): greedy .454 ± .014, MCTS .532 ± .014, wolf .538 ± .017 (base: .420 / .584 / .537; m-stuart2: .463 / .513 / .542; m-stuart2-lw1: .428 / .580 / .529). **MCTS loses .05–.07 with 2 wins a level and gets it back with 1**: the learned evaluation was fitted to logs where every win is a level, and MCTS idling more (90% at the limit) fits that. Retraining the evaluation on the new rules is the fix if the slower levels stay.
+
+- **Counters:** ~0.55 a game (5% of offers), all accepted, asking ~2 points (1.8 g, 2.0 m). All accepted is by construction: an AI counters only with terms the proposer accepts by the same public rule. Offers outright accepted stay ~9.4–10 a game (AIs mostly offer what is accepted).
+- **Overstays** stay rare (0.015 a game g, 0.03 m; 0.012 before): greedy armies don't linger in partners' land, and hosting them now costs the host. The host-break rule (a host breaks with a partner whose overstaying armies cost it more than breaking) never fired; treaties broken stay at ~0.07 a game (g).
+- **Access ends:** 0.7 decisions a game (g), 0.56 (m); **no AI ever stayed regardless**. The guest armies are small when access ends (300 g games: 229 decisions, median 3 units, 15 empty, 3 of 10+) and the agents need p ≥ .85 and a province worth twice the breach. The mechanism is tested in `crates/engine/tests/rules3.rs`; it is a human's tool (or a future aggressive AI's).
+- **Marshals:** killed ~7.4 a game (6.3 before: rookies are more armies to lose), rookies ~6.5 a game (almost every killed marshal comes back; the rest die within 2 turns of the game end). Victories ~97 a game, levels spent fall from ~63 to ~36 (2 wins a level), movement levels from ~24 to ~8 (greedy buys supply first when over the forage limit).
+- **Game length:** greedy games reach the round limit in 56% instead of 44% (+1.5 rounds); mixed 90% instead of 81%. Isolation: the slower levels do it (g: r3b 55% vs lw1 46%, oldlevels 50%; m: 90% vs 80% with 1 win a level); rookies don't (norookie 58%). Leaving the round limit and `victory_vp` alone as asked; `victory_vp` 8 remains the lever (diplomacy2).
+- **Britain:** the third marshal at Southern England with 1 unit of Wellington's garrison changed nothing (.386, mixed .323); in Ireland with an army of 2 (Ireland 3 units instead of 1, +2 units) Britain goes to .417 (g) and .340 (m), but a marshal in Ireland stops Irish revolts; in Southern England with 3 (9 units there instead of 7, the same +2) .402 (g) and .353 (m), the same within the error. Adopted: Southern England with 3. Mixed Britain stays the lowest (.34; .36 before): its marshals win ~2 battles a game, so the slower levels and rookies hardly touch it. France and the Ottomans move most between runs (±.04), within ~2–3 SE of the baseline.
+- With the preset every nation stays within .35–.61 in both fields (g: .40–.60; m: .35–.60); no recalibration beyond Stuart's 2 units (target .35–.65; Britain mixed .353, .360 before).

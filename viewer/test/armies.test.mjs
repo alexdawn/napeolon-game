@@ -99,3 +99,26 @@ test('unit-type sample: army compositions match snapshots and badges show them',
   assert.match(describeActionObject({ kind: 'raise', territory: 0, unit: 'artillery', count: 3 }, namer), /^raise 3 artillery on /);
   assert.match(describeActionObject({ kind: 'fortify_units', from: 0, to: 1, units: [1, 2, 0] }, namer), /^fortify 1i 2c from /);
 });
+
+test('rules round 3 events: staying regardless, host unrest, rookies, victories without a level', () => {
+  const s = {
+    owner: Int32Array.from([0, 1, 1]), armies: Int32Array.from([3, 9, 4]), alive: [true, true], cards: [0, 0], unrest: [0, 0],
+    marshals: new Map([[5, { id: 5, owner: 0, territory: 1, units: 6, cavalry: 1, artillery: 0, movement: 2, supply: 1, wins: 3, pending: 0 }]]),
+  };
+  applyAction(s, { action: { kind: 'access_end', marshal: 5, stay: true }, events: [
+    { kind: 'treaty_broken', player: 0, with: 1, kinds: [], unrest: 3, level: 3 },
+    { kind: 'stayed_regardless', player: 0, host: 1, marshal: 5, territory: 1, attacker_losses: [2, 0, 0], defender_losses: [3, 0, 0], won: true },
+  ], _turnEnd: null });
+  assert.equal(s.owner[1], 0);
+  assert.equal(s.armies[1], 4);
+  assert.equal(s.marshals.get(5).units, 4);
+  applyAction(s, { action: { kind: 'end_turn' }, events: [
+    { kind: 'overstay', player: 0, host: 1, marshal: 5, territory: 2, unrest: 1, level: 2, host_unrest: true },
+    { kind: 'marshal_victory', player: 0, marshal: 5, no_level: true },
+    { kind: 'marshal_rookie', player: 0, marshal: 5, name: 'Ney' },
+  ], _turnEnd: null });
+  assert.equal(s.unrest[1], 2);
+  assert.equal(s.unrest[0], 3);
+  const m = s.marshals.get(5);
+  assert.deepEqual([m.movement, m.supply, m.wins, m.pending, m.name], [1, 0, 0, 0, 'Ney']);
+});

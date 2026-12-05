@@ -36,6 +36,13 @@ pub struct MarchInfo {
     pub movement: u8,
     pub supply: u8,
     pub wins: u32,
+    /// The commander's name (the scenario's, or the rookie who replaced a killed marshal).
+    pub name: String,
+    /// Levels won this turn, spendable from the next turn (`marshals.level_after_turn`).
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub earned: u8,
+    /// Victories still needed for the next level (`marshals.level_wins`).
+    pub wins_to_level: u32,
     pub to: Vec<MarchTo>,
     /// Phase 4: ship groups the army may embark on (one ship of each group, for `embark`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -108,6 +115,10 @@ pub struct BattleInfo {
     /// Fortresses: walls still standing in this battle, part of `defender_kinds` (0: none).
     #[serde(skip_serializing_if = "is_zero")]
     pub walls: u32,
+    /// A garrison battle (`battles.garrison`): the attacking garrison units of `from` still in
+    /// the battle, by type (part of `attacker_kinds`; `attackers` lists only joined armies).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub garrison: Option<Kinds>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -236,7 +247,7 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
                     } else {
                         let (a, d) = s.preview_battle_kinds(m.id, t);
                         let p_win = if s.units_on() {
-                            units::p_win(&a, &d, true)
+                            units::p_win_with(&a, &d, true, &s.march_combat(t))
                         } else {
                             crate::prompt::battle_odds().p_win(units::total(&a), units::total(&d).max(1))
                         };
@@ -266,6 +277,9 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
                         movement: m.movement,
                         supply: m.supply,
                         wins: m.wins,
+                        name: s.marshal_name(m.id),
+                        earned: m.earned,
+                        wins_to_level: s.rules.marshals.level_wins.max(1) - m.wins % s.rules.marshals.level_wins.max(1),
                         to,
                         embark,
                     });
@@ -310,6 +324,7 @@ pub fn build(s: &GameState, p: PlayerId) -> Napoleonic {
                 units: units::total(&l.total()),
             }),
             walls: b.walls,
+            garrison: b.garrison,
         });
     }
     if placing && s.scenario.is_some() {
@@ -390,4 +405,8 @@ pub fn mixes(avail: &Kinds, n: u32) -> Vec<Kinds> {
 #[allow(dead_code)]
 fn total(k: &Kinds) -> u32 {
     units::total(k)
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
 }

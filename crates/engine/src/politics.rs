@@ -116,6 +116,22 @@ pub struct NationRules {
     /// guest's turn.
     #[serde(skip_serializing_if = "is_guest_beta")]
     pub guest_beta: f64,
+    /// Counter offers (rules round 3; needs `diplomacy`): the responder may answer an offer
+    /// with other terms (`Action::Counter`: another deal kind, length or payment), once per
+    /// offer; the proposer then accepts or rejects the counter (`Action::Respond`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub counter_offers: bool,
+    /// Overstaying guests anger the host's people (rules round 3): `guest_unrest` goes to the
+    /// **host**'s unrest instead of the guest's. The host's friendliness penalty is unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overstay_host_unrest: bool,
+    /// When access ends (expiry, or the host breaking the treaty), each guest army chooses
+    /// (rules round 3; needs `access_stay`): leave for the nearest own territory, or **stay
+    /// regardless** (`Action::AccessEnd`). Staying is a breach: it costs what breaking a
+    /// treaty costs, ends every treaty with the host, and the guest army at once fights the
+    /// host's units on the territory to the end; if it wins it takes the territory.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub access_end_choice: bool,
 }
 
 fn is_one_u(x: &u32) -> bool {
@@ -192,6 +208,9 @@ impl Default for NationRules {
             access_stay: false,
             guest_unrest: 1,
             guest_beta: 0.05,
+            counter_offers: false,
+            overstay_host_unrest: false,
+            access_end_choice: false,
         }
     }
 }
@@ -323,6 +342,10 @@ pub struct Offer {
     pub payment: u32,
     /// The round it was made in.
     pub round: u32,
+    /// Counter offers: these are the responder's counter terms (`Action::Counter`); the
+    /// proposer (`from`) now answers them, and no further counter is allowed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub countered: bool,
 }
 
 /// A treaty (`PoliticsDef::treaties`): two major powers at peace through round `rounds`.

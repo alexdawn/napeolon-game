@@ -24,11 +24,12 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
 
 ## Armies and garrisons
 
-- **Armies** are led by **marshals** (three per power, two for Britain). An army marches one
+- **Armies** are led by **marshals** (three per power). An army marches one
   province per march; most marshals march once a turn. Marching into an enemy province starts
   a **battle**.
-- **Garrisons** are the units not in an army. They can attack a neighbour (a **skirmish**) and
-  move one province a turn. A province you attack from keeps one unit behind.
+- **Garrisons** are the units not in an army. They can attack a neighbour (a **battle**, as an
+  army's) and move one province a turn. A province you attack from keeps one unit behind, and
+  a garrison that attacked and didn't take its target can't attack or move again that turn.
 - Click an army's tag (gold ring) to select it, then a green province to march or a red one to
   attack. Dragging a counter onto a target does the same.
 
@@ -53,23 +54,27 @@ notes behind them are in `rules-napoleonic.md`, `rules-naval.md` and `europe.md`
   | artillery | 2 | 2 |
 
 - Artillery fires a salvo before the first round. Losses are taken infantry first, cavalry last.
-- **Battles** (an army attacking) go round by round. After each round you **press on** or
-  **retreat**. Retreating costs a free round of enemy fire, then **pursuit**: each enemy
-  cavalry rolls two dice hitting on 3.
+- **Battles** (an army or a garrison attacking) go round by round. After each round you
+  **press on** or **retreat**. Retreating costs a free round of enemy fire, then **pursuit**:
+  each enemy cavalry rolls two dice hitting on 3. A garrison fights from where it stands; if it
+  wins, it moves in (at least its survivors, up to three, or as many as you choose).
 - **Marching to the guns:** before the fight, your other armies within reach may **join**
   (they fight from where they stand and can't move again this turn). The defender's armies
   nearby join automatically when it is in danger, and its armies retreat when the battle is
   lost.
-- **Skirmishes** (garrison attacks) are fought at once.
 - Win and you move in with every survivor. A marshal whose army is destroyed is captured
-  (back in 3 turns) or killed (gone for good).
+  (back in 3 turns) or killed (a new marshal takes his place 2 turns later: see **Marshals**).
 
 ## Marshals
 
-- Each battle a marshal wins gives him a **level**. Choose:
+- Every **2 battles** a marshal wins give him a **level**, ready from your **next turn** (a
+  victory can't buy an extra march in the same turn). Choose:
   - **+movement**: one more march a turn (up to 4);
   - **+supply**: a bigger forage train (+2 units fed, up to +10).
 - The level-up window opens when one is ready; you can also decide later in the turn.
+- A **killed** marshal is replaced 2 turns later by a **rookie**: a new commander from your
+  nation's history (Ney, Beresford, Schwarzenberg, Gneisenau, Barclay de Tolly, La Romana,
+  Hurshid Pasha...) with no levels and an empty army, at your largest province.
 
 ## Forage
 
@@ -155,6 +160,25 @@ broken treaties are in the log, and the treaty panel follows them.
 dashed blue ring, and the provinces you can reach **through** it are ringed as moves (green to
 march, red to attack). Marching through takes **two marches** and the army never stops in the
 partner's land.
+
+**Counter offers.** Answering an offer you may press **Counter…** instead and propose other
+terms: another kind of treaty, fewer rounds, or a payment to you. The proposer then accepts or
+rejects your counter (in hot seat behind a cover); there is only one counter per offer.
+Computer players may counter your offers too, only with terms that are still good for you by
+the same rule they use themselves; the window shows their terms with Accept and Reject.
+
+**Armies abroad.** With access your army may stop in the partner's land and help defend it.
+If it stands there at or over the province's forage limit while no enemy is near, the
+**host's** people resent it: the host's unrest rises by 1 each turn, and over the limit the
+host likes you less.
+
+**When access ends** (it runs out, or the host breaks the treaty) a window asks, for each of
+your armies in the host's land: **Leave** for your nearest province, or **Stay regardless**.
+It shows the army's chance of beating the host's units there and the cost of staying, and
+asks you to confirm: staying is a breach of treaty (3 unrest, everyone's goodwill, every
+treaty with the host ends), and your army at once fights the host's units in that province to
+the end: win and the province is yours, lose and the army is gone. You can't stay in the
+host's last province.
 
 ## Keys
 

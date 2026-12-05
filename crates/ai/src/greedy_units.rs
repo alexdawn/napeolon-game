@@ -91,11 +91,12 @@ impl GreedyAgent {
                 k
             };
             let inf = option(INF);
+            let c = s.combat_with(true, false);
             // Defender size where the infantry option wins about half the time.
             let (mut lo, mut hi) = (1u32, 80u32);
             while lo < hi {
                 let mid = (lo + hi) / 2;
-                if units::p_win(&inf, &[mid, 0, 0], true) < 0.5 {
+                if units::p_win_with(&inf, &[mid, 0, 0], true, &c) < 0.5 {
                     hi = mid;
                 } else {
                     lo = mid + 1;
@@ -103,8 +104,8 @@ impl GreedyAgent {
             }
             let def = [lo, 0, 0];
             // P(win) per defending unit near the half-way point.
-            let slope = ((units::p_win(&inf, &[lo.saturating_sub(2).max(1), 0, 0], true)
-                - units::p_win(&inf, &[lo + 2, 0, 0], true))
+            let slope = ((units::p_win_with(&inf, &[lo.saturating_sub(2).max(1), 0, 0], true, &c)
+                - units::p_win_with(&inf, &[lo + 2, 0, 0], true, &c))
                 / (lo + 2 - lo.saturating_sub(2).max(1)) as f64)
                 .max(0.0);
             let ur = &r.units;
@@ -114,7 +115,7 @@ impl GreedyAgent {
                 let screen = (c * ur.cavalry_screen.min(6) as f64 / 6.0).min(lo as f64 / 3.0);
                 self.cfg.raise_retreat * (pursuit + screen) * slope
             };
-            let value = |k: &Kinds| units::p_win(k, &def, true) + retreat_value(k);
+            let value = |k: &Kinds| units::p_win_with(k, &def, true, &c) + retreat_value(k);
             let base = value(&inf);
             for (kind, unit) in [(ART, UnitKind::Artillery), (CAV, UnitKind::Cavalry)] {
                 let k = option(kind);
@@ -139,7 +140,7 @@ impl GreedyAgent {
         if !s.units_on() {
             return self.blitz_score(s, units::total(att), to, None);
         }
-        let (p, loss) = units::estimate(att, &s.defence_kinds(to), true);
+        let (p, loss) = units::estimate_with(att, &s.defence_kinds(to), true, &s.march_combat(to));
         let v = self.target_value(s, to, None);
         (p * v - self.cfg.loss_cost * loss, p)
     }
@@ -162,10 +163,11 @@ impl GreedyAgent {
             })
             .max_by_key(|&(m, u)| (u, std::cmp::Reverse(m)));
         if let Some((m, _)) = best {
-            let p = units::p_win(&a, &d, true);
+            let c = s.battle_combat();
+            let p = units::p_win_with(&a, &d, true, &c);
             let mut with = a;
             units::add(&mut with, &s.commit_kinds(m, s.spare_units(m)));
-            if p < self.cfg.join_enough && units::p_win(&with, &d, true) - p >= self.cfg.join_gain {
+            if p < self.cfg.join_enough && units::p_win_with(&with, &d, true, &c) - p >= self.cfg.join_gain {
                 return Some(Action::JoinBattle { marshal: m });
             }
         }

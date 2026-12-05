@@ -1,0 +1,2285 @@
+{
+ "id": "europe-naval",
+ "name": "Europe (naval)",
+ "width": 1000,
+ "height": 1095,
+ "regions": [
+  {
+   "id": 0,
+   "name": "British Isles",
+   "bonus": 2
+  },
+  {
+   "id": 1,
+   "name": "Iberia and Morocco",
+   "bonus": 2
+  },
+  {
+   "id": 2,
+   "name": "France",
+   "bonus": 6
+  },
+  {
+   "id": 3,
+   "name": "Rhine and Low Countries",
+   "bonus": 5
+  },
+  {
+   "id": 4,
+   "name": "Prussia and Poland",
+   "bonus": 5
+  },
+  {
+   "id": 5,
+   "name": "Habsburg Lands",
+   "bonus": 4
+  },
+  {
+   "id": 6,
+   "name": "Italy",
+   "bonus": 5
+  },
+  {
+   "id": 7,
+   "name": "Nordic Kingdoms",
+   "bonus": 3
+  },
+  {
+   "id": 8,
+   "name": "Russian Empire",
+   "bonus": 5
+  },
+  {
+   "id": 9,
+   "name": "Ottoman Empire",
+   "bonus": 5
+  }
+ ],
+ "territories": [
+  {
+   "id": 0,
+   "name": "Ireland",
+   "region": 0,
+   "x": 154.4,
+   "y": 505.4,
+   "forage": 5
+  },
+  {
+   "id": 1,
+   "name": "Northern England",
+   "region": 0,
+   "x": 252.2,
+   "y": 495.4,
+   "forage": 5
+  },
+  {
+   "id": 2,
+   "name": "Scotland",
+   "region": 0,
+   "x": 234.9,
+   "y": 414.4,
+   "forage": 3
+  },
+  {
+   "id": 3,
+   "name": "Southern England",
+   "region": 0,
+   "x": 257.9,
+   "y": 554.2,
+   "forage": 7
+  },
+  {
+   "id": 4,
+   "name": "Wales",
+   "region": 0,
+   "x": 209.8,
+   "y": 547.9,
+   "forage": 3
+  },
+  {
+   "id": 5,
+   "name": "Andalusia",
+   "region": 1,
+   "x": 109.4,
+   "y": 937.9,
+   "forage": 4
+  },
+  {
+   "id": 6,
+   "name": "Aragon and Catalonia",
+   "region": 1,
+   "x": 228.9,
+   "y": 840.8,
+   "forage": 4
+  },
+  {
+   "id": 7,
+   "name": "León and Galicia",
+   "region": 1,
+   "x": 140.5,
+   "y": 809.2,
+   "forage": 3
+  },
+  {
+   "id": 8,
+   "name": "Morocco",
+   "region": 1,
+   "x": 117.3,
+   "y": 1032.9,
+   "forage": 3
+  },
+  {
+   "id": 9,
+   "name": "New Castile",
+   "region": 1,
+   "x": 162.9,
+   "y": 883.3,
+   "forage": 2
+  },
+  {
+   "id": 10,
+   "name": "Portugal",
+   "region": 1,
+   "x": 67.6,
+   "y": 845.6,
+   "forage": 4
+  },
+  {
+   "id": 11,
+   "name": "Aquitaine",
+   "region": 2,
+   "x": 258.7,
+   "y": 733.7,
+   "forage": 5
+  },
+  {
+   "id": 12,
+   "name": "Brittany and Normandy",
+   "region": 2,
+   "x": 239.3,
+   "y": 668.4,
+   "forage": 6
+  },
+  {
+   "id": 13,
+   "name": "Burgundy and Lyonnais",
+   "region": 2,
+   "x": 332.4,
+   "y": 731.0,
+   "forage": 6
+  },
+  {
+   "id": 14,
+   "name": "Champagne and Lorraine",
+   "region": 2,
+   "x": 357.2,
+   "y": 657.8,
+   "forage": 6
+  },
+  {
+   "id": 15,
+   "name": "Languedoc",
+   "region": 2,
+   "x": 282.5,
+   "y": 790.6,
+   "forage": 4
+  },
+  {
+   "id": 16,
+   "name": "Provence and Corsica",
+   "region": 2,
+   "x": 368.7,
+   "y": 790.1,
+   "forage": 3
+  },
+  {
+   "id": 17,
+   "name": "Île-de-France and Picardy",
+   "region": 2,
+   "x": 287.1,
+   "y": 689.0,
+   "forage": 7
+  },
+  {
+   "id": 18,
+   "name": "Baden and the Palatinate",
+   "region": 3,
+   "x": 422.7,
+   "y": 666.3,
+   "forage": 6
+  },
+  {
+   "id": 19,
+   "name": "Bavaria",
+   "region": 3,
+   "x": 474.1,
+   "y": 658.6,
+   "forage": 5
+  },
+  {
+   "id": 20,
+   "name": "Brabant and Flanders",
+   "region": 3,
+   "x": 349.4,
+   "y": 601.3,
+   "forage": 7
+  },
+  {
+   "id": 21,
+   "name": "Holland",
+   "region": 3,
+   "x": 368.5,
+   "y": 555.4,
+   "forage": 6
+  },
+  {
+   "id": 22,
+   "name": "Switzerland",
+   "region": 3,
+   "x": 394.4,
+   "y": 712.7,
+   "forage": 3
+  },
+  {
+   "id": 23,
+   "name": "Westphalia and Hanover",
+   "region": 3,
+   "x": 421.5,
+   "y": 562.4,
+   "forage": 5
+  },
+  {
+   "id": 24,
+   "name": "Brandenburg",
+   "region": 4,
+   "x": 486.2,
+   "y": 527.9,
+   "forage": 4
+  },
+  {
+   "id": 25,
+   "name": "East Prussia",
+   "region": 4,
+   "x": 620.0,
+   "y": 496.6,
+   "forage": 4
+  },
+  {
+   "id": 26,
+   "name": "Pomerania and Posen",
+   "region": 4,
+   "x": 558.5,
+   "y": 535.6,
+   "forage": 4
+  },
+  {
+   "id": 27,
+   "name": "Saxony",
+   "region": 4,
+   "x": 473.2,
+   "y": 589.0,
+   "forage": 6
+  },
+  {
+   "id": 28,
+   "name": "Silesia",
+   "region": 4,
+   "x": 590.5,
+   "y": 603.3,
+   "forage": 5
+  },
+  {
+   "id": 29,
+   "name": "Warsaw",
+   "region": 4,
+   "x": 641.2,
+   "y": 573.7,
+   "forage": 3
+  },
+  {
+   "id": 30,
+   "name": "Austria",
+   "region": 5,
+   "x": 525.8,
+   "y": 688.4,
+   "forage": 5
+  },
+  {
+   "id": 31,
+   "name": "Bohemia",
+   "region": 5,
+   "x": 521.0,
+   "y": 625.4,
+   "forage": 6
+  },
+  {
+   "id": 32,
+   "name": "Hungary",
+   "region": 5,
+   "x": 614.6,
+   "y": 676.9,
+   "forage": 5
+  },
+  {
+   "id": 33,
+   "name": "Illyria",
+   "region": 5,
+   "x": 584.8,
+   "y": 765.8,
+   "forage": 3
+  },
+  {
+   "id": 34,
+   "name": "Transylvania",
+   "region": 5,
+   "x": 694.0,
+   "y": 692.8,
+   "forage": 3
+  },
+  {
+   "id": 35,
+   "name": "Lombardy-Venetia",
+   "region": 6,
+   "x": 463.9,
+   "y": 739.3,
+   "forage": 7
+  },
+  {
+   "id": 36,
+   "name": "Naples",
+   "region": 6,
+   "x": 561.6,
+   "y": 873.2,
+   "forage": 5
+  },
+  {
+   "id": 37,
+   "name": "Papal States",
+   "region": 6,
+   "x": 501.6,
+   "y": 830.7,
+   "forage": 4
+  },
+  {
+   "id": 38,
+   "name": "Piedmont",
+   "region": 6,
+   "x": 399.8,
+   "y": 767.1,
+   "forage": 5
+  },
+  {
+   "id": 39,
+   "name": "Sardinia",
+   "region": 6,
+   "x": 421.5,
+   "y": 886.0,
+   "forage": 2
+  },
+  {
+   "id": 40,
+   "name": "Sicily",
+   "region": 6,
+   "x": 539.8,
+   "y": 962.7,
+   "forage": 4
+  },
+  {
+   "id": 41,
+   "name": "Tuscany",
+   "region": 6,
+   "x": 466.8,
+   "y": 785.3,
+   "forage": 5
+  },
+  {
+   "id": 42,
+   "name": "Denmark",
+   "region": 7,
+   "x": 428.8,
+   "y": 457.1,
+   "forage": 5
+  },
+  {
+   "id": 43,
+   "name": "Finland",
+   "region": 7,
+   "x": 646.2,
+   "y": 256.5,
+   "forage": 2
+  },
+  {
+   "id": 44,
+   "name": "Norway",
+   "region": 7,
+   "x": 440.6,
+   "y": 322.6,
+   "forage": 2
+  },
+  {
+   "id": 45,
+   "name": "Sweden",
+   "region": 7,
+   "x": 531.8,
+   "y": 214.2,
+   "forage": 3
+  },
+  {
+   "id": 46,
+   "name": "Crimea and the Steppe",
+   "region": 8,
+   "x": 898.1,
+   "y": 585.3,
+   "forage": 3
+  },
+  {
+   "id": 47,
+   "name": "Ingria",
+   "region": 8,
+   "x": 733.3,
+   "y": 350.9,
+   "forage": 3
+  },
+  {
+   "id": 48,
+   "name": "Kyiv and Volhynia",
+   "region": 8,
+   "x": 731.4,
+   "y": 591.4,
+   "forage": 4
+  },
+  {
+   "id": 49,
+   "name": "Lithuania",
+   "region": 8,
+   "x": 663.8,
+   "y": 456.1,
+   "forage": 3
+  },
+  {
+   "id": 50,
+   "name": "Livonia",
+   "region": 8,
+   "x": 680.2,
+   "y": 404.7,
+   "forage": 3
+  },
+  {
+   "id": 51,
+   "name": "Muscovy",
+   "region": 8,
+   "x": 827.1,
+   "y": 413.9,
+   "forage": 4
+  },
+  {
+   "id": 52,
+   "name": "White Russia",
+   "region": 8,
+   "x": 739.9,
+   "y": 493.5,
+   "forage": 3
+  },
+  {
+   "id": 53,
+   "name": "Albania and Epirus",
+   "region": 9,
+   "x": 653.4,
+   "y": 867.1,
+   "forage": 2
+  },
+  {
+   "id": 54,
+   "name": "Anatolia",
+   "region": 9,
+   "x": 834.7,
+   "y": 872.5,
+   "forage": 3
+  },
+  {
+   "id": 55,
+   "name": "Greece",
+   "region": 9,
+   "x": 699.2,
+   "y": 897.0,
+   "forage": 3
+  },
+  {
+   "id": 56,
+   "name": "Macedonia",
+   "region": 9,
+   "x": 685.9,
+   "y": 842.5,
+   "forage": 3
+  },
+  {
+   "id": 57,
+   "name": "Moldavia",
+   "region": 9,
+   "x": 767.1,
+   "y": 664.9,
+   "forage": 4
+  },
+  {
+   "id": 58,
+   "name": "Rumelia",
+   "region": 9,
+   "x": 731.8,
+   "y": 798.0,
+   "forage": 4
+  },
+  {
+   "id": 59,
+   "name": "Serbia",
+   "region": 9,
+   "x": 660.4,
+   "y": 789.1,
+   "forage": 3
+  },
+  {
+   "id": 60,
+   "name": "Wallachia",
+   "region": 9,
+   "x": 725.4,
+   "y": 742.6,
+   "forage": 4
+  }
+ ],
+ "adjacency": [
+  [
+   0,
+   2
+  ],
+  [
+   1,
+   2
+  ],
+  [
+   1,
+   3
+  ],
+  [
+   1,
+   4
+  ],
+  [
+   3,
+   4
+  ],
+  [
+   5,
+   6
+  ],
+  [
+   5,
+   8
+  ],
+  [
+   5,
+   9
+  ],
+  [
+   5,
+   10
+  ],
+  [
+   6,
+   7
+  ],
+  [
+   6,
+   9
+  ],
+  [
+   6,
+   11
+  ],
+  [
+   6,
+   15
+  ],
+  [
+   7,
+   9
+  ],
+  [
+   7,
+   10
+  ],
+  [
+   9,
+   10
+  ],
+  [
+   11,
+   12
+  ],
+  [
+   11,
+   13
+  ],
+  [
+   11,
+   15
+  ],
+  [
+   11,
+   17
+  ],
+  [
+   12,
+   17
+  ],
+  [
+   13,
+   14
+  ],
+  [
+   13,
+   15
+  ],
+  [
+   13,
+   16
+  ],
+  [
+   13,
+   17
+  ],
+  [
+   13,
+   22
+  ],
+  [
+   13,
+   38
+  ],
+  [
+   14,
+   17
+  ],
+  [
+   14,
+   18
+  ],
+  [
+   14,
+   20
+  ],
+  [
+   14,
+   22
+  ],
+  [
+   15,
+   16
+  ],
+  [
+   16,
+   38
+  ],
+  [
+   16,
+   39
+  ],
+  [
+   16,
+   41
+  ],
+  [
+   17,
+   20
+  ],
+  [
+   18,
+   19
+  ],
+  [
+   18,
+   20
+  ],
+  [
+   18,
+   22
+  ],
+  [
+   18,
+   23
+  ],
+  [
+   19,
+   23
+  ],
+  [
+   19,
+   27
+  ],
+  [
+   19,
+   30
+  ],
+  [
+   19,
+   31
+  ],
+  [
+   20,
+   21
+  ],
+  [
+   20,
+   23
+  ],
+  [
+   21,
+   23
+  ],
+  [
+   22,
+   30
+  ],
+  [
+   22,
+   35
+  ],
+  [
+   22,
+   38
+  ],
+  [
+   23,
+   24
+  ],
+  [
+   23,
+   27
+  ],
+  [
+   23,
+   42
+  ],
+  [
+   24,
+   26
+  ],
+  [
+   24,
+   27
+  ],
+  [
+   24,
+   42
+  ],
+  [
+   25,
+   26
+  ],
+  [
+   25,
+   29
+  ],
+  [
+   25,
+   49
+  ],
+  [
+   25,
+   52
+  ],
+  [
+   26,
+   27
+  ],
+  [
+   26,
+   28
+  ],
+  [
+   26,
+   29
+  ],
+  [
+   27,
+   28
+  ],
+  [
+   27,
+   31
+  ],
+  [
+   28,
+   29
+  ],
+  [
+   28,
+   31
+  ],
+  [
+   28,
+   32
+  ],
+  [
+   29,
+   32
+  ],
+  [
+   29,
+   48
+  ],
+  [
+   29,
+   52
+  ],
+  [
+   30,
+   31
+  ],
+  [
+   30,
+   32
+  ],
+  [
+   30,
+   33
+  ],
+  [
+   30,
+   35
+  ],
+  [
+   31,
+   32
+  ],
+  [
+   32,
+   33
+  ],
+  [
+   32,
+   34
+  ],
+  [
+   32,
+   48
+  ],
+  [
+   32,
+   59
+  ],
+  [
+   33,
+   35
+  ],
+  [
+   33,
+   59
+  ],
+  [
+   34,
+   48
+  ],
+  [
+   34,
+   57
+  ],
+  [
+   34,
+   59
+  ],
+  [
+   34,
+   60
+  ],
+  [
+   35,
+   38
+  ],
+  [
+   35,
+   41
+  ],
+  [
+   36,
+   37
+  ],
+  [
+   36,
+   40
+  ],
+  [
+   37,
+   41
+  ],
+  [
+   38,
+   41
+  ],
+  [
+   42,
+   45
+  ],
+  [
+   43,
+   44
+  ],
+  [
+   43,
+   45
+  ],
+  [
+   43,
+   47
+  ],
+  [
+   44,
+   45
+  ],
+  [
+   46,
+   48
+  ],
+  [
+   46,
+   51
+  ],
+  [
+   46,
+   57
+  ],
+  [
+   46,
+   60
+  ],
+  [
+   47,
+   50
+  ],
+  [
+   47,
+   51
+  ],
+  [
+   47,
+   52
+  ],
+  [
+   48,
+   51
+  ],
+  [
+   48,
+   52
+  ],
+  [
+   48,
+   57
+  ],
+  [
+   49,
+   50
+  ],
+  [
+   49,
+   52
+  ],
+  [
+   50,
+   52
+  ],
+  [
+   51,
+   52
+  ],
+  [
+   53,
+   55
+  ],
+  [
+   53,
+   56
+  ],
+  [
+   53,
+   59
+  ],
+  [
+   54,
+   55
+  ],
+  [
+   54,
+   56
+  ],
+  [
+   54,
+   58
+  ],
+  [
+   55,
+   56
+  ],
+  [
+   56,
+   58
+  ],
+  [
+   56,
+   59
+  ],
+  [
+   57,
+   60
+  ],
+  [
+   58,
+   59
+  ],
+  [
+   58,
+   60
+  ],
+  [
+   59,
+   60
+  ]
+ ],
+ "seas": [
+  {
+   "id": 0,
+   "name": "North Atlantic",
+   "x": 95,
+   "y": 420
+  },
+  {
+   "id": 1,
+   "name": "Irish Sea",
+   "x": 195,
+   "y": 505
+  },
+  {
+   "id": 2,
+   "name": "English Channel",
+   "x": 230,
+   "y": 615
+  },
+  {
+   "id": 3,
+   "name": "North Sea",
+   "x": 345,
+   "y": 455
+  },
+  {
+   "id": 4,
+   "name": "Bay of Biscay",
+   "x": 160,
+   "y": 735
+  },
+  {
+   "id": 5,
+   "name": "Iberian Atlantic",
+   "x": 30,
+   "y": 905
+  },
+  {
+   "id": 6,
+   "name": "Western Mediterranean",
+   "x": 275,
+   "y": 930
+  },
+  {
+   "id": 7,
+   "name": "Tyrrhenian Sea",
+   "x": 480,
+   "y": 885
+  },
+  {
+   "id": 8,
+   "name": "Adriatic Sea",
+   "x": 545,
+   "y": 800
+  },
+  {
+   "id": 9,
+   "name": "Ionian Sea",
+   "x": 620,
+   "y": 960
+  },
+  {
+   "id": 10,
+   "name": "Aegean Sea",
+   "x": 765,
+   "y": 900
+  },
+  {
+   "id": 11,
+   "name": "Black Sea",
+   "x": 830,
+   "y": 735
+  },
+  {
+   "id": 12,
+   "name": "Baltic Sea",
+   "x": 565,
+   "y": 405
+  }
+ ],
+ "coasts": [
+  [
+   0,
+   0
+  ],
+  [
+   0,
+   1
+  ],
+  [
+   1,
+   1
+  ],
+  [
+   1,
+   3
+  ],
+  [
+   2,
+   0
+  ],
+  [
+   2,
+   1
+  ],
+  [
+   2,
+   3
+  ],
+  [
+   3,
+   2
+  ],
+  [
+   3,
+   3
+  ],
+  [
+   4,
+   1
+  ],
+  [
+   5,
+   5
+  ],
+  [
+   5,
+   6
+  ],
+  [
+   6,
+   6
+  ],
+  [
+   7,
+   4
+  ],
+  [
+   7,
+   5
+  ],
+  [
+   8,
+   5
+  ],
+  [
+   8,
+   6
+  ],
+  [
+   10,
+   5
+  ],
+  [
+   11,
+   4
+  ],
+  [
+   12,
+   2
+  ],
+  [
+   12,
+   4
+  ],
+  [
+   15,
+   6
+  ],
+  [
+   16,
+   6
+  ],
+  [
+   16,
+   7
+  ],
+  [
+   17,
+   2
+  ],
+  [
+   20,
+   2
+  ],
+  [
+   20,
+   3
+  ],
+  [
+   21,
+   3
+  ],
+  [
+   23,
+   3
+  ],
+  [
+   24,
+   12
+  ],
+  [
+   25,
+   12
+  ],
+  [
+   26,
+   12
+  ],
+  [
+   33,
+   8
+  ],
+  [
+   35,
+   8
+  ],
+  [
+   36,
+   7
+  ],
+  [
+   36,
+   8
+  ],
+  [
+   36,
+   9
+  ],
+  [
+   37,
+   7
+  ],
+  [
+   37,
+   8
+  ],
+  [
+   38,
+   7
+  ],
+  [
+   39,
+   6
+  ],
+  [
+   39,
+   7
+  ],
+  [
+   40,
+   7
+  ],
+  [
+   40,
+   9
+  ],
+  [
+   41,
+   7
+  ],
+  [
+   42,
+   3
+  ],
+  [
+   42,
+   12
+  ],
+  [
+   43,
+   12
+  ],
+  [
+   44,
+   3
+  ],
+  [
+   45,
+   12
+  ],
+  [
+   46,
+   11
+  ],
+  [
+   47,
+   12
+  ],
+  [
+   49,
+   12
+  ],
+  [
+   50,
+   12
+  ],
+  [
+   53,
+   8
+  ],
+  [
+   53,
+   9
+  ],
+  [
+   54,
+   10
+  ],
+  [
+   54,
+   11
+  ],
+  [
+   55,
+   9
+  ],
+  [
+   55,
+   10
+  ],
+  [
+   56,
+   10
+  ],
+  [
+   57,
+   11
+  ],
+  [
+   58,
+   10
+  ],
+  [
+   58,
+   11
+  ]
+ ],
+ "sea_adjacency": [
+  [
+   0,
+   1
+  ],
+  [
+   0,
+   2
+  ],
+  [
+   0,
+   3
+  ],
+  [
+   0,
+   4
+  ],
+  [
+   0,
+   5
+  ],
+  [
+   1,
+   2
+  ],
+  [
+   2,
+   3
+  ],
+  [
+   2,
+   4
+  ],
+  [
+   3,
+   12
+  ],
+  [
+   4,
+   5
+  ],
+  [
+   5,
+   6
+  ],
+  [
+   6,
+   7
+  ],
+  [
+   6,
+   9
+  ],
+  [
+   7,
+   9
+  ],
+  [
+   8,
+   9
+  ],
+  [
+   9,
+   10
+  ],
+  [
+   10,
+   11
+  ]
+ ],
+ "scenarios": {
+  "1805": {
+   "name": "Europe 1805",
+   "minor_income_per": 2,
+   "trade_zones": {
+    "English Channel": 1,
+    "North Sea": 1,
+    "North Atlantic": 1,
+    "Iberian Atlantic": 1
+   },
+   "victory_cities": {
+    "Île-de-France and Picardy": "Paris",
+    "Southern England": "London",
+    "Austria": "Vienna",
+    "Brandenburg": "Berlin",
+    "Ingria": "St Petersburg",
+    "Muscovy": "Moscow",
+    "New Castile": "Madrid",
+    "Portugal": "Lisbon",
+    "Holland": "Amsterdam",
+    "Lombardy-Venetia": "Milan",
+    "Papal States": "Rome",
+    "Naples": "Naples",
+    "Warsaw": "Warsaw",
+    "Bavaria": "Munich",
+    "Denmark": "Copenhagen",
+    "Rumelia": "Constantinople"
+   },
+   "cities": {
+    "Champagne and Lorraine": "Strasbourg",
+    "Brittany and Normandy": "Brest",
+    "Provence and Corsica": "Toulon",
+    "Northern England": "Liverpool",
+    "Ireland": "Dublin",
+    "Bohemia": "Prague",
+    "Hungary": "Buda",
+    "Illyria": "Trieste",
+    "East Prussia": "Königsberg",
+    "Silesia": "Breslau",
+    "Lithuania": "Vilna",
+    "Kyiv and Volhynia": "Kyiv",
+    "Crimea and the Steppe": "Sevastopol",
+    "Andalusia": "Seville",
+    "Aragon and Catalonia": "Barcelona",
+    "Anatolia": "Smyrna",
+    "Serbia": "Belgrade",
+    "Macedonia": "Salonica",
+    "Sweden": "Stockholm",
+    "Westphalia and Hanover": "Hanover",
+    "Switzerland": "Bern",
+    "Sardinia": "Cagliari"
+   },
+   "province_values": {
+    "Île-de-France and Picardy": 2,
+    "Holland": 1,
+    "Lombardy-Venetia": 1,
+    "Southern England": 2,
+    "Austria": 2,
+    "Bohemia": 1,
+    "Hungary": 1,
+    "Brandenburg": 2,
+    "Silesia": 1,
+    "Saxony": 1,
+    "Warsaw": 1,
+    "Ingria": 2,
+    "Muscovy": 1,
+    "Kyiv and Volhynia": 1,
+    "New Castile": 1,
+    "Portugal": 1,
+    "Rumelia": 2,
+    "Anatolia": 1,
+    "Wallachia": 1,
+    "Sweden": 1,
+    "Denmark": 1,
+    "Westphalia and Hanover": 1,
+    "Bavaria": 1,
+    "Switzerland": 1,
+    "Papal States": 1,
+    "Naples": 1,
+    "Sardinia": 0
+   },
+   "home_income_per": 2,
+   "province_points": {
+    "Champagne and Lorraine": 2,
+    "Brittany and Normandy": 2,
+    "Provence and Corsica": 2,
+    "Northern England": 2,
+    "Ireland": 2,
+    "Bohemia": 5,
+    "Hungary": 5,
+    "Illyria": 2,
+    "East Prussia": 2,
+    "Silesia": 5,
+    "Lithuania": 2,
+    "Kyiv and Volhynia": 5,
+    "Crimea and the Steppe": 2,
+    "Andalusia": 2,
+    "Aragon and Catalonia": 2,
+    "Anatolia": 5,
+    "Serbia": 2,
+    "Macedonia": 2,
+    "Sweden": 5,
+    "Westphalia and Hanover": 5,
+    "Switzerland": 5,
+    "Sardinia": 2,
+    "Île-de-France and Picardy": 10,
+    "Holland": 5,
+    "Lombardy-Venetia": 5,
+    "Southern England": 10,
+    "Austria": 10,
+    "Brandenburg": 10,
+    "Saxony": 5,
+    "Warsaw": 5,
+    "Ingria": 10,
+    "Muscovy": 5,
+    "New Castile": 5,
+    "Portugal": 5,
+    "Rumelia": 10,
+    "Wallachia": 5,
+    "Denmark": 5,
+    "Bavaria": 5,
+    "Papal States": 5,
+    "Naples": 5
+   },
+   "home_points": 2,
+   "fortresses": {
+    "Switzerland": {
+     "name": "the Alps",
+     "walls": 3
+    },
+    "Bohemia": {
+     "name": "Theresienstadt and Olmütz",
+     "walls": 2,
+     "home_only": true
+    },
+    "Hungary": {
+     "name": "Komárom",
+     "walls": 2,
+     "home_only": true
+    },
+    "Saxony": {
+     "name": "Magdeburg",
+     "walls": 2,
+     "home_only": true
+    },
+    "Champagne and Lorraine": {
+     "name": "Metz and Strasbourg",
+     "walls": 2,
+     "home_only": true
+    },
+    "Brabant and Flanders": {
+     "name": "Lille",
+     "walls": 2,
+     "home_only": true
+    }
+   },
+   "nations": [
+    {
+     "name": "France",
+     "colour": "#2c4f9e",
+     "territories": {
+      "Île-de-France and Picardy": 11,
+      "Brabant and Flanders": 9,
+      "Lombardy-Venetia": 8,
+      "Aquitaine": 1,
+      "Brittany and Normandy": 1,
+      "Burgundy and Lyonnais": 1,
+      "Champagne and Lorraine": 1,
+      "Languedoc": 1,
+      "Provence and Corsica": 1,
+      "Holland": 2,
+      "Piedmont": 2
+     },
+     "marshals": [
+      {
+       "name": "Napoleon",
+       "at": "Île-de-France and Picardy",
+       "army": 9
+      },
+      {
+       "name": "Davout",
+       "at": "Brabant and Flanders",
+       "army": 7
+      },
+      {
+       "name": "Masséna",
+       "at": "Lombardy-Venetia",
+       "army": 6
+      }
+     ],
+     "rookies": [
+      "Ney",
+      "Murat",
+      "Soult",
+      "Lannes",
+      "Bernadotte",
+      "Augereau",
+      "Suchet",
+      "Marmont",
+      "Victor",
+      "Mortier",
+      "Junot",
+      "Bessières"
+     ],
+     "ships": [
+      {
+       "kind": "fleet",
+       "sea": "Bay of Biscay"
+      }
+     ]
+    },
+    {
+     "name": "Britain",
+     "colour": "#c0392b",
+     "territories": {
+      "Southern England": 9,
+      "Northern England": 5,
+      "Scotland": 2,
+      "Ireland": 1,
+      "Wales": 1
+     },
+     "marshals": [
+      {
+       "name": "Wellington",
+       "at": "Southern England",
+       "army": 5
+      },
+      {
+       "name": "Moore",
+       "at": "Northern England",
+       "army": 4
+      },
+      {
+       "name": "Stuart",
+       "at": "Southern England",
+       "army": 3
+      }
+     ],
+     "rookies": [
+      "Beresford",
+      "Hill",
+      "Graham",
+      "Picton",
+      "Craufurd",
+      "Paget",
+      "Hope",
+      "Abercromby"
+     ],
+     "ships": [
+      {
+       "kind": "fleet",
+       "sea": "English Channel",
+       "count": 2
+      },
+      {
+       "kind": "transport",
+       "sea": "English Channel",
+       "count": 2
+      },
+      {
+       "kind": "fleet",
+       "sea": "North Sea"
+      },
+      {
+       "kind": "fleet",
+       "sea": "North Atlantic"
+      }
+     ],
+     "unrest": {
+      "rebels": "Radicals",
+      "rise": 1,
+      "leader_rise": 1,
+      "threshold": 6,
+      "armies": 3
+     }
+    },
+    {
+     "name": "Austria",
+     "colour": "#d8b04a",
+     "territories": {
+      "Austria": 9,
+      "Bohemia": 9,
+      "Illyria": 6,
+      "Hungary": 4,
+      "Transylvania": 2
+     },
+     "marshals": [
+      {
+       "name": "Archduke Charles",
+       "at": "Austria",
+       "army": 7
+      },
+      {
+       "name": "Mack",
+       "at": "Bohemia",
+       "army": 7
+      },
+      {
+       "name": "Archduke John",
+       "at": "Illyria",
+       "army": 5
+      }
+     ],
+     "rookies": [
+      "Schwarzenberg",
+      "Hiller",
+      "Bellegarde",
+      "Kienmayer",
+      "Liechtenstein",
+      "Radetzky",
+      "Klenau",
+      "Hohenzollern"
+     ]
+    },
+    {
+     "name": "Prussia",
+     "colour": "#3b4650",
+     "territories": {
+      "Brandenburg": 7,
+      "Pomerania and Posen": 6,
+      "Saxony": 6,
+      "East Prussia": 2,
+      "Silesia": 2,
+      "Warsaw": 1
+     },
+     "marshals": [
+      {
+       "name": "Brunswick",
+       "at": "Brandenburg",
+       "army": 5
+      },
+      {
+       "name": "Blücher",
+       "at": "Pomerania and Posen",
+       "army": 5
+      },
+      {
+       "name": "Hohenlohe",
+       "at": "Saxony",
+       "army": 4
+      }
+     ],
+     "rookies": [
+      "Scharnhorst",
+      "Gneisenau",
+      "Yorck",
+      "Bülow",
+      "Kleist",
+      "Rüchel",
+      "Lestocq",
+      "Tauentzien"
+     ]
+    },
+    {
+     "name": "Russia",
+     "colour": "#2e7d4f",
+     "territories": {
+      "White Russia": 7,
+      "Lithuania": 7,
+      "Kyiv and Volhynia": 8,
+      "Ingria": 3,
+      "Livonia": 3,
+      "Muscovy": 4,
+      "Crimea and the Steppe": 2
+     },
+     "marshals": [
+      {
+       "name": "Kutuzov",
+       "at": "White Russia",
+       "army": 5
+      },
+      {
+       "name": "Bagration",
+       "at": "Lithuania",
+       "army": 5
+      },
+      {
+       "name": "Bennigsen",
+       "at": "Kyiv and Volhynia",
+       "army": 6
+      }
+     ],
+     "rookies": [
+      "Barclay de Tolly",
+      "Wittgenstein",
+      "Buxhoeveden",
+      "Tormasov",
+      "Miloradovich",
+      "Raevsky",
+      "Dokhturov",
+      "Platov"
+     ],
+     "ships": [
+      {
+       "kind": "fleet",
+       "sea": "Baltic Sea"
+      }
+     ],
+     "reform": {
+      "penalty": 2,
+      "cost": 6
+     }
+    },
+    {
+     "name": "Spain",
+     "colour": "#e2a13b",
+     "territories": {
+      "Andalusia": 5,
+      "León and Galicia": 4,
+      "Aragon and Catalonia": 4,
+      "New Castile": 2,
+      "Portugal": 2,
+      "Morocco": 1
+     },
+     "marshals": [
+      {
+       "name": "Castaños",
+       "at": "Andalusia",
+       "army": 4
+      },
+      {
+       "name": "Blake",
+       "at": "León and Galicia",
+       "army": 3
+      },
+      {
+       "name": "Palafox",
+       "at": "Aragon and Catalonia",
+       "army": 3
+      }
+     ],
+     "rookies": [
+      "La Romana",
+      "Cuesta",
+      "Ballesteros",
+      "Reding",
+      "O'Donnell",
+      "Areizaga",
+      "Freire",
+      "Venegas"
+     ],
+     "ships": [
+      {
+       "kind": "fleet",
+       "sea": "Iberian Atlantic"
+      },
+      {
+       "kind": "fleet",
+       "sea": "Western Mediterranean"
+      }
+     ]
+    },
+    {
+     "name": "Ottomans",
+     "colour": "#1f8a8a",
+     "territories": {
+      "Rumelia": 7,
+      "Anatolia": 6,
+      "Albania and Epirus": 5,
+      "Macedonia": 2,
+      "Greece": 2,
+      "Serbia": 2,
+      "Moldavia": 1,
+      "Wallachia": 1
+     },
+     "marshals": [
+      {
+       "name": "Mustafa Bayraktar",
+       "at": "Rumelia",
+       "army": 5
+      },
+      {
+       "name": "Kör Yusuf Pasha",
+       "at": "Anatolia",
+       "army": 4
+      },
+      {
+       "name": "Ali Pasha",
+       "at": "Albania and Epirus",
+       "army": 4
+      }
+     ],
+     "rookies": [
+      "Hurshid Pasha",
+      "Hüsrev Pasha",
+      "Celaleddin Pasha",
+      "Pehlivan Pasha",
+      "Derviş Pasha",
+      "Ahmed Pasha",
+      "Mehmed Ali",
+      "Ibrahim Pasha"
+     ],
+     "ships": [
+      {
+       "kind": "fleet",
+       "sea": "Aegean Sea"
+      }
+     ],
+     "reform": {
+      "penalty": 1,
+      "cost": 4
+     }
+    },
+    {
+     "name": "Sweden",
+     "colour": "#8c8c8c",
+     "minor": true,
+     "territories": {
+      "Sweden": 3,
+      "Finland": 2
+     },
+     "goal": {
+      "targets": [
+       "Norway"
+      ],
+      "ratio": 2.0,
+      "max_extra": 1
+     }
+    },
+    {
+     "name": "Denmark",
+     "colour": "#9a9a9a",
+     "minor": true,
+     "territories": {
+      "Denmark": 3,
+      "Norway": 2
+     }
+    },
+    {
+     "name": "Hanover",
+     "colour": "#a6a6a6",
+     "minor": true,
+     "territories": {
+      "Westphalia and Hanover": 3
+     }
+    },
+    {
+     "name": "Bavaria",
+     "colour": "#858585",
+     "minor": true,
+     "territories": {
+      "Bavaria": 4,
+      "Baden and the Palatinate": 3
+     }
+    },
+    {
+     "name": "Switzerland",
+     "colour": "#b0b0b0",
+     "minor": true,
+     "territories": {
+      "Switzerland": 3
+     }
+    },
+    {
+     "name": "Papal States",
+     "colour": "#939393",
+     "minor": true,
+     "territories": {
+      "Papal States": 2,
+      "Tuscany": 2
+     }
+    },
+    {
+     "name": "Naples",
+     "colour": "#7c7c7c",
+     "minor": true,
+     "territories": {
+      "Naples": 3,
+      "Sicily": 3
+     }
+    },
+    {
+     "name": "Sardinia",
+     "colour": "#a0a0a0",
+     "minor": true,
+     "territories": {
+      "Sardinia": 2
+     }
+    },
+    {
+     "name": "Radicals",
+     "colour": "#a08a8f",
+     "minor": true,
+     "territories": {}
+    },
+    {
+     "name": "Guerrillas",
+     "colour": "#9c6b3c",
+     "minor": true,
+     "territories": {}
+    },
+    {
+     "name": "United Irishmen",
+     "colour": "#4c9a63",
+     "minor": true,
+     "territories": {}
+    },
+    {
+     "name": "Tyroleans",
+     "colour": "#7a6d58",
+     "minor": true,
+     "territories": {}
+    },
+    {
+     "name": "Serbs",
+     "colour": "#8f4a55",
+     "minor": true,
+     "territories": {}
+    }
+   ],
+   "politics": {
+    "rebels": {
+     "Radicals": {
+      "sympathy": "France"
+     },
+     "Guerrillas": {
+      "sympathy": "Spain"
+     },
+     "United Irishmen": {
+      "sympathy": "France"
+     },
+     "Tyroleans": {
+      "sympathy": "Austria"
+     },
+     "Serbs": {
+      "sympathy": "Russia"
+     }
+    },
+    "resistance": {
+     "Andalusia": {
+      "score": 0.15,
+      "sympathy": "Spain",
+      "rebels": "Guerrillas",
+      "armies": 2
+     },
+     "León and Galicia": {
+      "score": 0.15,
+      "sympathy": "Spain",
+      "rebels": "Guerrillas",
+      "armies": 2
+     },
+     "Aragon and Catalonia": {
+      "score": 0.15,
+      "sympathy": "Spain",
+      "rebels": "Guerrillas",
+      "armies": 2
+     },
+     "New Castile": {
+      "score": 0.15,
+      "sympathy": "Spain",
+      "rebels": "Guerrillas",
+      "armies": 2
+     },
+     "Portugal": {
+      "score": 0.1,
+      "sympathy": "Spain",
+      "rebels": "Guerrillas",
+      "armies": 2
+     },
+     "Ireland": {
+      "score": 0.05,
+      "sympathy": "France",
+      "rebels": "United Irishmen",
+      "armies": 2
+     },
+     "Bavaria": {
+      "score": 0.05,
+      "sympathy": "Austria",
+      "rebels": "Tyroleans",
+      "armies": 2
+     },
+     "Serbia": {
+      "score": 0.05,
+      "sympathy": "Russia",
+      "rebels": "Serbs",
+      "armies": 2
+     },
+     "Wallachia": {
+      "score": 0.05,
+      "sympathy": "Russia",
+      "rebels": "Serbs",
+      "armies": 2
+     },
+     "Moldavia": {
+      "score": 0.05,
+      "sympathy": "Russia",
+      "rebels": "Serbs",
+      "armies": 2
+     },
+     "Greece": {
+      "score": 0.05,
+      "sympathy": "Russia",
+      "rebels": "Serbs",
+      "armies": 2
+     }
+    },
+    "unrest": {
+     "Britain": {
+      "rebels": "Radicals",
+      "rise": 1,
+      "leader_rise": 1,
+      "home_rise": 1,
+      "invader_rise": 1,
+      "threshold": 6,
+      "armies": 3
+     }
+    },
+    "relations": {
+     "Austria": {
+      "Prussia": 0.1,
+      "Britain": 0.2,
+      "Russia": 0.2,
+      "France": -0.1
+     },
+     "Prussia": {
+      "Austria": 0.1
+     },
+     "Britain": {
+      "Austria": 0.2,
+      "Russia": 0.2,
+      "France": -0.3
+     },
+     "Russia": {
+      "Britain": 0.2,
+      "Austria": 0.2,
+      "France": -0.1
+     },
+     "France": {
+      "Britain": -0.3,
+      "Spain": 0.1
+     },
+     "Spain": {
+      "France": 0.2
+     }
+    },
+    "subsidisers": [
+     "Britain"
+    ],
+    "decay": {
+     "Spain": {
+      "penalty": 3,
+      "cost": 15
+     },
+     "Ottomans": {
+      "penalty": 2,
+      "cost": 10
+     }
+    },
+    "defeat_reform": {
+     "Austria": {
+      "capital": "Austria",
+      "army_drop": 0.5,
+      "income": 1,
+      "militia": 4,
+      "cost": 3
+     },
+     "Prussia": {
+      "capital": "Brandenburg",
+      "army_drop": 0.5,
+      "income": 1,
+      "militia": 4,
+      "cost": 3
+     }
+    },
+    "treaties": [
+     {
+      "name": "the Third Coalition",
+      "nations": [
+       "Austria",
+       "Russia"
+      ],
+      "rounds": 6
+     },
+     {
+      "name": "the German truce",
+      "nations": [
+       "Austria",
+       "Prussia"
+      ],
+      "rounds": 6
+     },
+     {
+      "name": "the Peace of Sistova",
+      "nations": [
+       "Austria",
+       "Ottomans"
+      ],
+      "rounds": 4
+     },
+     {
+      "name": "the Treaty of Potsdam",
+      "nations": [
+       "Prussia",
+       "Russia"
+      ],
+      "rounds": 6
+     },
+     {
+      "name": "the Peace of Basel",
+      "nations": [
+       "France",
+       "Prussia"
+      ],
+      "rounds": 6
+     },
+     {
+      "name": "the Treaty of San Ildefonso",
+      "nations": [
+       "France",
+       "Spain"
+      ],
+      "rounds": 4
+     }
+    ],
+    "unrest_rebels": {
+     "France": "Guerrillas",
+     "Austria": "Serbs",
+     "Prussia": "Tyroleans",
+     "Russia": "Radicals",
+     "Spain": "Radicals",
+     "Ottomans": "Serbs"
+    },
+    "passive": {
+     "Britain": {
+      "against": "France",
+      "rise": 1
+     }
+    }
+   }
+  }
+ }
+}
