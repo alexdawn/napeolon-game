@@ -1666,10 +1666,10 @@
      "name": "Britain",
      "colour": "#c0392b",
      "territories": {
-      "Southern England": 7,
+      "Southern England": 9,
       "Northern England": 5,
       "Scotland": 2,
-      "Ireland": 3,
+      "Ireland": 1,
       "Wales": 1
      },
      "marshals": [
@@ -1685,8 +1685,8 @@
       },
       {
        "name": "Stuart",
-       "at": "Ireland",
-       "army": 2
+       "at": "Southern England",
+       "army": 3
       }
      ],
      "rookies": [

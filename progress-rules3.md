@@ -13,9 +13,9 @@ Baseline: `runs/rules3/batch0.sh` (master binary `arena-base` and map copy `euro
 - [x] engine: rookie marshals, Britain's 3rd marshal, rookie name lists, slower level-ups after the turn
 - [x] agents (greedy, MCTS, wolf/hahn via util::scenario_action / diplomacy::interlude_action)
 - [x] play prompt, godot describe/replay, viewer (+test), log-format
-- [ ] r3a runs (batch1) running
-- [ ] measurements (+ standard errors), preset values
-- [ ] docs (europe.md, notes.md, rules-play.md, plan.md), test suites
+- [x] runs batch0..batch5 (r3a, r3b, isolation, Stuart variants)
+- [x] measurements (+ standard errors), preset values (docs/notes.md)
+- [x] docs (europe.md, notes.md, rules-play.md, plan.md), test suites
 
 ## Design decisions
 - Counter: `counter {from, deal, rounds, payment}` by the responder; payment always from the proposer's pool; one per offer
@@ -31,4 +31,4 @@ Baseline: `runs/rules3/batch0.sh` (master binary `arena-base` and map copy `euro
 - Rookies: `marshals.rookies` (+`rookie_turns` 2); slot keeps id, `Marshal::rookie` index into `NationDef::rookies`;
   `GameState::marshal_name`; event `marshal_rookie`. Levels: `level_wins` 2, `level_after_turn` (Marshal::earned -> pending at
   every turn end); `marshal_victory.no_level`.
-- Britain: Stuart in Ireland, army 2 (Ireland 1 -> 3 units). First tried at Southern England with 1 unit (no new units): Britain .386 -> adopted Ireland (+2 units): .417.
+- Britain: Stuart in Southern England, army 3 (Southern England 7 -> 9 units): Britain .402 g / .353 m. Tried: S. England with 1 (no new units) .386 / .321; Ireland with 2 (+2) .417 / .340 but it stops Irish revolts.

@@ -514,9 +514,9 @@ fn revolt_hands_a_home_territory_without_a_marshal_to_the_rebels() {
         let britain = seat(&s, "Britain");
         let rebels = seat(&s, "Radicals");
         let names: Vec<&str> = cands.iter().map(|&t| s.map.territory_name(t)).collect();
-        // Wellington, Moore and Stuart keep order in Southern and Northern England and Ireland.
-        assert_eq!(names.len(), 2, "{names:?}");
-        assert!(!names.contains(&"Southern England") && !names.contains(&"Northern England") && !names.contains(&"Ireland"));
+        // Wellington and Stuart keep order in Southern England, Moore in Northern England.
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(!names.contains(&"Southern England") && !names.contains(&"Northern England"));
         let rv = revolts(&ev);
         assert_eq!(rv.len(), 1, "{ev:?}");
         let (t, lost) = rv[0];

@@ -513,10 +513,10 @@ EUROPE_1805 = {
                       ("Masséna", "Lombardy-Venetia", 6)],
             ships=[("fleet", "Bay of Biscay", 1)]),
         _nation("Britain", "#c0392b", {
-            "Southern England": 7, "Northern England": 5, "Scotland": 2, "Ireland": 3, "Wales": 1},
-            # Stuart (Maida, 1806): Britain's third marshal, with an army of 2 in Ireland (rules
-            # round 3; Ireland 1 -> 3 units).
-            marshals=[("Wellington", "Southern England", 5), ("Moore", "Northern England", 4), ("Stuart", "Ireland", 2)],
+            "Southern England": 9, "Northern England": 5, "Scotland": 2, "Ireland": 1, "Wales": 1},
+            # Stuart (Maida, 1806): Britain's third marshal, with an army of 3 in Southern England
+            # (rules round 3; Southern England 7 -> 9 units; not in Ireland, so Irish revolts stay possible).
+            marshals=[("Wellington", "Southern England", 5), ("Moore", "Northern England", 4), ("Stuart", "Southern England", 3)],
             ships=[("fleet", "English Channel", 2), ("transport", "English Channel", 2), ("fleet", "North Sea", 1),
                    ("fleet", "North Atlantic", 1)],
             # Domestic unrest (rule `scenario_rules.unrest`; docs/europe.md, "Domestic unrest").
