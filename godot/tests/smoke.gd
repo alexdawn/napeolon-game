@@ -1,5 +1,7 @@
-## Headless smoke test: load every map through MapData (Rust), build it with MapView, and
-## check the node counts against the map JSON (parsed here independently) and MapData.
+## Headless smoke test: the main menu (Napoleonic Europe 1805 over its map), then every map
+## through MapData (Rust) and MapView, with node counts checked against the map JSON (parsed
+## here independently) and MapData. Every map, not just Europe: the replay viewer still opens
+## any log, so MapView must draw them all.
 ## Run: tools/godot_check.sh   (exit code 0 on success)
 extends SceneTree
 
@@ -25,8 +27,26 @@ func _initialize() -> void:
 
 	var main: Node = load("res://scenes/main.tscn").instantiate()
 	root.add_child(main)
-	await process_frame  # main._ready runs once the loop starts; it loads the default map
-	check(main.view != null and main.data != null, "main scene ready with a map")
+	await process_frame  # main._ready runs once the loop starts; it loads the Europe map
+	check(main.view != null and main.data != null and main.data.is_ok() and main.data.get_name().contains("Europe"), "main menu over the Europe map")
+	var labels := []
+	for b in main.menu_box.get_children():
+		if b is Button:
+			labels.append(b.text)
+	check(labels.has("New game") and labels.has("Load game") and labels.has("Replays") and main.find_child("Recent", true, false) is MenuButton,
+		"main menu buttons: %s" % [labels])
+	main.show_saves(true)
+	check(main.load_box.visible and not main.menu_box.visible, "Load game lists the saves")
+	main.show_saves(false)
+	# The quick start: -- --play --nation britain --length short --ai greedy
+	var qr: Dictionary = main.quick_request({"play": "", "nation": "brit", "length": "short", "ai": "greedy", "seed": "4"}, GameSession.options(dir.get_base_dir()))
+	check(str(qr.map).ends_with("europe-naval.json") and str(qr.rules.preset) == "napoleonic-europe-short" and (qr.seats as Array).size() == 7
+		and qr.seats[1].type == "human" and qr.seats[0].type == "ai" and int(qr.seed) == 4, "quick start request: %s" % qr)
+	main.queue_free()
+	var view_root := Node2D.new()
+	root.add_child(view_root)
+	var cam := MapCamera.new()
+	view_root.add_child(cam)
 
 	for i in paths.size():
 		var path := paths[i]
@@ -61,9 +81,12 @@ func _initialize() -> void:
 			check(md.land_edges().size() + md.sea_lanes().size() == json.adjacency.size(), "%s land + sea edges" % fname)
 			check(not md.coast_lines().is_empty() and not md.region_border_lines().is_empty(), "%s border lines" % fname)
 
-		# Build through the real scene (the picker path) and count nodes.
-		main.load_map(i)
-		var view: MapView = main.view
+		# Build a MapView (as the play and replay scenes do) and count nodes.
+		var view := MapView.new()
+		view_root.add_child(view)
+		view.build(md)
+		cam.view = view
+		cam.fit()
 		check(view.territory_nodes.size() == n, "%s territory nodes" % fname)
 		check(view.count_polygons() == pieces, "%s Polygon2D %d == pieces %d" % [fname, view.count_polygons(), pieces])
 		# Sea zone shapes (maps with shapes and seas): one outline per cell, a polygon each.
@@ -82,13 +105,11 @@ func _initialize() -> void:
 		check(view.territory_labels.size() == n and view.sea_labels.size() == nseas
 			and view.region_labels.size() == md.region_count(), "%s labels" % fname)
 		check(view.get_node("Labels").get_child_count() == n + nseas + md.region_count(), "%s label nodes" % fname)
-		# Clicks: the label point of territory 0 resolves to 0 through the screen transform.
-		main.camera.position = md.territory_label_point(0)
-		var hit: Dictionary = main.pick(main.get_viewport_rect().size * 0.5)
-		check(hit.kind == "territory" and hit.id == 0 or hit.kind == "sea", "%s click at centre -> %s" % [fname, hit])
-		main._hover(main.get_viewport_rect().size * 0.5)
-		check(main.tooltip.visible and main.tooltip_text.text.contains(
-			md.territory_name(0) if hit.kind == "territory" else md.sea_name(hit.id)), "%s tooltip" % fname)
+		# Clicks: the label point of territory 0 resolves to 0 through the camera.
+		cam.position = md.territory_label_point(0)
+		var at := md.territory_at(cam.screen_to_map(cam.get_viewport_rect().size * 0.5))
+		check(at == 0, "%s click at centre -> %d" % [fname, at])
+		view.queue_free()
 		print("ok  %-32s %3d territories %3d pieces %4d lines %2d seas%s" % [
 			fname, n, pieces, view.lines.size(), nseas, "" if shapes_file else "  (nodes)"])
 

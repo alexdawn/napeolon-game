@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# Headless checks of the Godot project: builds the Rust library, imports the project and runs
-#  - godot/tests/smoke.gd: loads and draws every map in maps/ and checks node counts (M1);
+# Headless checks of the Godot project (Napoleonic Europe 1805): builds the Rust library,
+# imports the project and runs
+#  - godot/tests/smoke.gd: the main menu over the Europe map, the quick-start request, and every
+#    map in maps/ through MapView with node counts (the replay viewer opens any log);
 #  - godot/tests/replay_check.gd: ReplayLog and the replay scene against the engine's own
-#    re-simulation of fresh game logs, written with reference states by the replay_fixtures
-#    binary into a temporary directory (owners, armies, unit types, marshals), plus every sample
-#    log in viewer/samples, scenario fields (VP, labels), paced playback, the retry stub, the
-#    recent-logs list and input while a scene has no camera (M2 and its follow-up).
-#  - godot/tests/play_check.gd: the new-game screen, a scripted human against greedy and MCTS
-#    through the play scene, hot seat with the cover, abandon (M4); logs go to a temp dir.
+#    re-simulation of fresh game logs of every ruleset, written with reference states by the
+#    replay_fixtures binary into a temporary directory (owners, armies, unit types, marshals),
+#    plus every sample log in viewer/samples, scenario fields (VP, labels), paced playback, the
+#    retry stub, the recent-logs list and input while a scene has no camera;
+#  - godot/tests/play_check.gd: the Europe new-game screen (lengths, nations with difficulty and
+#    blurb, hot seat), scripted humans in Europe games through the play scene (battles, joins,
+#    naval landings, diplomacy, hot seat with the cover, saves, surrender, retry, playtest 3,
+#    the round-4 UI), abandon; logs go to a temp dir.
 #   tools/godot_check.sh            (GODOT=/path/to/godot to override the binary)
 #   tools/godot_check.sh --no-build (skip cargo for the library; fixtures are still generated)
 set -euo pipefail

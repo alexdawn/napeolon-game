@@ -1,8 +1,8 @@
 # Plan: a Godot front end for the Rust engine and agents
 
-Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5, M6, M7 Linux (2026-11-28), playtest quick wins (2026-11-29), the phase 4 merge and playtest 2 UI items (2026-12-01), the balance-round merge (2026-12-02), the diplomacy screen, the standing-access merge and playtest 3 (2026-12-05) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
+Status: accepted; M0, M1 (2026-11-27), M2 and its follow-up, M3, M4, M5, M6, M7 Linux (2026-11-28), playtest quick wins (2026-11-29), the phase 4 merge and playtest 2 UI items (2026-12-01), the balance-round merge (2026-12-02), the diplomacy screen, the standing-access merge and playtest 3 (2026-12-05), the Europe-only client and UI round 4 (2026-12-05) built on branch `godot`, see "Progress" below. Replaces the queued web-page work in plan.md ("Queued: Napoleonic rules for human players") if accepted.
 
-Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, then (2) plays every ruleset the engine has (classic, naval, Napoleonic, later the Europe scenario) with humans and AI seats. The Rust crates stay the only implementation of the rules and the agents. The arena keeps running headless from the same crates.
+Goal: a Godot 4 prototype that (1) replays game logs as well as `viewer/` does, then (2) plays every ruleset the engine has (classic, naval, Napoleonic, later the Europe scenario) with humans and AI seats. **Since 2026-12-05 the client plays only Napoleonic Europe 1805** (see "Europe-only client and UI round 4"); the replay viewer still opens any log, and the git tag `generic-engine-v1` marks the generic client. The Rust crates stay the only implementation of the rules and the agents. The arena keeps running headless from the same crates.
 
 ## Local environment
 
@@ -479,3 +479,50 @@ games; old logs default to no phases.
 numbers with shrunken counters, attrition skulls, log filter, news stack (play and replay),
 unit types in log and battle text, watch-mode fixes, replay side-panel layout and faction
 table. Details in progress.md ("Playtest 3").
+
+### Europe-only client and UI round 4 (branch `godot`, 2026-12-05)
+
+From the user's "Next round decisions (2026-12-05)" in `plan.md`. `main` (preset4: infantry
+attack 2, the marshal die, per-nation `difficulty` and `blurb`) merged in first (4009e5e, no
+conflicts).
+
+**Stripped (GDScript and scenes only):** the map browser (`main.gd` is now a main menu over the
+Europe map: New game, Load game, Replays, Recent logs, Quit); the new-game screen's map and rules
+pickers, custom specs and seat count (now: game length short / middle / total, "Play as", a row
+per great power with Human or an AI preset, AI difficulty, seed); in `play.gd` cards (hand,
+trades, the Cards column), setup placement, the classic placement spinner, dice-count and blitz
+attacks (every Europe garrison attack is a battle), the naval-rules help fallback; the quick
+start (`--play` takes `--nation`, `--humans`, `--ai`, `--length`, `--difficulty`, `--seed`); the
+export copies only the Europe map and shapes, `docs/rules-play.md` and the Europe sample log;
+the exported `--smoke` plays a 3-round Europe game. Checks for classic and naval-classic play
+(the twin-seas games, classic naval ship groups, dice odds) are gone; the solo, hot-seat,
+Napoleonic, quick-wins, retry and abandon checks now run on short Europe games.
+
+**Kept, and why:** the Rust crates untouched (engine, ai, arena, play, viewer and their test
+maps serve the AI lab; `crates/godot` is shared code: `options()` still lists every map,
+`GameSession` accepts any request, the replay fixtures cover every ruleset). The replay viewer
+still opens any log (its default is now the Europe sample), so `smoke.gd` still builds every map
+through MapView and `replay_check.gd` is unchanged. Ship groups stay (phase 4 is in the preset).
+
+**New shared helper:** `godot/scripts/europe.gd` (`Europe`): map, presets, lengths, the
+nations from `options().maps[].scenarios[0].nation_info` (difficulty, label, blurb; plain names
+when absent), requests.
+
+**UI round 4:**
+- Log show/hide: the top bar's log icon or `L`.
+- Score table: simple (great powers only: VP, provinces, treasury) by default; "Full table"
+  adds units, the minor powers and the AIs' personalities.
+- Footer bar: a card per army of the player at the screen (name, level ★ with "+" for a level
+  to choose, units by type with icons, marches left / movement, supply where it stands: forage
+  minus units, or at sea); the tooltip has the details; a click centres and zooms the map
+  (`MapCamera.focus`) and, in the attack phase, selects the army.
+- Top bar: icon buttons (`godot/icons/ui-*.svg`) with the shortcut keys in their tooltips.
+- Treasury: a coin and the balance at the right of the top bar (the prompt's on the player's
+  turn, else tracked from `banked` / `turn_started` events), for the player at the screen
+  (hot seat: the human to move or who moved last).
+- Start screen: each nation's difficulty label (coloured) and blurb from the scenario data.
+
+**Checks:** smoke (main menu, quick start, every map); play check: the new-game screen (7
+nations, difficulty and blurb, tolerance of data without them, play as, hot seat, lengths,
+seed) and `ui_round4_checks` (log toggle by button and key, simple and full tables, icon
+tooltips, the treasury, army cards and the click that focuses and selects).

@@ -1,26 +1,25 @@
-## Live play (M4): a GameSession (Rust) with human and AI seats. The session runs the game on
-## its own thread; this script polls it every frame, plays AI moves back at a readable pace
-## (the replay viewer's pacing classes), and turns map clicks into actions from the prompt's
-## ranges. All rules, odds, legal choices and the board come from Rust: the board is the event
-## replay of the session's redacted lines, as in the replay viewer.
+## Live play of Napoleonic Europe 1805 (the `napoleonic-europe` presets): a GameSession (Rust)
+## with human and AI seats. The session runs the game on its own thread; this script polls it
+## every frame, plays AI moves back at a readable pace (the replay viewer's pacing classes), and
+## turns map clicks into actions from the prompt's ranges. All rules, odds, legal choices and the
+## board come from Rust: the board is the event replay of the session's redacted lines, as in the
+## replay viewer.
 ##
 ## Hot seat (two or more humans): after a human ends a turn, the AI moves that follow are held
 ## back; a cover ("Start Bea's turn") appears before the next human's prompt, and only after
-## Start do those AI moves play, then the turn begins. No cover in setup.
+## Start do those AI moves play, then the turn begins.
 ##
-## Keys: E end the phase, Esc cancel the selection, Enter confirm, S skip to my turn, T trail,
-## F fit. Shift-click places one army.
+## Keys (also in the top bar's tooltips): E end the phase, Esc cancel the selection (or the
+## menu), Enter confirm, S skip to my turn, T trail, F fit, G supply, I income, H rules,
+## D diplomacy, L show or hide the log, M menu. Shift-click places one infantry.
 ##
-## Naval maps (M5): click a sea to select your ships there as one group (untick ships to split
-## it), then a ringed sea to sail the group, a green coast to load, or a coast to unload or land
-## (with the odds). Build ships in the reinforce phase by clicking a ringed sea.
-##
-## Napoleonic rules (M6): click a territory with your army (gold ring) to select it, then a
-## green territory to march or a red one to attack (odds and both sides' units shown first).
-## Battles and joining get their own panel (press on, retreat, join with an army). With unit
-## types, a placement click selects the territory and offers infantry, cavalry and artillery;
-## occupy and fortify have a "By type" mix. G toggles the forage overlay, H the rules help.
-## Scenario turns add reform, appeasing unrest and subsidies to the reinforce panel.
+## Armies: click a territory with your army (gold ring) to select it (or its card in the footer
+## bar), then a green territory to march or a red one to attack (odds and both sides' units shown
+## first). Battles and joining open the battle window (press on, retreat, join with an army).
+## Garrison attacks are battles too. A placement click selects the territory and offers
+## infantry, cavalry and artillery; occupy and fortify have a "By type" mix. Ships: click a sea
+## to select one of your ship groups there, then a ringed sea to sail it, a coast to unload or
+## land. The reinforce panel adds reform, appeasing unrest and subsidies.
 extends Node2D
 
 const BadgeLayerScript := preload("res://scripts/badge_layer.gd")
@@ -32,14 +31,13 @@ const SPEEDS := [["Slow", 1.0], ["Normal", 0.5], ["Fast", 0.15], ["Instant", 0.0
 const PACE := {"marshal_battle": 2.5, "conquest": 1.8, "battle": 0.7, "move": 0.5, "other": 1.0}
 const PANEL_W := 400.0
 const TOP_H := 40.0
-const BOTTOM_H := 56.0
+const BOTTOM_H := 84.0
 const RING_SOURCE := Color("#e8c14a")
 const RING_TARGET := Color("#e34948")
 const RING_FRIEND := Color("#2a9d5c")
 const RING_SELECTED := Color("#111111")
 const RING_STAY := Color("#4f9fd8")  ## standing access: stay in a partner's land as a guest
-const PHASE_TITLES := {"setup_place": "Setup: place armies", "reinforce": "Reinforce", "forced_trade": "Trade cards",
-	"place_after_trade": "Place armies", "attack": "Attack", "occupy": "Move in", "fortify": "Fortify",
+const PHASE_TITLES := {"reinforce": "Reinforce", "attack": "Attack", "occupy": "Move in", "fortify": "Fortify",
 	"battle": "Battle", "join": "Join the battle", "respond": "Answer an offer", "access_end": "Access ended", "game_over": "Game over"}
 
 ## The new-game request for the next _ready (set by the new-game screen).
@@ -109,12 +107,18 @@ var _drag_moved := false
 
 # UI
 var status: Label
+var log_btn: Button
+var log_box: VBoxContainer
+var log_visible := true
+var treasury_box: HBoxContainer
+var treasury_top: Label
+var army_bar: HBoxContainer
+var _army_bar_key := ""
 var legend: GridContainer
 var _legend_rows: Array = []
 var prompt_title: Label
 var prompt_hint: Label
 var prompt_box: VBoxContainer
-var hand_box: VBoxContainer
 var log_list: ItemList
 var line_label: Label
 var speed_pick: OptionButton
@@ -200,6 +204,8 @@ func _ready() -> void:
 		var e := start_fork(f.log_path, int(f.action_index), int(f.seat), str(f.get("name", "You")))
 		if e != "":
 			status.text = "Could not retry: " + e
+		elif f.get("saved", false):
+			saved_steps = int(f.action_index)
 	var args := ReplayScript._args()
 	if args.has("screenshot") and session:
 		set_speed(SPEEDS.size() - 1)
@@ -550,7 +556,7 @@ func advance(delta: float) -> void:
 	# Hot seat: a cover before a human's (non-setup) turn when another human played last.
 	if not holding and shown == steps and prompt != null and humans.size() >= 2 and alive_humans() >= 2:
 		var seat := int(prompt.seat)
-		if is_human(seat) and seat != last_human and str(prompt.phase) != "setup_place":
+		if is_human(seat) and seat != last_human:
 			show_cover(seat)
 	if finished and shown == steps and not _result_shown:
 		_show_result()
@@ -576,6 +582,10 @@ func show_line(k: int) -> void:
 				_marshal_names[mid] = str(e.get("name", ""))
 		if str(e.get("kind", "")) == "turn_started":
 			_drawn[int(e.get("player", -1))] = int(e.get("treasury", 0)) if e.get("treasury") != null else 0
+			# The whole treasury is drawn into the turn's points.
+			treasury[int(e.get("player", -1))] = 0
+		elif str(e.get("kind", "")) == "banked":
+			treasury[int(e.get("player", -1))] = int(e.get("treasury", 0))
 	var in_battle := _track_battle(l)
 	if in_battle:
 		if not battle_track.has("lines"):
@@ -821,6 +831,8 @@ func _draw_position(p: int) -> void:
 	_update_treaties()
 	_update_piece_marks()
 	_update_legend()
+	_update_treasury()
+	_update_army_bar()
 
 
 ## Treaties in force at the shown position, under the score table.
@@ -939,7 +951,6 @@ func show_cover(seat: int) -> void:
 	cover_btn.set_meta("seat", seat)
 	close_diplomacy()
 	cover.visible = true
-	hand_box.visible = false
 
 
 func start_turn() -> void:
@@ -947,7 +958,6 @@ func start_turn() -> void:
 	cover.visible = false
 	holding = false
 	last_human = seat
-	hand_box.visible = true
 	_ui_prompt_id = -2
 
 
@@ -1057,7 +1067,6 @@ func _clear(box: Container) -> void:
 
 func _rebuild_prompt() -> void:
 	_clear(prompt_box)
-	_clear(hand_box)
 	place_count = null
 	count_slider = null
 	end_panel.visible = false
@@ -1072,6 +1081,8 @@ func _rebuild_prompt() -> void:
 	if not keep_result and not battle_layer.has_meta("watch"):
 		battle_layer.visible = false
 	_update_piece_marks()
+	_update_treasury()
+	_update_army_bar()
 	levelup_layer.visible = false
 	respond_layer.visible = false
 	if can_act():
@@ -1108,24 +1119,23 @@ func _rebuild_prompt() -> void:
 	var who := names[int(p.seat)] if int(p.seat) < names.size() else "?"
 	var rnd := int(state.get("round", 0))
 	prompt_title.text = "%s · %s%s" % [who, PHASE_TITLES.get(phase, phase), " · round %d" % rnd if rnd > 0 else ""]
-	if p.get("pool") != null and int(p.pool) > 0 and phase in ["setup_place", "reinforce", "place_after_trade"]:
-		pool_label.text = "%d %s left" % [int(p.pool), "points" if p.get("raise") != null else ("army" if int(p.pool) == 1 else "armies")]
+	if p.get("pool") != null and int(p.pool) > 0 and phase == "reinforce":
+		pool_label.text = "%d points left" % int(p.pool)
 		pool_label.visible = true
-	if phase in ["reinforce", "place_after_trade"]:
+	if phase == "reinforce":
 		income_label.text = SI.income_text(_hd, state, int(p.seat))
 		income_label.visible = income_label.text != ""
-	if p.get("treasury") != null and phase in ["reinforce", "place_after_trade"]:
+	if p.get("treasury") != null and phase == "reinforce":
 		var drawn := int(_drawn.get(int(p.seat), 0))
 		treasury_label.text = ("Includes %d from the treasury. " % drawn if drawn > 0 else "") + "Points you bank are kept for later turns."
 		treasury_label.visible = true
-	_fill_hand(p)
 	if p.has("forage"):
 		_forage = PackedInt32Array(p.forage)
 		if forage_on:
 			view.badges.set_forage(_forage)
 			_update_value_layer()
 	match phase:
-		"setup_place", "reinforce", "place_after_trade", "forced_trade":
+		"reinforce":
 			if sel_zone >= 0 and _build_zone(sel_zone).size() > 0:
 				_prompt_build(p)
 			elif sel_from >= 0 and p.get("raise") != null:
@@ -1175,7 +1185,7 @@ const END_TIPS := {
 static func end_label(ce: String, phase: String) -> String:
 	if ce == "end_attack":
 		return "Finish attacking →  (E)"
-	if phase in ["setup_place", "reinforce", "place_after_trade"]:
+	if phase == "reinforce":
 		return "Done placing →  (E)"
 	return "End turn →  (E)"
 
@@ -1191,66 +1201,14 @@ func idle_armies() -> int:
 	return n
 
 
-func _fill_hand(p: Dictionary) -> void:
-	var hand: Array = p.get("hand", [])
-	if (hand.is_empty() and p.get("trade") == null) or not has_cards():
-		return
-	var h := Label.new()
-	h.text = "Your cards (%d)" % hand.size()
-	hand_box.add_child(h)
-	var parts := PackedStringArray()
-	for c in hand:
-		var t = c.get("territory")
-		parts.append("%s%s%s" % [str(c.kind).capitalize(), (" · " + data.territory_name(int(t))) if t != null else "",
-			" ★" if c.get("owned", false) else ""])
-	var l := Label.new()
-	l.text = "\n".join(parts) if not parts.is_empty() else "(none)"
-	l.add_theme_font_size_override("font_size", 13)
-	hand_box.add_child(l)
-	var tr = p.get("trade")
-	if tr != null:
-		var sets: Array = tr.sets
-		if tr.get("forced", false):
-			var f := Label.new()
-			f.text = "You must trade a set first."
-			f.add_theme_color_override("font_color", Color("#f2d16b"))
-			hand_box.add_child(f)
-		for st in sets:
-			var b := Button.new()
-			var kinds := PackedStringArray()
-			for i in st.cards:
-				kinds.append(str(hand[int(i)].kind).left(3))
-			var bonus := ""
-			if st.get("bonus_territory") != null and int(st.get("bonus", 0)) > 0:
-				bonus = " (+%d on %s)" % [int(st.bonus), data.territory_name(int(st.bonus_territory))]
-			b.text = "Trade %s → %d armies%s" % ["+".join(kinds), int(st.armies), bonus]
-			b.pressed.connect(func(): act({"kind": "trade_cards", "cards": Array(st.cards)}))
-			hand_box.add_child(b)
-
-
 func _prompt_place(p: Dictionary) -> void:
-	var pl = p.get("place")
-	if pl == null:
-		prompt_hint.text = "Trade a set of cards." if p.get("trade") != null else ""
+	if p.get("place") == null and p.get("raise") == null:
+		prompt_hint.text = ""
 		return
-	prompt_hint.text = "%d armies to place. Click a territory with a ring (shift-click: 1)." % int(p.pool)
-	if p.get("raise") != null:
-		prompt_hint.text = "%d points to spend. Click a ringed territory to place infantry or raise cavalry (%d) and artillery (%d); shift-click places 1 infantry." % [
-			int(p.pool), int(p.raise.cavalry_cost), int(p.raise.artillery_cost)]
+	prompt_hint.text = "%d points to spend. Click a ringed territory to place infantry or raise cavalry (%d) and artillery (%d); shift-click places 1 infantry." % [
+		int(p.pool), int(p.raise.cavalry_cost), int(p.raise.artillery_cost)] if p.get("raise") != null else "%d points to spend." % int(p.pool)
 	if p.get("build") != null and not (p.build.zones as Array).is_empty():
 		prompt_hint.text += "\nShips: click a ringed sea to build (fleet %d, transport %d points)." % [int(p.build.fleet_cost), int(p.build.transport_cost)]
-	if p.get("raise") != null:
-		return
-	var row := HBoxContainer.new()
-	prompt_box.add_child(row)
-	var l := Label.new()
-	l.text = "Armies per click"
-	row.add_child(l)
-	place_count = SpinBox.new()
-	place_count.min_value = 1
-	place_count.max_value = maxi(1, int(pl.max))
-	place_count.value = 1 if str(p.phase) == "setup_place" else int(pl.max)
-	row.add_child(place_count)
 
 
 func _prompt_attack(p: Dictionary) -> void:
@@ -1265,28 +1223,8 @@ func _prompt_attack(p: Dictionary) -> void:
 	if sel_to < 0:
 		prompt_hint.text = "%s: pick a target (red rings). Esc cancels." % data.territory_name(sel_from)
 		return
-	if a.get("battle", false):
-		_prompt_garrison_battle(a)
-		return
-	var att := int(state.armies[sel_from]) - 1
-	var def := int(state.armies[sel_to])
-	var o := GameSession.attack_odds(att, def)
-	prompt_hint.text = "Attack %s (%d) from %s (%d)\nBlitz: %d%% to conquer, expect %.1f of yours to survive (%.1f of theirs)." % [
-		data.territory_name(sel_to), def, data.territory_name(sel_from), att + 1,
-		roundi(float(o.p_win) * 100.0), float(o.att_left), float(o.def_left)]
-	var row := HBoxContainer.new()
-	prompt_box.add_child(row)
-	for d in range(1, int(a.max_dice) + 1):
-		var b := Button.new()
-		b.text = "%d %s" % [d, "die" if d == 1 else "dice"]
-		b.pressed.connect(func(): act({"kind": "attack", "from": sel_from, "to": sel_to, "dice": d}))
-		row.add_child(b)
-	var bl := Button.new()
-	bl.text = "Blitz (Enter)"
-	bl.name = "Confirm"
-	bl.pressed.connect(func(): act({"kind": "blitz", "from": sel_from, "to": sel_to}))
-	row.add_child(bl)
-	row.add_child(_cancel_button())
+	# Europe 1805 (`battles.garrison`): every garrison attack is a battle.
+	_prompt_garrison_battle(a)
 
 
 ## Garrison battles (`battles.garrison`): a garrison attack opens the battle window (rounds,
@@ -1404,7 +1342,7 @@ func _update_rings() -> void:
 		view.badges.set_access({})
 		return
 	match str(prompt.phase):
-		"setup_place", "reinforce", "place_after_trade":
+		"reinforce":
 			var pl = prompt.get("place")
 			if pl != null:
 				for t in pl.territories:
@@ -1466,7 +1404,7 @@ func _update_sea_rings(r: Dictionary) -> void:
 	var sr := {}
 	if can_act():
 		var phase := str(prompt.phase)
-		if phase in ["reinforce", "place_after_trade"] and prompt.get("build") != null:
+		if phase == "reinforce" and prompt.get("build") != null:
 			for z in prompt.build.zones:
 				sr[int(z.zone)] = RING_FRIEND
 		if phase == "attack":
@@ -1789,7 +1727,7 @@ func click_sea(z: int) -> void:
 	if not can_act() or z < 0:
 		return
 	var phase := str(prompt.phase)
-	if phase in ["reinforce", "place_after_trade"]:
+	if phase == "reinforce":
 		if not _build_zone(z).is_empty():
 			sel_zone = z
 			_rebuild_prompt()
@@ -2880,9 +2818,8 @@ func show_rules() -> void:
 		rt.bbcode_enabled = true
 		rt.selection_enabled = true
 		var text := ""
-		# Player-facing rules (playtest 2: rules, not the design documents); classic and
-		# naval games still show the naval rules.
-		var files := ["docs/rules-play.md"] if _is_napoleonic() else ["docs/rules-naval.md"]
+		# Player-facing rules (playtest 2: rules, not the design documents).
+		var files := ["docs/rules-play.md"]
 		for f in files:
 			var t := FileAccess.get_file_as_string(root_dir.path_join(f))
 			if t != "":
@@ -2971,12 +2908,12 @@ func click_territory(t: int, shift := false) -> void:
 	var phase := str(prompt.phase)
 	if phase == "attack" and _group_click(t):
 		return
-	if phase in ["reinforce", "place_after_trade"] and sel_zone >= 0:
+	if phase == "reinforce" and sel_zone >= 0:
 		sel_zone = -1
 	if phase == "attack" and _army_click(t):
 		return
 	match phase:
-		"setup_place", "reinforce", "place_after_trade":
+		"reinforce":
 			var pl = prompt.get("place")
 			if prompt.get("raise") != null and not shift:
 				# Unit types: select the territory; the panel offers infantry, cavalry, artillery.
@@ -2989,11 +2926,8 @@ func click_territory(t: int, shift := false) -> void:
 				return
 			if pl == null or not (pl.territories as Array).has(t):
 				return
-			var n := 1 if shift or place_count == null else int(place_count.value)
-			var cap := int(pl.max)
-			if (pl.get("away", []) as Array).has(t):
-				cap = int(pl.max) / maxi(1, int(pl.get("away_factor", 1)))
-			act({"kind": "place", "territory": t, "count": clampi(n, 1, maxi(1, cap))})
+			# Shift-click: one infantry at once.
+			act({"kind": "place", "territory": t, "count": 1})
 		"attack":
 			if sel_from >= 0 and (_attack_from(sel_from).get("to", []) as Array).has(t):
 				sel_to = t
@@ -3181,6 +3115,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			set_forage(not forage_on)
 		KEY_H:
 			show_rules()
+		KEY_L:
+			set_log_visible(not log_visible)
 		KEY_D:
 			if not cover.visible and not respond_layer.visible:
 				toggle_diplomacy()
@@ -3327,29 +3263,49 @@ func province_lines(t: int) -> PackedStringArray:
 # ------------------------------------------------------------------------- UI
 
 
-## Whether this game has cards at all (the Napoleonic Europe rules have none).
-func has_cards() -> bool:
-	var r = session.header().get("rules")
-	return not (r is Dictionary and str(r.get("card_bonus", "")) == "none")
+## The score table's columns: [key, heading, tooltip]. The simple table (the default) is
+## compact: the great powers' VP, provinces and treasury; the full one adds units and the
+## minor powers, with each AI's personality after its name.
+const LEGEND_SIMPLE := [["vp", "VP", "Victory points: victory cities held"], ["terr", "Prov", "Provinces held"],
+	["gold", "Gold", "Treasury: points banked for later turns"]]
+const LEGEND_FULL := [["terr", "Prov", "Provinces held"], ["units", "Units", "Units on the map (armies and garrisons)"],
+	["vp", "VP", "Victory points: victory cities held"], ["gold", "Gold", "Treasury: points banked for later turns"]]
+var legend_full := false
+var legend_btn: Button
+var _legend_keys: Array = []
+var treasury := {}  ## seat -> points banked (from the `banked` and `turn_started` events shown)
 
 
-## The score table: the nation (or player) in bold with its personality smaller after it;
-## minor powers in a smaller grey name; a Cards column only when the rules have cards.
+## Show the full score table (true) or the simple one.
+func set_legend_full(on: bool) -> void:
+	legend_full = on
+	if legend_btn:
+		legend_btn.set_pressed_no_signal(on)
+		legend_btn.text = "Full table" if on else "Simple table"
+	if session != null and _board:
+		_build_legend()
+		_update_legend()
+
+
+## The score table: the nation (or player) in bold (with the AI's personality smaller after it
+## in the full table); minor powers in a smaller grey name, only in the full table.
 func _build_legend() -> void:
 	_clear(legend)
 	_legend_rows.clear()
 	var hd := session.header()
-	var cards := has_cards()
-	var heads := ["", "Player", "Terr", "Armies"]
-	if cards:
-		heads.append("Cards")
-	if _has_vp:
-		heads.append("VP")
-	legend.columns = heads.size()
-	for head in heads:
-		var l := _cell(head, head != "Player" and head != "")
+	var cols: Array = LEGEND_FULL if legend_full else LEGEND_SIMPLE
+	_legend_keys.clear()
+	for c in cols:
+		if c[0] == "vp" and not _has_vp:
+			continue
+		_legend_keys.append(c)
+	legend.columns = 2 + _legend_keys.size()
+	for head in [["", "", ""], ["", "Nation", ""]] + _legend_keys:
+		var l := _cell(head[1], head[1] != "Nation" and head[1] != "")
 		l.add_theme_color_override("font_color", Color(0.7, 0.7, 0.68))
 		l.add_theme_font_size_override("font_size", 12)
+		l.tooltip_text = head[2]
+		l.mouse_filter = Control.MOUSE_FILTER_PASS
 		legend.add_child(l)
 	for s in session.player_count():
 		var minor := _minors.has(s)
@@ -3371,8 +3327,9 @@ func _build_legend() -> void:
 		nl.tooltip_text = str(p.get("spec", names[s]))
 		legend.add_child(nl)
 		var row: Array[Control] = [sw, nl]
-		for k in heads.size() - 2:
+		for k in _legend_keys.size():
 			var l := _cell("", true)
+			l.custom_minimum_size = Vector2(40, 0)
 			if minor:
 				l.add_theme_font_size_override("font_size", 12)
 				l.add_theme_color_override("font_color", Color(0.62, 0.62, 0.6))
@@ -3388,7 +3345,7 @@ func _legend_name(s: int, hd: Dictionary, minor: bool) -> String:
 	var short := str(p.get("short", names[s] if s < names.size() else "?"))
 	if minor:
 		return "[font_size=12][color=#9a978d]%s[/color][/font_size]" % short
-	var extra := str(p.get("personality", ""))
+	var extra := str(p.get("personality", "")) if legend_full else ""
 	if is_human(s):
 		var label := str(p.get("label", ""))
 		var open := label.rfind("(")
@@ -3399,7 +3356,6 @@ func _legend_name(s: int, hd: Dictionary, minor: bool) -> String:
 
 
 func _update_legend() -> void:
-	var cards := legend.columns > 4 + int(_has_vp)
 	for s in _legend_rows.size():
 		var row: Array[Control] = _legend_rows[s]
 		var alive: bool = (state.alive as Array)[s]
@@ -3408,20 +3364,33 @@ func _update_legend() -> void:
 		var txt := ("▶ " if cur else "") + str(nl.get_meta("plain", ""))
 		if nl.text != txt:
 			nl.text = txt
-		(row[2] as Label).text = str(state.territories[s])
-		(row[3] as Label).text = str(state.army_totals[s])
-		var k := 4
-		if cards:
-			(row[k] as Label).text = str(state.cards[s])
-			k += 1
-		if _has_vp and k < row.size():
-			(row[k] as Label).text = str(state.vp[s])
+		for k in _legend_keys.size():
+			var v := ""
+			match str(_legend_keys[k][0]):
+				"terr":
+					v = str(state.territories[s])
+				"units":
+					v = str(state.army_totals[s])
+				"vp":
+					v = str(state.vp[s])
+				"gold":
+					v = str(treasury_of(s)) if not _minors.has(s) else ""
+			(row[2 + k] as Label).text = v
 		# Seats with nothing on the board (scenario rebels before they rise) and eliminated
-		# factions are hidden (playtest 3); an eliminated human stays, greyed.
+		# factions are hidden (playtest 3); an eliminated human stays, greyed. The simple table
+		# lists the great powers only.
 		var present: bool = alive and (int(state.territories[s]) > 0 or int(state.army_totals[s]) > 0) or is_human(s)
+		present = present and (legend_full or not _minors.has(s))
 		for c in row:
 			c.modulate = Color(1, 1, 1, 1.0 if alive else 0.4)
 			c.visible = present
+
+
+## A seat's treasury: the human's from the prompt when it is to move, else as last banked.
+func treasury_of(s: int) -> int:
+	if can_act() and int(prompt.seat) == s and prompt.get("treasury") != null:
+		return int(prompt.treasury)
+	return int(treasury.get(s, 0))
 
 
 func _cell(text: String, right: bool) -> Label:
@@ -3441,6 +3410,206 @@ func _button(text: String, cb: Callable, tip := "") -> Button:
 	return b
 
 
+func _icon_button(icon: String, tip: String, cb: Callable) -> Button:
+	var b := Button.new()
+	b.name = "Btn_" + icon
+	b.icon = load("res://icons/ui-%s.svg" % icon)
+	b.expand_icon = true
+	b.custom_minimum_size = Vector2(36, 32)
+	b.tooltip_text = tip
+	b.focus_mode = Control.FOCUS_NONE
+	b.pressed.connect(cb)
+	return b
+
+
+func set_log_visible(on: bool) -> void:
+	log_visible = on
+	if log_box:
+		log_box.visible = on
+	if log_btn:
+		log_btn.set_pressed_no_signal(on)
+	if on:
+		_follow_log.call_deferred()
+
+
+func _follow_log() -> void:
+	if log_list.item_count > 0:
+		log_list.ensure_current_is_visible()
+
+
+## The seat whose treasury and armies the screen shows: the human to move, else the human who
+## moved last (hot seat), else the only human; -1 when watching.
+func viewer_seat() -> int:
+	if can_act() and is_human(int(prompt.seat)):
+		return int(prompt.seat)
+	if last_human >= 0 and is_human(last_human):
+		return last_human
+	return humans[0] if not humans.is_empty() else -1
+
+
+func _update_treasury() -> void:
+	var s := viewer_seat()
+	var on := s >= 0 and _treasury_rules()
+	treasury_box.visible = on
+	if on:
+		var t := treasury_of(s)
+		treasury_top.text = str(t)
+		var d := int(_drawn.get(s, 0))
+		treasury_box.tooltip_text = "%s's treasury: %d points banked for later turns.%s" % [nation_name(s), t,
+			" %d drawn into this turn's points." % d if d > 0 and can_act() and int(prompt.seat) == s and str(prompt.phase) == "reinforce" else ""]
+
+
+func _treasury_rules() -> bool:
+	var r = _hd.get("rules")
+	return r is Dictionary and r.get("treasury") is Dictionary and bool(r.treasury.get("enabled", false))
+
+
+## The armies of the seat at the screen, for the footer bar: [{id, name, territory, zone,
+## kinds, level, moves_left, movement, supply_at}] (`supply_at`: forage minus units where it
+## stands, or null at sea).
+func army_list(seat: int) -> Array:
+	var out := []
+	if seat < 0 or state.is_empty():
+		return out
+	var marches := {}
+	if can_act() and int(prompt.seat) == seat:
+		for m in prompt.get("marches", []):
+			marches[int(m.marshal)] = m
+	for m in state.get("marshals", []):
+		if int(m.get("owner", -1)) != seat:
+			continue
+		var t = m.get("territory")
+		var id := int(m.id)
+		var units := int(m.get("units", 0))
+		var cav := int(m.get("cavalry", 0))
+		var art := int(m.get("artillery", 0))
+		var e := {"id": id, "name": marshal_name(id), "territory": int(t) if t != null else -1, "zone": -1,
+			"kinds": [units - cav - art, cav, art], "units": units,
+			"level": maxi(0, int(m.get("movement", 1)) - 1) + int(m.get("supply", 0)),
+			"pending": int(m.get("pending", 0)), "moves_left": int(m.get("moves_left", 0)), "movement": int(m.get("movement", 1)),
+			"supply_at": null}
+		if marches.has(id):
+			e.moves_left = int(marches[id].moves_left)
+			e.kinds = marches[id].kinds
+		if t == null:
+			for sh in state.get("ships", []):
+				if sh.get("marshal") != null and int(sh.marshal) == id:
+					e.zone = int(sh.zone)
+		elif int(t) < _forage.size():
+			e.supply_at = _forage[int(t)] - int(state.armies[int(t)])
+		if e.territory < 0 and e.zone < 0:
+			continue
+		out.append(e)
+	return out
+
+
+func _update_army_bar() -> void:
+	if army_bar == null:
+		return
+	var seat := viewer_seat()
+	var list := army_list(seat)
+	var key := "%d|%d|%s|%d" % [seat, sel_army, str(list), prompt_id if can_act() else -1]
+	if key == _army_bar_key:
+		return
+	_army_bar_key = key
+	_clear(army_bar)
+	if list.is_empty() and seat >= 0:
+		var l := Label.new()
+		l.text = "No armies in the field." if not state.is_empty() else ""
+		l.add_theme_color_override("font_color", Color(0.7, 0.7, 0.68))
+		army_bar.add_child(l)
+	for e in list:
+		army_bar.add_child(_army_card(e, seat))
+
+
+func _army_card(e: Dictionary, seat: int) -> Button:
+	var b := Button.new()
+	b.name = "Army_%d" % int(e.id)
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(178, 58)
+	b.toggle_mode = true
+	b.set_pressed_no_signal(int(e.id) == sel_army)
+	var spent: bool = int(e.moves_left) == 0
+	var where := data.territory_name(int(e.territory)) if int(e.territory) >= 0 else data.sea_name(int(e.zone)) + " (at sea)"
+	var sup = e.supply_at
+	var sup_txt := "at sea" if sup == null else ("supplied (+%d)" % int(sup) if int(sup) >= 0 else "short of supply (−%d): attrition at turn end" % -int(sup))
+	b.tooltip_text = "%s · %s\n%d units: %s\nLevel %d (movement %d)%s\nMarches left this turn: %d of %d\n%s\nClick: centre the map on it and select it" % [
+		str(e.name), where, int(e.units), kinds_long(e.kinds), int(e.level), int(e.movement),
+		", %d level(s) to choose" % int(e.pending) if int(e.pending) > 0 else "", int(e.moves_left), int(e.movement), sup_txt.capitalize()]
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 0)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 4)
+	b.add_child(col)
+	var top := HBoxContainer.new()
+	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(top)
+	var sw := ColorRect.new()
+	sw.color = seat_colour(seat)
+	sw.custom_minimum_size = Vector2(8, 8)
+	sw.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	sw.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top.add_child(sw)
+	var nm := Label.new()
+	nm.text = str(e.name)
+	nm.clip_text = true
+	nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nm.add_theme_font_size_override("font_size", 14)
+	nm.add_theme_color_override("font_color", Color(0.6, 0.6, 0.58) if spent else Color("#f3ead2"))
+	nm.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top.add_child(nm)
+	var lv := Label.new()
+	lv.text = "★%d" % int(e.level) + ("+" if int(e.pending) > 0 else "")
+	lv.add_theme_font_size_override("font_size", 12)
+	lv.add_theme_color_override("font_color", Color("#e8c14a"))
+	lv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top.add_child(lv)
+	var units := UnitIcons.row(e.kinds, 13.0, 11)
+	units.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for c in units.get_children():
+		(c as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(units)
+	var st := Label.new()
+	st.add_theme_font_size_override("font_size", 11)
+	var mv := "%d/%d moves" % [int(e.moves_left), int(e.movement)]
+	if sup == null:
+		st.text = mv + " · at sea"
+		st.add_theme_color_override("font_color", Color("#a9c4de"))
+	elif int(sup) >= 0:
+		st.text = mv + " · supplied +%d" % int(sup)
+		st.add_theme_color_override("font_color", Color("#9fd08a"))
+	else:
+		st.text = mv + " · short −%d" % -int(sup)
+		st.add_theme_color_override("font_color", Color("#ee7a5a"))
+	st.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(st)
+	var id := int(e.id)
+	b.pressed.connect(func(): focus_army(id))
+	return b
+
+
+## Centre and zoom the map on an army of the seat at the screen, and select it (in its owner's
+## attack phase, as a click on its counter would; otherwise the province is highlighted).
+func focus_army(id: int) -> void:
+	for e in army_list(viewer_seat()):
+		if int(e.id) != id:
+			continue
+		var t := int(e.territory)
+		var pt := data.territory_label_point(t) if t >= 0 else data.sea_position(int(e.zone))
+		camera.focus(pt)
+		view.set_selected(t)
+		if can_act() and str(prompt.phase) == "attack" and not _march(id).is_empty():
+			sel_zone = -1
+			sel_from = -1
+			sel_to = -1
+			sel_via = -1
+			sel_army = id
+			_rebuild_prompt()
+		_army_bar_key = ""
+		_update_army_bar()
+		return
+
+
 func _build_ui() -> void:
 	var ui := CanvasLayer.new()
 	add_child(ui)
@@ -3451,8 +3620,9 @@ func _build_ui() -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 	top.add_child(row)
-	row.add_child(_button("Menu (M)", open_menu, "Save, load, surrender, main menu"))
-	row.add_child(_button("Fit (F)", func(): camera.fit()))
+	# Playtest round 4: icons, with the shortcut keys in the tooltips.
+	row.add_child(_icon_button("menu", "Menu (M or Esc)\nSave, load, surrender, main menu", open_menu))
+	row.add_child(_icon_button("fit", "Fit the map (F)", func(): camera.fit()))
 	speed_pick = OptionButton.new()
 	for sp in SPEEDS:
 		speed_pick.add_item(sp[0])
@@ -3461,18 +3631,50 @@ func _build_ui() -> void:
 	speed_pick.tooltip_text = "How fast AI moves play back"
 	speed_pick.item_selected.connect(set_speed)
 	row.add_child(speed_pick)
-	skip_btn = _button("Skip to my turn (S)", func(): skipping = true)
+	skip_btn = _icon_button("skip", "Skip to my turn (S)", func(): skipping = true)
 	row.add_child(skip_btn)
-	row.add_child(_button("Supply (G)", func(): set_forage(not forage_on), "Supply: units each territory can feed minus the units there (Napoleonic rules); red where they go hungry"))
-	row.add_child(_button("Income (I)", func(): set_income(not income_on), "Each province's income (scenario maps)"))
-	row.add_child(_button("Rules (H)", show_rules))
-	diplo_btn = _button("Diplomacy (D)", toggle_diplomacy, "Treaties, relations, offers, subsidies (scenario games)")
+	row.add_child(VSeparator.new())
+	row.add_child(_icon_button("supply", "Supply layer (G)\nUnits each province can feed minus the units there; red where they go hungry", func(): set_forage(not forage_on)))
+	row.add_child(_icon_button("income", "Income layer (I)\nWhat each province pays", func(): set_income(not income_on)))
+	row.add_child(_icon_button("trail", "Trail (T)\nArrows for the moves of the turn", func():
+		view.trail.visible_trail = not view.trail.visible_trail
+		view.trail.queue_redraw()))
+	diplo_btn = _icon_button("diplomacy", "Diplomacy (D)\nTreaties, relations, offers, subsidies", toggle_diplomacy)
 	diplo_btn.visible = false
 	row.add_child(diplo_btn)
+	log_btn = _icon_button("log", "Show or hide the log (L)", func(): set_log_visible(not log_visible))
+	log_btn.toggle_mode = true
+	log_btn.set_pressed_no_signal(log_visible)
+	row.add_child(log_btn)
+	row.add_child(_icon_button("rules", "Rules (H)", show_rules))
 	status = Label.new()
 	status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	status.clip_text = true
+	status.add_theme_font_size_override("font_size", 13)
+	status.add_theme_color_override("font_color", Color(0.75, 0.73, 0.66))
 	row.add_child(status)
+	# The treasury of the player at the screen, always in view.
+	treasury_box = HBoxContainer.new()
+	treasury_box.name = "Treasury"
+	treasury_box.mouse_filter = Control.MOUSE_FILTER_PASS
+	treasury_box.tooltip_text = "Your treasury: points banked for later turns (drawn into your points at the start of your turn)"
+	var coin := TextureRect.new()
+	coin.texture = load("res://icons/ui-coin.svg")
+	coin.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	coin.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	coin.custom_minimum_size = Vector2(24, 24)
+	coin.mouse_filter = Control.MOUSE_FILTER_PASS
+	treasury_box.add_child(coin)
+	treasury_top = Label.new()
+	treasury_top.add_theme_font_size_override("font_size", 18)
+	treasury_top.add_theme_color_override("font_color", Color("#f2c46b"))
+	treasury_top.mouse_filter = Control.MOUSE_FILTER_PASS
+	treasury_box.add_child(treasury_top)
+	treasury_box.visible = false
+	row.add_child(treasury_box)
+	var rpad := Control.new()
+	rpad.custom_minimum_size = Vector2(6, 0)
+	row.add_child(rpad)
 
 	var panel := PanelContainer.new()
 	panel.anchor_left = 1.0
@@ -3488,6 +3690,19 @@ func _build_ui() -> void:
 	panel.add_child(pad)
 	var col := VBoxContainer.new()
 	pad.add_child(col)
+	var lh := HBoxContainer.new()
+	col.add_child(lh)
+	var lt := Label.new()
+	lt.text = "Powers"
+	lt.add_theme_font_size_override("font_size", 13)
+	lt.add_theme_color_override("font_color", Color(0.7, 0.7, 0.68))
+	lt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lh.add_child(lt)
+	legend_btn = _button("Simple table", func(): set_legend_full(not legend_full), "Switch between the simple score table (great powers: VP, provinces, treasury) and the full one (units, minor powers, AI personalities)")
+	legend_btn.name = "LegendToggle"
+	legend_btn.toggle_mode = true
+	legend_btn.add_theme_font_size_override("font_size", 12)
+	lh.add_child(legend_btn)
 	legend = GridContainer.new()
 	col.add_child(legend)
 	treaty_label = Label.new()
@@ -3529,13 +3744,17 @@ func _build_ui() -> void:
 	error_label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	error_label.add_theme_color_override("font_color", Color("#e86a5a"))
 	col.add_child(error_label)
-	hand_box = VBoxContainer.new()
-	col.add_child(hand_box)
-	col.add_child(HSeparator.new())
+	# The log (L or the top bar's button shows or hides it).
+	log_box = VBoxContainer.new()
+	log_box.name = "LogBox"
+	log_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	log_box.visible = log_visible
+	col.add_child(log_box)
+	log_box.add_child(HSeparator.new())
 	# Playtest 3: log filter toggles (default: the important lines).
 	log_filter_box = HBoxContainer.new()
 	log_filter_box.add_theme_constant_override("separation", 2)
-	col.add_child(log_filter_box)
+	log_box.add_child(log_filter_box)
 	for spec in [["all", "All", "Every line"]] + LOG_CATS:
 		var fb := Button.new()
 		fb.text = spec[1]
@@ -3554,16 +3773,32 @@ func _build_ui() -> void:
 	log_list.add_theme_font_size_override("font_size", 13)
 	log_list.focus_mode = Control.FOCUS_NONE
 	log_list.item_clicked.connect(_on_log_clicked)
-	col.add_child(log_list)
+	log_box.add_child(log_list)
 
 	var bottom := PanelContainer.new()
 	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	bottom.offset_top = -BOTTOM_H
 	ui.add_child(bottom)
+	var bpad := MarginContainer.new()
+	bpad.add_theme_constant_override("margin_right", int(PANEL_W) - 8)
+	bottom.add_child(bpad)
+	var bcol := VBoxContainer.new()
+	bcol.add_theme_constant_override("separation", 2)
+	bpad.add_child(bcol)
 	line_label = Label.new()
 	line_label.clip_text = true
-	line_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	bottom.add_child(line_label)
+	line_label.add_theme_font_size_override("font_size", 12)
+	line_label.add_theme_color_override("font_color", Color(0.78, 0.76, 0.7))
+	bcol.add_child(line_label)
+	# Playtest round 4: the player's armies, with their stats; a click focuses and selects one.
+	var ascroll := ScrollContainer.new()
+	ascroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	ascroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	bcol.add_child(ascroll)
+	army_bar = HBoxContainer.new()
+	army_bar.name = "ArmyBar"
+	army_bar.add_theme_constant_override("separation", 4)
+	ascroll.add_child(army_bar)
 
 	# The end-phase button: bottom-right corner, apart from the panel's other buttons.
 	end_panel = PanelContainer.new()
@@ -4109,8 +4344,12 @@ func go_main_menu() -> void:
 
 
 func saves_dir() -> String:
+	return saves_dir_for(root_dir)
+
+
+static func saves_dir_for(root: String) -> String:
 	var d := OS.get_environment("STRATEGY_SAVES")
-	return d if d != "" else root_dir.path_join("runs/saves")
+	return d if d != "" else root.path_join("runs/saves")
 
 
 ## Save: a copy of the game's log so far (the session writes it as the game goes) and a line in
@@ -4168,9 +4407,13 @@ func _human_name(seat: int) -> String:
 
 ## Saves, newest first: [{key, path, actions, seat, name, label, when}] (missing files dropped).
 func list_saves() -> Array:
+	return list_saves_in(saves_dir())
+
+
+static func list_saves_in(dir: String) -> Array:
 	var cfg := ConfigFile.new()
 	var out := []
-	if cfg.load(saves_cfg()) != OK:
+	if cfg.load(dir.path_join("saves.cfg")) != OK:
 		return out
 	for key in cfg.get_sections():
 		var path := str(cfg.get_value(key, "path", ""))

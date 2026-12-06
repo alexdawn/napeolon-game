@@ -1,23 +1,25 @@
-## Map browser (M1): pick a map, pan and zoom, hover for a tooltip, click to select.
-## Command line (after `--`): --maps DIR, --map NAME (substring of the file name),
-## --screenshot FILE.png (save one frame and quit), --screenshot-all DIR (every map),
-## --focus NAME (centre on a territory and show its tooltip), --zoom FACTOR (times the fit).
+## Main menu: Napoleonic Europe 1805 over the map. New game, load a save, replays, recent logs.
+## Command line (after `--`):
+##   --new-game                       the new-game screen
+##   --play [--nation N] [--humans N] [--ai SPEC[,SPEC…]] [--length short|middle|total]
+##          [--difficulty D] [--seed S]   quick start: humans take the first nations (or the
+##                                    nation named by --nation), AIs the rest (one spec for all,
+##                                    or one per AI seat; default greedy)
+##   --log FILE [--pos N]             the replay viewer
+##   --screenshot FILE.png            save one frame of the menu and quit
+##   --smoke                          the exported build's self-test
 extends Node2D
 
 const RecentLogsScript := preload("res://scripts/recent_logs.gd")
 const PlayScript := preload("res://scripts/play.gd")
 const ReplayScript := preload("res://scripts/replay.gd")
 
-var maps_dir := ""
-var map_paths: PackedStringArray
 var data: MapData
 var view: MapView
 var camera: MapCamera
-
-var picker: OptionButton
+var menu_box: VBoxContainer
+var load_box: VBoxContainer
 var status: Label
-var tooltip: PanelContainer
-var tooltip_text: Label
 
 
 func _ready() -> void:
@@ -33,18 +35,7 @@ func _ready() -> void:
 		get_tree().change_scene_to_file.call_deferred("res://scenes/replay.tscn")
 		return
 	if args.has("play"):
-		# Quick start: -- --play maps/twin-seas.json [--ai greedy,mcts] [--humans N] [--seed S]
-		var seats := []
-		for i in maxi(1, int(args.get("humans", "1"))):
-			seats.append({"type": "human", "name": "Player %d" % (i + 1)})
-		for spec in str(args.get("ai", "greedy,greedy")).split(",", false):
-			seats.append({"type": "ai", "spec": spec})
-		var req := {"map": args["play"], "seats": seats}
-		if args.has("rules"):
-			req["rules"] = JSON.parse_string(args["rules"])
-		if str(args.get("seed", "")).is_valid_int():
-			req["seed"] = int(args["seed"])
-		PlayScript.pending_request = req
+		PlayScript.pending_request = quick_request(args, GameSession.options(Paths.repo_root()))
 		set_process_unhandled_input(false)
 		get_tree().change_scene_to_file.call_deferred("res://scenes/play.tscn")
 		return
@@ -52,66 +43,55 @@ func _ready() -> void:
 		set_process_unhandled_input(false)
 		get_tree().change_scene_to_file.call_deferred("res://scenes/new_game.tscn")
 		return
-	maps_dir = args.get("maps", Paths.repo_root().path_join("maps"))
-	map_paths = MapData.list_maps(maps_dir)
-
 	camera = MapCamera.new()
 	add_child(camera)
 	view = MapView.new()
 	add_child(view)
 	camera.view = view
-	camera.margins = Rect2(0, 40, 0, 0)
-	camera.clicked.connect(_click)
-	camera.hovered.connect(_hover)
+	data = MapData.load(Paths.repo_root().path_join(Europe.MAP), "")
+	if data.is_ok():
+		view.build(data)
+		camera.fit()
 	_build_ui()
-
-	if map_paths.is_empty():
-		status.text = "No maps found in %s" % maps_dir
-		return
-	if args.has("screenshot-all"):
-		_screenshot_all(args["screenshot-all"])
-		return
-	var want: String = args.get("map", "europe-napoleonic")
-	var idx := 0
-	for i in map_paths.size():
-		if map_paths[i].get_file().contains(want):
-			idx = i
-			break
-	picker.select(idx)
-	load_map(idx)
-	if args.has("zoom"):
-		camera.set_zoom_level(camera.zoom.x * float(args["zoom"]))
-	if args.has("focus"):
-		for t in data.territory_count():
-			if data.territory_name(t).contains(args["focus"]):
-				camera.position = data.territory_label_point(t)
-				break
-		_hover(get_viewport_rect().size * 0.5)
+	if not data.is_ok():
+		status.text = "Could not load the map: %s" % data.get_error()
 	if args.has("screenshot"):
 		await _save_frame(args["screenshot"])
 		get_tree().quit()
 
 
-func load_map(i: int) -> void:
-	data = MapData.load(map_paths[i], "")
-	if not data.is_ok():
-		status.text = "Could not load: %s" % data.get_error()
-		return
-	view.build(data)
-	fit()
-	var w := data.get_warnings()
-	status.text = "%s: %d territories, %d regions, %d seas%s%s" % [
-		data.get_name(), data.territory_count(), data.region_count(), data.sea_count(),
-		"" if data.has_shapes() else " (no shapes)",
-		"" if w.is_empty() else "  warnings: " + "; ".join(w)]
-
-
-func fit() -> void:
-	camera.fit()
-
-
-func _screen_to_map(p: Vector2) -> Vector2:
-	return camera.screen_to_map(p)
+## The quick-start request from the command line (see the header).
+static func quick_request(args: Dictionary, options: Dictionary) -> Dictionary:
+	var nations := Europe.nations(options)
+	var n := maxi(nations.size(), 1)
+	var human := {}
+	if args.has("nation"):
+		for i in nations.size():
+			if str(nations[i].nation).to_lower().begins_with(str(args["nation"]).to_lower()):
+				human[i] = true
+	if human.is_empty():
+		for i in clampi(int(args.get("humans", "1")), 0, n):
+			human[i] = true
+	var specs := str(args.get("ai", "greedy")).split(",", false)
+	if specs.is_empty():
+		specs = PackedStringArray(["greedy"])
+	var seats := []
+	var k := 0
+	var h := 0
+	for i in n:
+		if human.has(i):
+			h += 1
+			seats.append({"type": "human", "name": "Player %d" % h})
+		else:
+			seats.append({"type": "ai", "spec": specs[mini(k, specs.size() - 1)]})
+			k += 1
+	var length := Europe.DEFAULT_LENGTH
+	if args.has("length"):
+		for i in Europe.LENGTHS.size():
+			if str(Europe.LENGTHS[i][0]).to_lower().begins_with(str(args["length"]).to_lower()):
+				length = i
+	var seed = int(args["seed"]) if str(args.get("seed", "")).is_valid_int() else null
+	return Europe.request(seats, length, str(args.get("difficulty", "")), seed)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -119,14 +99,19 @@ func _unhandled_input(event: InputEvent) -> void:
 	# while the scene is being freed (closing the window, changing scenes).
 	if not is_instance_valid(camera) or not camera.is_inside_tree() or is_queued_for_deletion():
 		return
-	if camera.handle(event):
+	if not (event is InputEventKey and event.pressed):
 		return
-	if event is InputEventKey and event.pressed and event.keycode == KEY_F:
-		fit()
-	elif event is InputEventKey and event.pressed and event.keycode == KEY_R:
-		get_tree().change_scene_to_file("res://scenes/replay.tscn")
-	elif event is InputEventKey and event.pressed and event.keycode == KEY_N:
-		get_tree().change_scene_to_file("res://scenes/new_game.tscn")
+	match (event as InputEventKey).keycode:
+		KEY_N:
+			new_game()
+		KEY_R:
+			get_tree().change_scene_to_file("res://scenes/replay.tscn")
+		KEY_L:
+			show_saves(not load_box.visible)
+
+
+func new_game() -> void:
+	get_tree().change_scene_to_file("res://scenes/new_game.tscn")
 
 
 ## Switch to the replay viewer on a log file.
@@ -135,120 +120,107 @@ func open_replay(log_file: String) -> void:
 	get_tree().change_scene_to_file("res://scenes/replay.tscn")
 
 
-## What is under a screen position: {"kind": "territory"|"sea"|"", "id": int}.
-func pick(screen_pos: Vector2) -> Dictionary:
-	if data == null:
-		return {"kind": "", "id": -1}
-	var p := _screen_to_map(screen_pos)
-	var z := data.sea_at(p, view.links.sea_r() * 1.15)
-	if z >= 0:
-		return {"kind": "sea", "id": z}
-	var t := data.territory_at(p)
-	return {"kind": "territory" if t >= 0 else "", "id": t}
+## Load a save (play.gd's saves list): the play scene replays it and plays on.
+func load_save(sv: Dictionary) -> void:
+	PlayScript.pending_fork = {"log_path": str(sv.path), "action_index": int(sv.actions), "seat": int(sv.seat),
+		"name": str(sv.get("name", "You")), "saved": true}
+	get_tree().change_scene_to_file("res://scenes/play.tscn")
 
 
-func _hover(screen_pos: Vector2) -> void:
-	var hit := pick(screen_pos)
-	view.set_hovered(hit.id if hit.kind == "territory" else -1)
-	if hit.kind == "":
-		tooltip.visible = false
+func show_saves(on: bool) -> void:
+	load_box.visible = on
+	menu_box.visible = not on
+	if not on:
 		return
-	tooltip_text.text = _describe(hit)
-	tooltip.reset_size()
-	var pos := screen_pos + Vector2(14, 14)
-	var vs := get_viewport_rect().size
-	pos.x = minf(pos.x, vs.x - tooltip.size.x - 4)
-	pos.y = minf(pos.y, vs.y - tooltip.size.y - 4)
-	tooltip.position = pos
-	tooltip.visible = true
+	for c in load_box.get_children():
+		c.queue_free()
+	var t := Label.new()
+	t.text = "Load game"
+	t.add_theme_font_size_override("font_size", 22)
+	load_box.add_child(t)
+	var saves: Array = PlayScript.list_saves_in(PlayScript.saves_dir_for(Paths.repo_root()))
+	if saves.is_empty():
+		var l := Label.new()
+		l.text = "No saved games yet."
+		load_box.add_child(l)
+	for s in saves.slice(0, 8):
+		var sv: Dictionary = s
+		load_box.add_child(_menu_button("%s\n%s" % [sv.label, sv.when], func(): load_save(sv)))
+	load_box.add_child(_menu_button("Back", func(): show_saves(false)))
 
 
-func _click(screen_pos: Vector2) -> void:
-	var hit := pick(screen_pos)
-	view.set_selected(hit.id if hit.kind == "territory" else -1)
-	if hit.kind == "territory":
-		status.text = "Clicked territory %d: %s" % [hit.id, data.territory_name(hit.id)]
-	elif hit.kind == "sea":
-		status.text = "Clicked sea %d: %s" % [hit.id, data.sea_name(hit.id)]
-	else:
-		status.text = "Clicked nothing"
-	print("click ", hit)
-
-
-func _describe(hit: Dictionary) -> String:
-	var lines := PackedStringArray()
-	if hit.kind == "territory":
-		var t: int = hit.id
-		var r := data.territory_region(t)
-		lines.append("%s  (#%d)" % [data.territory_name(t), t])
-		lines.append("%s (+%d)" % [data.region_name(r), data.region_bonus(r)])
-		lines.append("Borders: " + _names(data.territory_neighbours(t), false))
-		var seas := data.territory_seas(t)
-		if not seas.is_empty():
-			lines.append("Coast: " + _names(seas, true))
-	else:
-		var z: int = hit.id
-		lines.append("%s  (sea #%d)" % [data.sea_name(z), z])
-		lines.append("Seas: " + _names(data.sea_neighbours(z), true))
-		lines.append("Coasts: " + _names(data.sea_coasts(z), false))
-	return "\n".join(lines)
-
-
-func _names(ids: PackedInt32Array, seas: bool) -> String:
-	var out := PackedStringArray()
-	for i in ids:
-		out.append(data.sea_name(i) if seas else data.territory_name(i))
-	return ", ".join(out) if not out.is_empty() else "none"
+func _menu_button(text: String, cb: Callable, tip := "") -> Button:
+	var b := Button.new()
+	b.text = text
+	b.tooltip_text = tip
+	b.custom_minimum_size = Vector2(300, 44)
+	b.add_theme_font_size_override("font_size", 18)
+	b.focus_mode = Control.FOCUS_NONE
+	b.pressed.connect(cb)
+	return b
 
 
 func _build_ui() -> void:
 	var ui := CanvasLayer.new()
 	add_child(ui)
-	var bar := PanelContainer.new()
-	bar.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	ui.add_child(bar)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
-	bar.add_child(row)
-	picker = OptionButton.new()
-	for p in map_paths:
-		picker.add_item(p.get_file().get_basename())
-	picker.item_selected.connect(load_map)
-	row.add_child(picker)
-	var fit_btn := Button.new()
-	fit_btn.text = "Fit (F)"
-	fit_btn.pressed.connect(fit)
-	row.add_child(fit_btn)
-	var play_btn := Button.new()
-	play_btn.text = "New game (N)"
-	play_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/new_game.tscn"))
-	row.add_child(play_btn)
-	var replay_btn := Button.new()
-	replay_btn.text = "Replays (R)"
-	replay_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/replay.tscn"))
-	row.add_child(replay_btn)
+	var dim := ColorRect.new()
+	dim.color = Color(0.07, 0.1, 0.15, 0.45)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(dim)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(center)
+	var panel := PanelContainer.new()
+	center.add_child(panel)
+	var pad := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		pad.add_theme_constant_override("margin_" + side, 28)
+	panel.add_child(pad)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 12)
+	pad.add_child(col)
+	var title := Label.new()
+	title.text = "Napoleonic Europe 1805"
+	title.add_theme_font_size_override("font_size", 34)
+	title.add_theme_color_override("font_color", Color("#f2c46b"))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(title)
+	var sub := Label.new()
+	sub.text = "Seven great powers, eight minors, one continent"
+	sub.add_theme_color_override("font_color", Color(0.8, 0.78, 0.7))
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(sub)
+	menu_box = VBoxContainer.new()
+	menu_box.name = "Menu"
+	menu_box.add_theme_constant_override("separation", 10)
+	col.add_child(menu_box)
+	menu_box.add_child(_menu_button("New game", new_game, "Choose a nation, the game length and your opponents (N)"))
+	menu_box.add_child(_menu_button("Load game", func(): show_saves(true), "Continue a saved game (L)"))
+	menu_box.add_child(_menu_button("Replays", func(): get_tree().change_scene_to_file("res://scenes/replay.tscn"), "Watch a game log (R)"))
 	var recent := MenuButton.new()
 	recent.name = "Recent"
 	recent.text = "Recent logs"
 	recent.flat = false
+	recent.custom_minimum_size = Vector2(300, 44)
+	recent.add_theme_font_size_override("font_size", 18)
 	recent.tooltip_text = "Recently opened game logs"
 	recent.about_to_popup.connect(func(): RecentLogsScript.fill_menu(recent.get_popup()))
 	recent.get_popup().index_pressed.connect(func(i: int):
 		var p = recent.get_popup().get_item_metadata(i)
 		if p is String:
 			open_replay(p))
-	row.add_child(recent)
+	menu_box.add_child(recent)
+	menu_box.add_child(_menu_button("Quit", func(): get_tree().quit()))
+	load_box = VBoxContainer.new()
+	load_box.name = "Saves"
+	load_box.add_theme_constant_override("separation", 8)
+	load_box.visible = false
+	col.add_child(load_box)
 	status = Label.new()
-	row.add_child(status)
-
-	tooltip = PanelContainer.new()
-	tooltip.visible = false
-	tooltip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ui.add_child(tooltip)
-	tooltip_text = Label.new()
-	tooltip_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	tooltip_text.custom_minimum_size = Vector2(260, 0)
-	tooltip.add_child(tooltip_text)
+	status.add_theme_color_override("font_color", Color("#e86a5a"))
+	col.add_child(status)
 
 
 func _save_frame(path: String) -> void:
@@ -258,14 +230,6 @@ func _save_frame(path: String) -> void:
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
 	img.save_png(path)
 	print("saved ", path)
-
-
-func _screenshot_all(dir: String) -> void:
-	for i in map_paths.size():
-		picker.select(i)
-		load_map(i)
-		await _save_frame(dir.path_join(map_paths[i].get_file().get_basename() + ".png"))
-	get_tree().quit()
 
 
 static func _args() -> Dictionary:
@@ -284,20 +248,20 @@ static func _args() -> Dictionary:
 	return out
 
 
-## `-- --smoke`: a self-test for exported builds (tools/godot_export.sh). Loads every map,
-## replays a sample log, plays an AI-only game for a few seconds through GameSession, and quits
-## with exit code 0 on success. Logs of the test game go to a temp directory.
+## `-- --smoke`: a self-test for exported builds (tools/godot_export.sh). Loads the Europe map,
+## replays the Europe sample log, plays an AI-only Europe game for a few rounds through
+## GameSession, and quits with exit code 0 on success. Logs of the test game go to a temp
+## directory.
 func _smoke() -> void:
 	var root := Paths.repo_root()
 	var ok := true
-	var maps := MapData.list_maps(root.path_join("maps"))
-	for p in maps:
-		var md := MapData.load(p, "")
-		if not md.is_ok():
-			printerr("smoke: map ", p, ": ", md.get_error())
-			ok = false
-	print("smoke: %d maps load" % maps.size())
-	var r := ReplayLog.open(root.path_join("viewer/samples/sample-game.jsonl"), root)
+	var md := MapData.load(root.path_join(Europe.MAP), "")
+	if not md.is_ok() or not md.has_shapes():
+		printerr("smoke: map: ", md.get_error())
+		ok = false
+	else:
+		print("smoke: Europe map loads (%d territories, %d seas)" % [md.territory_count(), md.sea_count()])
+	var r := ReplayLog.open(root.path_join(Europe.SAMPLE_LOG), root)
 	if not r.is_ok() or r.turn_ends_mismatched() != 0:
 		printerr("smoke: sample replay: ", r.get_error())
 		ok = false
@@ -305,15 +269,20 @@ func _smoke() -> void:
 		print("smoke: sample replay %d actions" % r.step_count())
 	var tmp := OS.get_cache_dir().path_join("strategy-smoke")
 	DirAccess.make_dir_recursive_absolute(tmp)
-	var s := GameSession.start({"map": "maps/twin-seas.json", "seed": 1, "rules": {"max_rounds": 8},
-		"seats": [{"type": "ai", "spec": "greedy"}, {"type": "ai", "spec": "mcts:time_ms=20"}]}, root, tmp)
-	if not s.is_ok():
-		printerr("smoke: game: ", s.get_error())
+	var nations := Europe.nations(GameSession.options(root))
+	var seats := []
+	for i in nations.size():
+		seats.append({"type": "ai", "spec": "greedy"})
+	var req := Europe.request(seats, 0, "", 1)
+	req.rules["max_rounds"] = 3
+	var s := GameSession.start(req, root, tmp)
+	if nations.size() < 2 or not s.is_ok():
+		printerr("smoke: game: ", s.get_error(), " (", nations.size(), " nations)")
 		ok = false
 	else:
 		var t0 := Time.get_ticks_msec()
 		var res := {}
-		while Time.get_ticks_msec() - t0 < 60000:
+		while Time.get_ticks_msec() - t0 < 120000:
 			res = s.poll()
 			if res.get("finished", false):
 				break

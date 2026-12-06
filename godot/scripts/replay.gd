@@ -112,7 +112,7 @@ func _ready() -> void:
 		path = pending_log
 		pending_log = ""
 	if path == "":
-		path = root_dir.path_join("viewer/samples/sample-game.jsonl")
+		path = root_dir.path_join(Europe.SAMPLE_LOG)
 	elif path.is_relative_path():
 		path = OS.get_environment("PWD").path_join(path) if OS.has_environment("PWD") else path
 	open_log(path)
@@ -621,7 +621,7 @@ func _build_ui() -> void:
 	open_btn.pressed.connect(func(): file_dialog.popup_centered_ratio(0.6))
 	row.add_child(open_btn)
 	var maps_btn := Button.new()
-	maps_btn.text = "Maps"
+	maps_btn.text = "Main menu"
 	maps_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/main.tscn"))
 	row.add_child(maps_btn)
 	trail_check = CheckBox.new()

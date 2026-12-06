@@ -37,6 +37,15 @@ func fit() -> void:
 	set_zoom_level(z)
 
 
+## Centre `point` (map coordinates) in the free screen area, zoomed to at least `min_factor`
+## times the fit zoom (never zooming out).
+func focus(point: Vector2, min_factor := 2.5) -> void:
+	var fit_z := min_zoom / 0.6
+	set_zoom_level(maxf(zoom.x, fit_z * min_factor))
+	var off := (margins.position - margins.size) * 0.5
+	position = point - off / zoom.x
+
+
 func set_zoom_level(z: float) -> void:
 	z = clampf(z, min_zoom, max_zoom)
 	zoom = Vector2(z, z)
